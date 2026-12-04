@@ -337,3 +337,47 @@ func TestRememberedDigestsSurviveTheFile(t *testing.T) {
 		t.Error("a changed file digest kept the digest of the item")
 	}
 }
+
+func TestCacheDigesterSeparatesFacetBoundaries(t *testing.T) {
+	t.Parallel()
+
+	contract := impact.Contract{
+		Version: impact.ContractVersion,
+		Fields:  map[impact.Kind][]string{impact.KindRuntimeIdentity: {"serviceAccount", "roleReferences"}},
+	}
+	first := impact.Item{
+		Kind:   impact.KindRuntimeIdentity,
+		Facets: impact.Facets{"serviceAccount": {"f", "roleReferences"}, "roleReferences": {}},
+	}
+	second := impact.Item{
+		Kind:   impact.KindRuntimeIdentity,
+		Facets: impact.Facets{"serviceAccount": {}, "roleReferences": {"f", "roleReferences"}},
+	}
+
+	wantFirst, wantSecond := contract.Digest(first, nil), contract.Digest(second, nil)
+	if wantFirst == wantSecond {
+		t.Fatal("different facet assignments must have different contract digests")
+	}
+
+	dir := t.TempDir()
+	key := testKey()
+	cache := impact.OpenCache(dir, &key)
+	digester := cache.Digester(contract)
+
+	if got := digester(first, nil); got != wantFirst {
+		t.Fatalf("first item digest = %s, want %s", got, wantFirst)
+	}
+
+	if got := digester(second, nil); got != wantSecond {
+		t.Errorf("second item reused another facet assignment: got %s, want %s", got, wantSecond)
+	}
+
+	if err := cache.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := impact.OpenCache(dir, &key).Digester(contract)
+	if got := reloaded(second, nil); got != wantSecond {
+		t.Errorf("persisted digest reused another facet assignment: got %s, want %s", got, wantSecond)
+	}
+}

@@ -319,7 +319,8 @@ func digestKey(contract Contract, item *Item, refs []RefDigest) string {
 	key := NewHasher().Add(contract.Version, string(item.Kind))
 
 	for _, name := range contract.Fields[item.Kind] {
-		key.Add("f", name).Add(sortedSet(item.Facets[name])...)
+		vals := sortedSet(item.Facets[name])
+		key.Add("f", name).AddInts(len(vals)).Add(vals...)
 	}
 
 	sorted := slices.Clone(refs)
