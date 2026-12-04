@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -19,8 +18,6 @@ import (
 )
 
 const defaultBaselineSeverities = "warning,error"
-
-var expiresPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
 
 // baselineFinding is the part of a finding that the baseline commands use.
 type baselineFinding struct {
@@ -181,7 +178,7 @@ func baselineCreate(ctx context.Context, app *Context, opts *baselineCreateOptio
 		return err
 	}
 
-	if opts.expires != "" && !expiresPattern.MatchString(opts.expires) {
+	if _, valid := exceptions.ParseDay(opts.expires); opts.expires != "" && !valid {
 		return diag.Fail(diag.WRK010, diag.Detail("--expires must be a date"))
 	}
 

@@ -96,6 +96,7 @@ const (
 	EXC009 = "CO-EXC-009"
 	EXC010 = "CO-EXC-010"
 	EXC011 = "CO-EXC-011"
+	EXC012 = "CO-EXC-012"
 	PRJ001 = "CO-PRJ-001"
 	PRJ002 = "CO-PRJ-002"
 	PRJ005 = "CO-PRJ-005"
@@ -268,6 +269,7 @@ var entries = []Entry{
 	{Code: EXC009, Severity: SeverityWarning, ExitCode: NoExit, Message: "scoped waiver not applied: {detail}"},
 	{Code: EXC010, Severity: SeverityWarning, ExitCode: NoExit, Message: "scoped waiver matches no current finding: {detail}"},
 	{Code: EXC011, Severity: SeverityWarning, ExitCode: NoExit, Message: "compensating evidence unresolved or digest differs: {detail}"},
+	{Code: EXC012, Severity: SeverityWarning, ExitCode: NoExit, Message: "baseline entry expired: {id} (expired {expires})"},
 	{Code: PRJ001, Severity: SeverityError, ExitCode: Toolchain, Message: "Structurizr CLI not available; it is needed for {format}", Suggestion: "install the Structurizr CLI (https://docs.structurizr.com/cli) and put structurizr-cli, structurizr.sh or structurizr on the PATH, or set STRUCTURIZR_CLI to its path; only the DSL output works without it"},
 	{Code: PRJ002, Severity: SeverityError, ExitCode: AdapterFailure, Message: "Structurizr validate or export failed: {detail}"},
 	{Code: PRJ005, Severity: SeverityError, ExitCode: InvalidInput, Message: "C4 level mapping not valid: {detail}"},

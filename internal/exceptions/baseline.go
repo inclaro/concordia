@@ -191,16 +191,33 @@ func parseBaselineEntry(item any, index int, uri string) (BaselineEntry, error) 
 		CreatedAt:   values["createdAt"],
 	}
 
-	if raw, present := obj["expiresAt"]; present {
-		expires, isText := raw.(string)
-		if !isText {
-			return BaselineEntry{}, baselineProblem(uri, where+"/expiresAt must be a string")
-		}
-
-		entry.ExpiresAt = expires
+	expires, err := baselineExpiry(obj, index, uri)
+	if err != nil {
+		return BaselineEntry{}, err
 	}
 
+	entry.ExpiresAt = expires
+
 	return entry, nil
+}
+
+// baselineExpiry validates the optional expiry date of an entry.
+func baselineExpiry(obj map[string]any, index int, uri string) (string, error) {
+	raw, present := obj["expiresAt"]
+	if !present {
+		return "", nil
+	}
+
+	expires, isText := raw.(string)
+	if !isText {
+		return "", baselineProblem(uri, "findings/"+strconv.Itoa(index)+"/expiresAt must be a string")
+	}
+
+	if _, valid := ParseDay(expires); expires != "" && !valid {
+		return "", baselineProblem(uri, fmt.Sprintf("entry %d: expiresAt %q is not a date", index, expires))
+	}
+
+	return expires, nil
 }
 
 // baselineRequiredKeys are the text keys that each baseline entry must have.

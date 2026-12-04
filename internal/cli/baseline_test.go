@@ -184,6 +184,23 @@ func TestBaselineCreateRejectsBadOptions(t *testing.T) {
 	}
 }
 
+func TestBaselineCreateRejectsInvalidExpiry(t *testing.T) {
+	t.Parallel()
+
+	for _, expires := range []string{"2026-13-45", "2026-07-01extra", "2026-07-01T12:00:00Z"} {
+		t.Run(expires, func(t *testing.T) {
+			t.Parallel()
+
+			dir := baselineDir(t, map[string]string{"r1.json": baselineResults(1)})
+
+			res := runIn(t, dir, "baseline", "create", "--from", "r1.json", "--expires", expires)
+			if res.Code != 2 || !strings.Contains(res.Stderr, "CO-WRK-010") {
+				t.Errorf("exit code = %d, stderr = %q", res.Code, res.Stderr)
+			}
+		})
+	}
+}
+
 func TestBaselineCreateRunsTheCheckWithoutFrom(t *testing.T) {
 	t.Parallel()
 

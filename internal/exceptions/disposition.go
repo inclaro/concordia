@@ -47,8 +47,9 @@ type Result struct {
 	ResolvedBaselineEntries []string
 	// OrphanedWaivers are the IDs of waivers that match no current finding. Sorted.
 	OrphanedWaivers []string
-	// Diagnostics are CO-EXC-006 for each expired waiver in use (finding
-	// order), then CO-EXC-003 for each orphaned waiver (ID order).
+	// Diagnostics are CO-EXC-012 for expired baseline entries (register order),
+	// then CO-EXC-006 for expired waivers in use (finding order), then orphaned
+	// waiver warnings (ID order).
 	Diagnostics []diag.Diagnostic
 }
 
@@ -58,13 +59,19 @@ type Result struct {
 // rulesRun means the rules of the findings; an empty one means no rule.
 // A nil baseline or nil waivers means no register.
 func ApplyDispositions(findings []Key, baseline *Baseline, waivers []Waiver, now time.Time, rulesRun []string) Result {
+	active, expired := baselineFingerprints(baseline, now)
+
 	run := dispositionRun{
 		waivers:     waivers,
-		baselineSet: baselineFingerprints(baseline),
+		baselineSet: active,
 		now:         now,
 		used:        make(map[string]struct{}),
 		diagnostics: make([]diag.Diagnostic, 0),
 	}
+	for _, entry := range expired {
+		run.diagnostics = append(run.diagnostics, diag.New(diag.EXC012, diag.Params{idKey: entry.Fingerprint, expiresKey: entry.ExpiresAt}))
+	}
+
 	assignments := make([]Assignment, 0, len(findings))
 
 	for i := range findings {
@@ -88,7 +95,7 @@ type dispositionRun struct {
 	now         time.Time
 	// used has the ID of each waiver that matched a finding.
 	used map[string]struct{}
-	// diagnostics has CO-EXC-006 for each expired waiver in use, in finding order.
+	// diagnostics holds expired baseline and waiver warnings.
 	diagnostics []diag.Diagnostic
 }
 
@@ -112,19 +119,27 @@ func (r *dispositionRun) assign(found *Key) Assignment {
 	return Assignment{Disposition: DispositionActive}
 }
 
-// baselineFingerprints gives the set of fingerprints in the baseline. A nil baseline gives an empty set.
-func baselineFingerprints(baseline *Baseline) map[string]struct{} {
-	set := make(map[string]struct{})
+// baselineFingerprints separates active fingerprints from expired entries. A nil baseline gives an empty set.
+func baselineFingerprints(baseline *Baseline, now time.Time) (map[string]struct{}, []BaselineEntry) {
+	active := make(map[string]struct{})
+
+	var expired []BaselineEntry
 
 	if baseline == nil {
-		return set
+		return active, expired
 	}
 
 	for _, entry := range baseline.Findings {
-		set[entry.Fingerprint] = struct{}{}
+		day, _ := ParseDay(entry.ExpiresAt)
+		if entry.ExpiresAt != "" && !now.Before(day.AddDate(0, 0, 1)) {
+			expired = append(expired, entry)
+			continue
+		}
+
+		active[entry.Fingerprint] = struct{}{}
 	}
 
-	return set
+	return active, expired
 }
 
 // orphanDiagnostics gives the OrphanDiagnostic of each waiver whose ID is in orphaned, in the order of orphaned.

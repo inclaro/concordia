@@ -112,6 +112,48 @@ func TestWaiverExpiryBoundary(t *testing.T) {
 	}
 }
 
+func TestBaselineExpiryBoundary(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		now     string
+		expired bool
+	}{
+		{name: "midday", now: "2026-07-01T12:00:00Z"},
+		{name: "last instant", now: "2026-07-01T23:59:59.999999999Z"},
+		{name: "next midnight", now: "2026-07-02T00:00:00Z", expired: true},
+		{name: "offset before boundary", now: "2026-07-02T01:00:00+02:00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			base := baselineOf(1)
+			base.Findings[0].ExpiresAt = "2026-07-01"
+
+			r := exceptions.ApplyDispositions([]exceptions.Key{finding(1)}, base, nil, at(t, tc.now), nil)
+			if !tc.expired {
+				wantFirstDisposition(t, &r, exceptions.DispositionBaselined)
+				wantNoWarnings(t, &r)
+
+				return
+			}
+
+			wantFirstDisposition(t, &r, exceptions.DispositionActive)
+			wantDiagnosticCodes(t, &r, "CO-EXC-012")
+
+			if len(r.Diagnostics) != 1 {
+				t.Fatalf("diagnostics = %v", r.Diagnostics)
+			}
+
+			want := "baseline entry expired: " + base.Findings[0].Fingerprint + " (expired 2026-07-01)"
+			if r.Diagnostics[0].Message != want {
+				t.Errorf("message = %q, want %q", r.Diagnostics[0].Message, want)
+			}
+		})
+	}
+}
+
 func wantDiagnosticCodes(t *testing.T, r *exceptions.Result, want ...string) {
 	t.Helper()
 

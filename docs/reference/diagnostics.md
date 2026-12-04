@@ -1,6 +1,6 @@
 # Diagnostics reference
 
-Concordia reports every problem as a diagnostic with a stable code. This page lists all 150 codes in the catalog (`internal/diag/codes.go`).
+Concordia reports every problem as a diagnostic with a stable code. This page lists all 151 codes in the catalog (`internal/diag/codes.go`).
 
 Diagnostic codes (`CO-<area>-<number>`) are a separate namespace from rule IDs such as `CO-BND-001`, which name policy rules and appear in policy packs. The code `CO-CON-021` is a diagnostic reason; the rule `CO-COV-001` is a rule ID.
 
@@ -166,6 +166,7 @@ A rule ID that two packs (or a pack and a policy file) declare gives `CO-POL-003
 | `CO-EXC-009` | warning | none | scoped waiver not applied: {detail} |
 | `CO-EXC-010` | warning | none | scoped waiver matches no current finding: {detail} |
 | `CO-EXC-011` | warning | none | compensating evidence unresolved or digest differs: {detail} |
+| `CO-EXC-012` | warning | none | baseline entry expired: {id} (expired {expires}) |
 
 `CO-EXC-005` is reserved. It is not in the catalog, Concordia never emits it, and no later change reuses the number for another meaning, so a stored reference to the code keeps its meaning. New exception codes start at `CO-EXC-009`.
 

@@ -306,6 +306,7 @@ func TestReviewCurrencyCatalogMatchesDesignTable(t *testing.T) {
 		{diag.EXC009, diag.SeverityWarning, diag.NoExit},
 		{diag.EXC010, diag.SeverityWarning, diag.NoExit},
 		{diag.EXC011, diag.SeverityWarning, diag.NoExit},
+		{diag.EXC012, diag.SeverityWarning, diag.NoExit},
 	}
 
 	wantNumbers := map[string]string{
