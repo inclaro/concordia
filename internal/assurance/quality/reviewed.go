@@ -104,11 +104,11 @@ func EvaluateReviewed(sc *Scenario, evaluated bool, currency []assessment.Subjec
 
 // rejection says whether the assessment version was rejected by an approval record.
 func rejection(cur *assessment.SubjectCurrency) bool {
-	if cur.ReviewState != assessment.StateRejected {
-		return false
+	if slices.Contains(cur.Reasons, assessment.DetailApprovalRejected) {
+		return true
 	}
 
-	return cur.State == assessment.CurrencyCurrent || slices.Contains(cur.Reasons, assessment.DetailApprovalRejected)
+	return cur.ReviewState == assessment.StateRejected && cur.State == assessment.CurrencyCurrent
 }
 
 // notApprovedHint says that a current assessment is not approved, because the currency state alone ("current")

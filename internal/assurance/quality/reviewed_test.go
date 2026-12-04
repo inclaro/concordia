@@ -1,7 +1,10 @@
 package quality_test
 
 import (
+	"context"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/inclaro/concordia/internal/assessment"
 	"github.com/inclaro/concordia/internal/assurance/quality"
@@ -75,7 +78,7 @@ func reviewedCases() []reviewedCase {
 		{"current rejected", []assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyCurrent, assessment.StateRejected)},
 			quality.VerdictViolation, "", "QA-1: rejected", []string{"QA-1"}},
 		{"rejection as the evaluation reports it",
-			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyReviewRequired, assessment.StateRejected, assessment.DetailApprovalRejected)},
+			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyReviewRequired, assessment.StateReviewRequired, assessment.DetailApprovalRejected)},
 			quality.VerdictViolation, "", "QA-1: rejected", []string{"QA-1"}},
 		{"rejected state without a rejection reason stays unknown",
 			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyReviewRequired, assessment.StateRejected, assessment.DetailSubjectDigestMismatch)},
@@ -184,4 +187,66 @@ func TestReviewedModeLeavesOtherModesUnaffected(t *testing.T) {
 	if got.Verdict != quality.VerdictPass {
 		t.Errorf("structural scenario with no assessments = %s, want pass", got.Verdict)
 	}
+}
+
+func TestEvaluateReviewedWithVerifiedRejection(t *testing.T) {
+	t.Parallel()
+
+	scenario := reviewedScenario()
+	decisionTime := time.Date(2026, time.May, 1, 10, 0, 0, 0, time.UTC)
+	doc := &assessment.Assessment{
+		ID: "QA-1", Version: 1, Type: assessment.TypeQuality,
+		State: assessment.StateReadyForReview, Outcome: assessment.OutcomeSatisfactory,
+		Subject: assessment.Subject{Scenarios: []string{scenario.ID}},
+	}
+	rejection := &assessment.Approval{
+		ID: "QA-1-rejected", Decision: assessment.DecisionRejected,
+		Assessment: assessment.AssessmentRef{ID: doc.ID, Version: doc.Version},
+		Reviewer:   assessment.Reviewer{Identity: "alice@example.com", Authority: "quality-review"},
+		DecidedAt:  decisionTime,
+	}
+
+	evaluation, err := assessment.Evaluate(t.Context(), &assessment.EvalInput{
+		Set: &assessment.Set{
+			Assessments: []*assessment.Assessment{doc},
+			Approvals:   []*assessment.Approval{rejection},
+		},
+		Verifier: reviewedVerifier{},
+		Now:      func() time.Time { return decisionTime.Add(time.Hour) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	current := evaluation.CurrencyFor(scenario.ID)
+	if len(current) != 1 || !slices.Contains(current[0].Reasons, assessment.DetailApprovalRejected) {
+		t.Fatalf("currency = %+v, want the verified rejection", current)
+	}
+
+	if current[0].State != assessment.CurrencyReviewRequired || current[0].ReviewState != assessment.StateReviewRequired {
+		t.Fatalf("currency = %+v, want the review-required overlay", current[0])
+	}
+
+	got := quality.EvaluateReviewed(scenario, true, current)
+	if got.Verdict != quality.VerdictViolation {
+		t.Fatalf("verdict = %s, want violation (currency %+v)", got.Verdict, current)
+	}
+
+	expectReviewedDetail(t, got.Details, "QA-1: rejected")
+	expectReviewedEvidence(t, got.Evidence, []string{doc.ID})
+}
+
+// reviewedVerifier supplies authenticated decisions; currency and quality evaluation remain real.
+type reviewedVerifier struct{}
+
+func (reviewedVerifier) VerifySet(_ context.Context, set *assessment.Set) (assessment.Verified, error) {
+	out := assessment.Verified{Approvals: set.Approvals}
+	for _, approval := range set.Approvals {
+		out.Results = append(out.Results, assessment.Verification{
+			RecordID: approval.ID, Kind: assessment.RecordApproval, Applied: true,
+			Authority: approval.Reviewer.Authority, Mechanism: "signed",
+		})
+	}
+
+	return out, nil
 }
