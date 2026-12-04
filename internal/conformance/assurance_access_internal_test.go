@@ -7,6 +7,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/assurance"
 	checkverdict "github.com/inclaro/concordia/internal/assurance/checkresult/verdict"
+	"github.com/inclaro/concordia/internal/assurance/evaluate"
 	"github.com/inclaro/concordia/internal/assurance/evaluate/netpol"
 	"github.com/inclaro/concordia/internal/assurance/evidence"
 	"github.com/inclaro/concordia/internal/assurance/render"
@@ -98,6 +99,87 @@ func TestDestinationPortsIncludeAProbeOutsideEveryRule(t *testing.T) {
 		if !seen[want] {
 			t.Errorf("ports %v lack %s (the probe is the lowest port that no rule or range covers)", got, want)
 		}
+	}
+}
+
+// A UDP range on another workload must not hide the unnamed TCP probe that exposes an open destination.
+func TestDestinationPortsKeepTCPProbeWhenUDPRangeCoversEveryPort(t *testing.T) {
+	t.Parallel()
+
+	end := maxPortNumber
+	input := &netpol.Input{
+		Evidence:   evaluate.EvidenceRendered,
+		Namespaces: []netpol.Namespace{{Name: "shop", Coverage: assurance.CoverageComplete}},
+		Workloads: []netpol.Workload{
+			{Namespace: "shop", Name: "web"},
+			{Namespace: "shop", Name: "api", Labels: map[string]string{"app": "api"}},
+		},
+		Policies: []netpol.NetworkPolicy{
+			{
+				Metadata: evaluate.ObjectMeta{Namespace: "shop", Name: "udp-other"},
+				Spec: netpol.PolicySpec{
+					PodSelector: evaluate.LabelSelector{MatchLabels: map[string]string{"app": "other"}},
+					Ingress: []netpol.IngressRule{{Ports: []netpol.Port{
+						{Protocol: netpol.ProtocolUDP, Port: netpol.PortNumber(1), EndPort: &end},
+					}}},
+				},
+			},
+			{
+				Metadata: evaluate.ObjectMeta{Namespace: "shop", Name: "tcp-api"},
+				Spec: netpol.PolicySpec{
+					PodSelector: evaluate.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
+					Ingress:     []netpol.IngressRule{{Ports: []netpol.Port{{Protocol: netpol.ProtocolTCP}}}},
+				},
+			},
+		},
+	}
+	ports := destinationPorts(input, &input.Workloads[1])
+
+	want := []portKey{{netpol.ProtocolTCP, 1}, {netpol.ProtocolUDP, 1}, {netpol.ProtocolUDP, maxPortNumber}}
+	if !slices.Equal(ports, want) {
+		t.Errorf("ports = %v, want %v", ports, want)
+	}
+
+	ask := &accessAsk{
+		run:         &assuranceRun{},
+		model:       &envModel{},
+		plan:        &policy.RulePlan{Predicate: policy.Predicate{EffectiveAccess: &policy.EffectiveAccess{Dimension: policy.DimensionNetwork, Expect: policy.ExpectDenied}}},
+		declaration: &workspace.AssuranceEvaluator{Assumes: []string{workspace.AssumeNetworkPolicyEnforced}},
+	}
+	network := &networkAsker{ask: ask, input: input, evaluator: netpol.New(input)}
+	source := &render.Resource{ID: render.ResourceID{Namespace: "shop", Name: "web"}}
+	destination := &render.Resource{ID: render.ResourceID{Namespace: "shop", Name: "api"}}
+	probes := network.probeAll([]*render.Resource{source}, []*render.Resource{destination})
+
+	outcomes := ask.portOutcomes([2]string{"web", "api"}, probes)
+	if len(outcomes) != 1 || outcomes[0].Verdict != VerdictViolation {
+		t.Errorf("outcomes = %+v, want a violation through the unnamed TCP port", outcomes)
+	}
+}
+
+func TestDestinationPortsProbeEachProtocolIndependently(t *testing.T) {
+	t.Parallel()
+
+	input := &netpol.Input{Policies: []netpol.NetworkPolicy{{Spec: netpol.PolicySpec{
+		Ingress: []netpol.IngressRule{{Ports: []netpol.Port{
+			{Protocol: netpol.ProtocolUDP, Port: netpol.PortNumber(1)},
+		}}},
+		Egress: []netpol.EgressRule{{Ports: []netpol.Port{
+			{Protocol: netpol.ProtocolSCTP},
+		}}},
+	}}}}
+	destination := &netpol.Workload{Ports: []netpol.ContainerPort{
+		{Protocol: "udp", ContainerPort: 2},
+		{ContainerPort: 1},
+	}}
+	want := []portKey{
+		{netpol.ProtocolSCTP, 1},
+		{netpol.ProtocolTCP, 1}, {netpol.ProtocolTCP, 2},
+		{netpol.ProtocolUDP, 1}, {netpol.ProtocolUDP, 2}, {netpol.ProtocolUDP, 3},
+	}
+
+	if got := destinationPorts(input, destination); !slices.Equal(got, want) {
+		t.Errorf("ports = %v, want independent probes in protocol order %v", got, want)
 	}
 }
 

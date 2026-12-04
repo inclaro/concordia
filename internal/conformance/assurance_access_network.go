@@ -3,6 +3,7 @@ package conformance
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,10 +60,13 @@ func (s *portSet) addRange(protocol string, from, to int) {
 	}
 }
 
-// collect adds the numbers and the ranges of the rule ports. A named port is resolved against the container ports by
-// the evaluator, so it adds nothing here.
-func (s *portSet) collect(ports []netpol.Port) {
+// collect adds the numbers and ranges of rule ports. Named ports are resolved by the evaluator; rules without a
+// number still register their protocol so that it receives an unnamed probe.
+func (s *cloudPortSet) collect(ports []netpol.Port) {
 	for _, port := range ports {
+		protocol := protocolOf(port.Protocol)
+		set := s.of(protocol)
+
 		if port.Port == nil || port.Port.IsName {
 			continue
 		}
@@ -72,32 +76,40 @@ func (s *portSet) collect(ports []netpol.Port) {
 			end = *port.EndPort
 		}
 
-		s.addRange(port.Protocol, port.Port.Number, end)
+		set.addRange(protocol, port.Port.Number, end)
 	}
 }
 
 // destinationPorts gives the ports to query when the rule names none: the ports that the destination declares, every
-// number that a policy rule names (the ends of ranges included), and one port that no rule names, which stands for
-// "every other port". Without the last one a rule that allows all ports would not be seen when the destination
-// declares none.
+// number that a policy rule names (the ends of ranges included), and one port per protocol that no rule names,
+// which stands for "every other port". TCP is always queried. Without these probes a rule that allows all ports
+// would not be seen when the destination declares none.
 func destinationPorts(input *netpol.Input, destination *netpol.Workload) []portKey {
-	set := &portSet{seen: map[portKey]bool{}, named: map[int]bool{}}
+	set := &cloudPortSet{byProtocol: map[string]*portSet{}}
+	set.of(netpol.ProtocolTCP)
 
 	for _, port := range destination.Ports {
-		set.add(port.Protocol, port.ContainerPort)
+		protocol := protocolOf(port.Protocol)
+		set.of(protocol).add(protocol, port.ContainerPort)
 	}
 
 	for i := range input.Policies {
 		set.collectPolicy(&input.Policies[i])
 	}
 
-	set.addUnnamedProbe()
+	var out []portKey
 
-	return set.sorted()
+	for _, protocol := range slices.Sorted(maps.Keys(set.byProtocol)) {
+		ports := set.byProtocol[protocol]
+		ports.addUnnamedProbeFor(protocol)
+		out = append(out, ports.sorted()...)
+	}
+
+	return out
 }
 
 // collectPolicy adds the ports that the ingress and egress rules of a policy name.
-func (s *portSet) collectPolicy(np *netpol.NetworkPolicy) {
+func (s *cloudPortSet) collectPolicy(np *netpol.NetworkPolicy) {
 	for _, rule := range np.Spec.Ingress {
 		s.collect(rule.Ports)
 	}
@@ -105,11 +117,6 @@ func (s *portSet) collectPolicy(np *netpol.NetworkPolicy) {
 	for _, rule := range np.Spec.Egress {
 		s.collect(rule.Ports)
 	}
-}
-
-// addUnnamedProbe adds the lowest TCP port that no rule names and no range covers.
-func (s *portSet) addUnnamedProbe() {
-	s.addUnnamedProbeFor(netpol.ProtocolTCP)
 }
 
 // addUnnamedProbeFor adds the lowest port of the protocol that no rule names and no range covers.
