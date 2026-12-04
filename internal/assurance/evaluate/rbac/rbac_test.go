@@ -511,6 +511,49 @@ clusterRoleBindings:
 	}
 }
 
+func TestWhoOrdersUniqueGrantsByRuleThenSubject(t *testing.T) {
+	t.Parallel()
+
+	ev := newEval(build(t, `
+roles:
+  - metadata: {name: secret-reader, namespace: shop}
+    rules:
+      - {apiGroups: [""], resources: [secrets], verbs: [get]}
+      - {apiGroups: [""], resources: [secrets], verbs: ["*"]}
+roleBindings:
+  - metadata: {name: local, namespace: shop}
+    subjects: [{kind: User, name: bob}, {kind: User, name: alice}, {kind: User, name: bob}]
+    roleRef: {kind: Role, name: secret-reader}
+`))
+	res := ev.Who(&rbac.Request{Verb: "get", Resource: "secrets", Namespace: "shop"})
+	binding := rbac.Ref{Kind: "RoleBinding", Namespace: "shop", Name: "local"}
+	role := rbac.Ref{Kind: "Role", Namespace: "shop", Name: "secret-reader"}
+	alice := rbac.Subject{Kind: rbac.KindUser, Name: "alice"}
+	bob := rbac.Subject{Kind: rbac.KindUser, Name: "bob"}
+
+	want := []rbac.Grant{
+		{Binding: binding, Role: role, Rule: 0, Subject: alice},
+		{Binding: binding, Role: role, Rule: 0, Subject: bob},
+		{Binding: binding, Role: role, Rule: 1, Subject: alice},
+		{Binding: binding, Role: role, Rule: 1, Subject: bob},
+	}
+	if res.Verdict != rbac.Granted || !slices.Equal(res.Grants, want) {
+		t.Fatalf("Who = %s, %+v; want granted, %+v", res.Verdict, res.Grants, want)
+	}
+}
+
+func TestCompareGrantsIsAntisymmetric(t *testing.T) {
+	t.Parallel()
+
+	a := rbac.Grant{Rule: 1}
+	b := rbac.Grant{Rule: 2}
+
+	forward, backward := rbac.CompareGrants(&a, &b), rbac.CompareGrants(&b, &a)
+	if forward != -backward {
+		t.Fatalf("compare(a, b) = %d, compare(b, a) = %d; want opposite signs", forward, backward)
+	}
+}
+
 // grantSubjects lists the subjects of grants as "Kind/Name", in grant order.
 func grantSubjects(grants []rbac.Grant) []string {
 	names := make([]string, 0, len(grants))

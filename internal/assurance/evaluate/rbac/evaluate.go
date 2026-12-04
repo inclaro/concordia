@@ -1,6 +1,7 @@
 package rbac
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -319,7 +320,7 @@ func compareRefs(a, b Ref) int {
 
 func compareGrants(a, b *Grant) int {
 	return cmpChain(
-		compareRefs(a.Binding, b.Binding), compareRefs(a.Role, b.Role), a.Rule,
+		compareRefs(a.Binding, b.Binding), compareRefs(a.Role, b.Role), cmp.Compare(a.Rule, b.Rule),
 		canonjson.CompareUTF16(a.Subject.Kind, b.Subject.Kind),
 		canonjson.CompareUTF16(a.Subject.Namespace, b.Subject.Namespace),
 		canonjson.CompareUTF16(a.Subject.Name, b.Subject.Name),
