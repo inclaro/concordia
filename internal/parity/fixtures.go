@@ -215,7 +215,7 @@ func nearestURLMapping(caseDir, file string) string {
 			return candidate
 		}
 
-		if dir == "." {
+		if path.Dir(dir) == dir {
 			return ""
 		}
 	}

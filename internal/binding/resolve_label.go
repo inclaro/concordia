@@ -102,7 +102,7 @@ func buildOwner(pkgs map[string]struct{}, file string) (string, bool) {
 			return d, true
 		}
 
-		if d == "" {
+		if d == "" || d == "/" {
 			return "", false
 		}
 	}
