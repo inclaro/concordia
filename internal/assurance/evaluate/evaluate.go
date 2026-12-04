@@ -42,6 +42,7 @@ const (
 	GapClusterCoverage     = "cluster-coverage-incomplete"
 	GapNamespaceMissing    = "namespace-not-in-input"
 	GapWorkloadMissing     = "workload-not-in-input"
+	GapAmbiguousWorkload   = "workload-ambiguous"
 	GapUnsupportedKind     = "unsupported-policy-kind"
 	GapUnresolvedPort      = "unresolved-named-port"
 	GapClusterRange        = "cluster-dependent-range"

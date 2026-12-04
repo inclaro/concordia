@@ -1,6 +1,7 @@
 package netpol_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,6 +19,59 @@ func TestNetworkPolicySemantics(t *testing.T) {
 
 			assertScenario(t, &sc)
 		})
+	}
+}
+
+func TestAmbiguousWorkloadNames(t *testing.T) {
+	t.Parallel()
+
+	for _, firstKind := range []string{"Deployment", "Job"} {
+		t.Run(firstKind+" first", func(t *testing.T) {
+			t.Parallel()
+
+			in := build(t)
+
+			kinds := []string{"Deployment", "Job"}
+			if firstKind == "Job" {
+				kinds[0], kinds[1] = kinds[1], kinds[0]
+			}
+
+			in.Workloads = []netpol.Workload{
+				{Kind: kinds[0], Namespace: "shop", Name: "shared"},
+				{Kind: kinds[1], Namespace: "shop", Name: "shared"},
+				{Kind: "Deployment", Namespace: "shop", Name: "unique"},
+				{Kind: "Deployment", Namespace: "ops", Name: "shared"},
+			}
+			ev := newEval(in)
+
+			for _, query := range []*netpol.Query{
+				q(wl("shop", "shared"), addr("203.0.113.1"), 80),
+				q(addr("203.0.113.1"), wl("shop", "shared"), 80),
+			} {
+				res := ev.Evaluate(query)
+				if res.Verdict != netpol.Unknown || res.Reason != evaluate.ReasonSubjectNotFound {
+					t.Fatalf("ambiguous workload = %s (%s), want unknown subject", res.Verdict, res.Reason)
+				}
+
+				wantGaps := []assurance.Gap{{Kind: evaluate.GapAmbiguousWorkload, Detail: "shop/shared"}}
+				if !slices.Equal(res.Gaps, wantGaps) {
+					t.Fatalf("ambiguity gaps = %+v", res.Gaps)
+				}
+			}
+
+			for _, end := range []netpol.Endpoint{wl("shop", "unique"), wl("ops", "shared")} {
+				assertUnambiguousWorkload(t, ev, end)
+			}
+		})
+	}
+}
+
+func assertUnambiguousWorkload(t *testing.T, ev *netpol.Evaluator, end netpol.Endpoint) {
+	t.Helper()
+
+	res := ev.Evaluate(q(end, addr("203.0.113.1"), 80))
+	if res.Verdict != netpol.Allowed || len(res.Gaps) != 0 {
+		t.Fatalf("unique workload %+v = %s, gaps %+v", end, res.Verdict, res.Gaps)
 	}
 }
 

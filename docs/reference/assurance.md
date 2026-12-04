@@ -515,6 +515,7 @@ An evaluator that cannot evaluate a construct gives `unknown` with a gap, for th
 | `invalid-selector`, `invalid-address-range`, `invalid-peer` | The document does not parse. |
 | `namespace-coverage-incomplete`, `cluster-coverage-incomplete` | The render of the namespace, or of the cluster-scoped resources, is not `complete`. |
 | `namespace-not-in-input`, `workload-not-in-input` | The result needs a namespace or a workload that is not in the rendered input. |
+| `workload-ambiguous` | More than one rendered workload has the endpoint's namespace and name, for example a Deployment and a Job. The query cannot distinguish their kinds and gives `unknown`. |
 | `missing-role-target`, `invalid-role-reference`, `aggregation-cycle` | A role that a binding names is missing or not valid, or aggregation refers to itself. |
 | `declared-evidence-only` | The input is declared-level evidence, which has no selectors and rules. |
 

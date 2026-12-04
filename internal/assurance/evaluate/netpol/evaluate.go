@@ -92,6 +92,7 @@ type Result struct {
 type Evaluator struct {
 	namespaces map[string]*Namespace
 	workloads  map[string]*Workload
+	ambiguous  map[string]bool
 	in         *Input
 	podRanges  []netip.Prefix
 	gate       []assurance.Gap
@@ -106,16 +107,14 @@ func New(input *Input) *Evaluator {
 		in:         input,
 		namespaces: make(map[string]*Namespace, len(input.Namespaces)),
 		workloads:  make(map[string]*Workload, len(input.Workloads)),
+		ambiguous:  make(map[string]bool),
 	}
 
 	for i := range input.Namespaces {
 		evaluator.namespaces[input.Namespaces[i].Name] = &input.Namespaces[i]
 	}
 
-	for i := range input.Workloads {
-		work := &input.Workloads[i]
-		evaluator.workloads[work.Namespace+"/"+work.Name] = work
-	}
+	evaluator.indexWorkloads()
 
 	for _, cidr := range input.PodRanges {
 		prefix, err := netip.ParsePrefix(cidr)
@@ -137,6 +136,21 @@ func New(input *Input) *Evaluator {
 	}
 
 	return evaluator
+}
+
+func (e *Evaluator) indexWorkloads() {
+	for i := range e.in.Workloads {
+		work := &e.in.Workloads[i]
+
+		key := work.Namespace + "/" + work.Name
+		if _, exists := e.workloads[key]; exists {
+			e.ambiguous[key] = true
+
+			continue
+		}
+
+		e.workloads[key] = work
+	}
 }
 
 // InputDigest is the digest of the evaluated input.
@@ -240,7 +254,14 @@ func (e *Evaluator) resolve(end Endpoint) (endpoint, []assurance.Gap) {
 		return endpoint{addr: addr.Unmap()}, nil
 	}
 
-	work, ok := e.workloads[end.Namespace+"/"+end.Workload]
+	key := end.Namespace + "/" + end.Workload
+	if e.ambiguous[key] {
+		return endpoint{invalid: true}, []assurance.Gap{{
+			Kind: evaluate.GapAmbiguousWorkload, Detail: key,
+		}}
+	}
+
+	work, ok := e.workloads[key]
 	if !ok {
 		return endpoint{invalid: true}, []assurance.Gap{{
 			Kind: evaluate.GapWorkloadMissing, Detail: fmt.Sprintf("workload %s/%s is not in the rendered input", end.Namespace, end.Workload),
