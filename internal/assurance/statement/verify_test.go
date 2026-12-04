@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,20 +142,28 @@ func TestVerifyValidSignatureIsProducerAuthenticated(t *testing.T) {
 
 	loaded, path := checkResultBundle(t)
 	args := filepath.Join(t.TempDir(), "args")
-	producers := []workspace.Producer{
-		producer("a-other", "/keys/other.pub", workspace.ProducerClaimCheckResult),
-		producer("ci", "/keys/ci.pub", workspace.ProducerClaimCheckResult),
+	key := writeFile(t, "ci.pub", []byte("key"))
+	root := filepath.Dir(key)
+
+	other := filepath.Join(root, "other.pub")
+	if err := os.WriteFile(other, []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	got := runVerify(t, acceptOnly(t, "/keys/ci.pub", args), &statement.VerifyInput{
-		Path: path, Loaded: loaded, Producers: producers,
+	producers := []workspace.Producer{
+		producer("a-other", other, workspace.ProducerClaimCheckResult),
+		producer("ci", key, workspace.ProducerClaimCheckResult),
+	}
+
+	got := runVerify(t, acceptOnly(t, key, args), &statement.VerifyInput{
+		Path: path, Loaded: loaded, Producers: producers, Root: root,
 	})
 
 	expectEqual(t, "signature", got.Signature, statement.SignatureVerified)
 	expectEqual(t, "producer", got.ProducerID, "ci")
 	expectEqual(t, "subject", got.Subject, statement.SubjectUnchecked)
 	expectAuthenticated(t, admission(got, producers, workspace.ProducerClaimCheckResult))
-	expectCosignArguments(t, args, "verify-blob-attestation --bundle "+path+" --type "+statement.PredicateCheckResult+" --check-claims=false --key /keys/other.pub")
+	expectCosignArguments(t, args, "verify-blob-attestation --bundle "+path+" --type "+statement.PredicateCheckResult+" --check-claims=false --key "+other)
 	expectNoDiagnostics(t, &got, "build/results/unit.json")
 }
 
@@ -162,10 +171,11 @@ func TestVerifyFailedSignatureIsInadmissibleWithAWarning(t *testing.T) {
 	t.Parallel()
 
 	loaded, path := checkResultBundle(t)
-	producers := []workspace.Producer{producer("ci", "/keys/ci.pub", workspace.ProducerClaimCheckResult)}
+	key := writeFile(t, "ci.pub", []byte("key"))
+	producers := []workspace.Producer{producer("ci", key, workspace.ProducerClaimCheckResult)}
 
 	got := runVerify(t, acceptOnly(t, "/keys/nobody.pub", filepath.Join(t.TempDir(), "args")), &statement.VerifyInput{
-		Path: path, Loaded: loaded, Producers: producers,
+		Path: path, Loaded: loaded, Producers: producers, Root: filepath.Dir(key),
 	})
 
 	expectEqual(t, "signature", got.Signature, statement.SignatureFailed)
@@ -189,10 +199,12 @@ func TestVerifyOfflineWithATrustedRootRunsCosignWithIt(t *testing.T) {
 
 	loaded, path := checkResultBundle(t)
 	args := filepath.Join(t.TempDir(), "args")
-	producers := []workspace.Producer{producer("ci", "/keys/ci.pub", workspace.ProducerClaimCheckResult)}
+	key := writeFile(t, "ci.pub", []byte("key"))
+	producers := []workspace.Producer{producer("ci", key, workspace.ProducerClaimCheckResult)}
 
-	got := runVerify(t, acceptOnly(t, "/keys/ci.pub", args), &statement.VerifyInput{
+	got := runVerify(t, acceptOnly(t, key, args), &statement.VerifyInput{
 		Path: path, Loaded: loaded, Producers: producers, Offline: true, TrustedRoot: "/ws/.sigstore/trusted_root.json",
+		Root: filepath.Dir(key),
 	})
 
 	expectEqual(t, "signature", got.Signature, statement.SignatureVerified)
@@ -223,6 +235,111 @@ func TestVerifyOfflineWithoutATrustedRootDoesNotStartCosign(t *testing.T) {
 	}
 
 	expectNoDiagnostics(t, &got, "x")
+}
+
+func TestVerifyOfflineRemoteKeysDoNotStartCosign(t *testing.T) {
+	t.Parallel()
+
+	loaded, path := checkResultBundle(t)
+	started := filepath.Join(t.TempDir(), "started")
+	exe := fakeCosign(t, `echo started > "`+started+`"`+"\n")
+	producers := []workspace.Producer{producer("ci", "awskms:///alias/x", workspace.ProducerClaimCheckResult)}
+	input := &statement.VerifyInput{
+		Path: path, Loaded: loaded, Producers: producers, Offline: true, TrustedRoot: "trusted_root.json",
+	}
+
+	got := runVerify(t, exe, input)
+	expectEqual(t, "signature", got.Signature, statement.SignatureUnavailable)
+
+	if _, err := os.Stat(started); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cosign must not start: %v", err)
+	}
+
+	got = runVerify(t, "/nonexistent/cosign", input)
+	expectEqual(t, "missing cosign signature", got.Signature, statement.SignatureUnavailable)
+}
+
+func TestVerifyRefusesKeysOutsideRoot(t *testing.T) {
+	t.Parallel()
+
+	outside := writeFile(t, "ci.pub", []byte("key"))
+	root := t.TempDir()
+
+	link := filepath.Join(root, "linked.pub")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name string
+		key  string
+	}{
+		{name: "parent traversal", key: "../keys/ci.pub"},
+		{name: "absolute outside", key: outside},
+		{name: "symlink outside", key: "linked.pub"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			loaded, path := checkResultBundle(t)
+			started := filepath.Join(t.TempDir(), "started")
+			exe := fakeCosign(t, `echo started > "`+started+`"`+"\n")
+			got := runVerify(t, exe, &statement.VerifyInput{
+				Path: path, Loaded: loaded, Root: root,
+				Producers: []workspace.Producer{producer("ci", tt.key, workspace.ProducerClaimCheckResult)},
+			})
+			expectEqual(t, "signature", got.Signature, statement.SignatureFailed)
+			expectContains(t, "failure", got.Failure, "producer ci key:")
+			expectContains(t, "failure", got.Failure, "path leaves the root")
+
+			if _, err := os.Stat(started); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("cosign must not start: %v", err)
+			}
+		})
+	}
+}
+
+func TestVerifyContinuesAfterRefusedOrOfflineProducer(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		key     string
+		offline bool
+	}{
+		{name: "refused key", key: "../outside.pub"},
+		{name: "offline remote key", key: "awskms:///alias/x", offline: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			loaded, path := checkResultBundle(t)
+			args := filepath.Join(t.TempDir(), "args")
+			producers := []workspace.Producer{
+				producer("a-refused", tt.key, workspace.ProducerClaimCheckResult),
+				producer("ci", "env://PUBLIC_KEY", workspace.ProducerClaimCheckResult),
+			}
+			got := runVerify(t, acceptOnly(t, "env://PUBLIC_KEY", args), &statement.VerifyInput{
+				Path: path, Loaded: loaded, Root: t.TempDir(), Producers: producers,
+				Offline: tt.offline, TrustedRoot: "trusted_root.json",
+			})
+			expectEqual(t, "signature", got.Signature, statement.SignatureVerified)
+			expectEqual(t, "producer", got.ProducerID, "ci")
+
+			calls, err := os.ReadFile(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if strings.Contains(string(calls), tt.key) {
+				t.Fatalf("cosign used refused key: %s", calls)
+			}
+
+			expectEqual(t, "cosign calls", strings.Count(string(calls), "\n"), 1)
+		})
+	}
 }
 
 func TestVerifyNeedsCosignOnlyWhenItRuns(t *testing.T) {
