@@ -184,7 +184,7 @@ func provFakeCosign(t *testing.T, signed [][]byte) string {
 if [ "$1" = version ]; then echo 'GitVersion:    v3.0.2'; exit 0; fi
 bundle=""
 while [ $# -gt 0 ]; do
-  if [ "$1" = "--bundle" ]; then bundle="$2"; fi
+  case "$1" in --bundle=*) bundle="${1#*=}";; esac
   shift
 done
 sum=$(sha256sum "$bundle" | cut -d' ' -f1)

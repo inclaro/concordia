@@ -131,7 +131,7 @@ func TestExportBundleSignsWithCosign(t *testing.T) {
 	s := newChkSetup(t, nil, nil)
 	script := filepath.Join(t.TempDir(), "cosign")
 
-	exportTestWriteScript(t, script, "#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"--bundle\" ]; then echo sig > \"$2\"; fi; shift; done\n")
+	exportTestWriteScript(t, script, "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in --bundle=*) echo sig > \"${1#*=}\";; esac; shift; done\n")
 
 	s.cfg.Env["COSIGN"] = script
 

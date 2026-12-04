@@ -202,8 +202,8 @@ echo "$@" >> "@ARGS@"
 id=""; key=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --certificate-identity) id="$2";;
-    --key) key="$2";;
+    --certificate-identity=*) id="${1#*=}";;
+    --key=*) key="${1#*=}";;
   esac
   shift
 done

@@ -22,8 +22,8 @@ func signedCheckCosignArguments(t *testing.T, cosign, root string) {
 	}
 
 	for _, want := range []string{
-		"verify-blob --bundle " + verifyBundlePath(root),
-		"--certificate-identity alice@example.com", "--certificate-oidc-issuer https://accounts.example.com",
+		"verify-blob --bundle=" + verifyBundlePath(root),
+		"--certificate-identity=alice@example.com", "--certificate-oidc-issuer=https://accounts.example.com",
 	} {
 		if !strings.Contains(string(args), want) {
 			t.Errorf("cosign arguments %q lack %q", args, want)

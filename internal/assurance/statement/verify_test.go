@@ -52,7 +52,7 @@ func acceptOnly(t *testing.T, key, argsFile string) string {
 
 	return fakeCosign(t, `echo "$@" >> "`+argsFile+`"
 case "$*" in
-  *"--key `+key+` "*|*"--key `+key+`") cat "`+accept+`" >&2; exit 0 ;;
+  *"--key=`+key+` "*|*"--key=`+key+`") cat "`+accept+`" >&2; exit 0 ;;
 esac
 cat "`+reject+`" >&2
 exit 1
@@ -163,7 +163,7 @@ func TestVerifyValidSignatureIsProducerAuthenticated(t *testing.T) {
 	expectEqual(t, "producer", got.ProducerID, "ci")
 	expectEqual(t, "subject", got.Subject, statement.SubjectUnchecked)
 	expectAuthenticated(t, admission(got, producers, workspace.ProducerClaimCheckResult))
-	expectCosignArguments(t, args, "verify-blob-attestation --bundle "+path+" --type "+statement.PredicateCheckResult+" --check-claims=false --key "+other)
+	expectCosignArguments(t, args, "verify-blob-attestation --bundle="+path+" --type="+statement.PredicateCheckResult+" --check-claims=false --key="+other)
 	expectNoDiagnostics(t, &got, "build/results/unit.json")
 }
 
@@ -208,7 +208,27 @@ func TestVerifyOfflineWithATrustedRootRunsCosignWithIt(t *testing.T) {
 	})
 
 	expectEqual(t, "signature", got.Signature, statement.SignatureVerified)
-	expectCosignArguments(t, args, "--trusted-root /ws/.sigstore/trusted_root.json")
+	expectCosignArguments(t, args, "--trusted-root=/ws/.sigstore/trusted_root.json")
+}
+
+func TestVerifyInvalidProducerRecordsFailureWithoutStartingCosign(t *testing.T) {
+	t.Parallel()
+
+	loaded, path := checkResultBundle(t)
+	called := filepath.Join(t.TempDir(), "called")
+	exe := fakeCosign(t, `touch "`+called+`"`)
+	producers := []workspace.Producer{{
+		ID: "invalid", Authentication: workspace.ProducerAuthentication{
+			Method: workspace.AuthCosignKeyless, Identity: "bot@example.com",
+		},
+	}}
+	got := runVerify(t, exe, &statement.VerifyInput{Path: path, Loaded: loaded, Producers: producers})
+	expectEqual(t, "signature", got.Signature, statement.SignatureFailed)
+	expectContains(t, "failure", got.Failure, "signer: a key or both a certificate identity and an issuer are required")
+
+	if _, err := os.Stat(called); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cosign started: %v", err)
+	}
 }
 
 func TestVerifyOfflineWithoutATrustedRootDoesNotStartCosign(t *testing.T) {

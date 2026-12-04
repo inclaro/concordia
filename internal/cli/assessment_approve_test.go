@@ -433,7 +433,7 @@ func fakeCosignScript(t *testing.T) (script, argsFile string) {
 	script = filepath.Join(dir, "cosign")
 	argsFile = filepath.Join(dir, "args.txt")
 	text := "#!/bin/sh\necho \"$@\" >> \"" + argsFile + "\"\n" +
-		"while [ $# -gt 0 ]; do if [ \"$1\" = \"--bundle\" ]; then echo '{}' > \"$2\"; fi; shift; done\n"
+		"while [ $# -gt 0 ]; do case \"$1\" in --bundle=*) echo '{}' > \"${1#*=}\";; esac; shift; done\n"
 
 	if err := os.WriteFile(script, []byte(text), 0o700); err != nil {
 		t.Fatal(err)
@@ -473,7 +473,7 @@ func TestAssessmentApproveSignsTheCanonicalRecord(t *testing.T) {
 	}
 
 	args, _ := os.ReadFile(argsFile)
-	if !strings.Contains(string(args), "sign-blob --yes --bundle "+filepath.Join(dir, filepath.FromSlash(bundle))+" --key k ") {
+	if !strings.Contains(string(args), "sign-blob --yes --bundle="+filepath.Join(dir, filepath.FromSlash(bundle))+" --key=k -- ") {
 		t.Errorf("cosign arguments = %q", args)
 	}
 

@@ -111,7 +111,7 @@ func TestOfflineWithoutTrustedRootStartsNoCosign(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if want := "--trusted-root " + resolved; !strings.Contains(text, want) {
+	if want := "--trusted-root=" + resolved; !strings.Contains(text, want) {
 		t.Errorf("cosign calls = %q, want %q", text, want)
 	}
 

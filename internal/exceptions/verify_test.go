@@ -267,7 +267,7 @@ func fakeCosign(t *testing.T, identity string) string {
 id=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --certificate-identity) id="$2";;
+    --certificate-identity=*) id="${1#*=}";;
   esac
   shift
 done

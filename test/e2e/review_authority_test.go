@@ -228,8 +228,8 @@ cmd="$1"
 id=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --bundle) if [ "$cmd" = "sign-blob" ]; then echo '{}' > "$2"; fi;;
-    --certificate-identity) id="$2";;
+    --bundle=*) if [ "$cmd" = "sign-blob" ]; then echo '{}' > "${1#*=}"; fi;;
+    --certificate-identity=*) id="${1#*=}";;
   esac
   shift
 done

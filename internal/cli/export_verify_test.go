@@ -200,7 +200,7 @@ func TestExportVerifySignatureOfflineNeedsATrustedRoot(t *testing.T) {
 	res = s.run(t, "--offline", "export", "verify", path, "--verify-signature", "--key", "k", "--trusted-root", root)
 
 	args, _ := os.ReadFile(argsFile)
-	if res.Code != 0 || !strings.Contains(string(args), "--trusted-root "+root) {
+	if res.Code != 0 || !strings.Contains(string(args), "--trusted-root="+root) {
 		t.Fatalf("with --trusted-root: exit code = %d, stderr = %q, cosign arguments = %q", res.Code, res.Stderr, args)
 	}
 }

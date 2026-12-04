@@ -68,7 +68,7 @@ func TestPathNeedsCosign(t *testing.T) {
 func TestSignBlobWritesTheBundleBesideTheBlob(t *testing.T) {
 	t.Parallel()
 
-	exe := script(t, `while [ $# -gt 0 ]; do if [ "$1" = "--bundle" ]; then echo sig > "$2"; fi; shift; done`)
+	exe := script(t, `while [ $# -gt 0 ]; do case "$1" in --bundle=*) echo sig > "${1#*=}";; esac; shift; done`)
 	blob := filepath.Join(t.TempDir(), "record.json")
 
 	got, err := cosign.SignBlob(context.Background(), exe, blob, "k")
@@ -116,8 +116,8 @@ func TestVerifyBlobPassesThePinnedFlags(t *testing.T) {
 
 	got, _ := os.ReadFile(args)
 
-	want := "verify-blob --bundle " + bundle + " --certificate-identity bot@example.com " +
-		"--certificate-oidc-issuer https://issuer.example.com " + blob
+	want := "verify-blob --bundle=" + bundle + " --certificate-identity=bot@example.com " +
+		"--certificate-oidc-issuer=https://issuer.example.com -- " + blob
 	if strings.TrimSpace(string(got)) != want {
 		t.Errorf("arguments = %q, want %q", strings.TrimSpace(string(got)), want)
 	}
@@ -128,8 +128,97 @@ func TestVerifyBlobPassesThePinnedFlags(t *testing.T) {
 	}
 
 	got, _ = os.ReadFile(args)
-	if want := "verify-blob --bundle " + bundle + " --key k.pub " + blob; strings.TrimSpace(string(got)) != want {
+	if want := "verify-blob --bundle=" + bundle + " --key=k.pub -- " + blob; strings.TrimSpace(string(got)) != want {
 		t.Errorf("arguments = %q, want %q", strings.TrimSpace(string(got)), want)
+	}
+}
+
+func TestVerifyRejectsInvalidSignerBeforeStartingCosign(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		opts cosign.VerifyOptions
+	}{
+		{name: "mixed", opts: cosign.VerifyOptions{Key: "k", Identity: "i", Issuer: "o"}},
+		{name: "empty"},
+		{name: "identity only", opts: cosign.VerifyOptions{Identity: "i"}},
+		{name: "issuer only", opts: cosign.VerifyOptions{Issuer: "o"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			checkInvalidSigner(t, tt.opts)
+		})
+	}
+}
+
+func checkInvalidSigner(t *testing.T, opts cosign.VerifyOptions) {
+	t.Helper()
+
+	called := filepath.Join(t.TempDir(), "called")
+	exe := script(t, `touch "`+called+`"`)
+	bundle := testBundle(t)
+
+	errs := []error{
+		cosign.VerifyBlob(t.Context(), exe, "blob", bundle, opts),
+		cosign.VerifyBlobAttestation(t.Context(), exe, bundle, "predicate", opts),
+	}
+	for _, err := range errs {
+		if diagWithCode(err, diag.WRK010) == nil {
+			t.Errorf("error = %v, want CO-WRK-010", err)
+		}
+	}
+
+	if _, err := os.Stat(called); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cosign started: %v", err)
+	}
+}
+
+func testBundle(t *testing.T) string {
+	t.Helper()
+
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	if err := os.WriteFile(bundle, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return bundle
+}
+
+func TestBlobArgumentsCannotBecomeOptions(t *testing.T) {
+	t.Parallel()
+
+	args := filepath.Join(t.TempDir(), "args")
+	exe := script(t, `printf '%s\n' "$@" > "`+args+`"`)
+	bundle := testBundle(t)
+
+	for _, sign := range []bool{false, true} {
+		var err error
+		if sign {
+			err = cosign.SignBlobTo(t.Context(), exe, "-x.json", bundle, "--hostile-key")
+		} else {
+			err = cosign.VerifyBlob(t.Context(), exe, "-x.json", bundle, cosign.VerifyOptions{Key: "--hostile-key"})
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		checkSafeBlobArguments(t, args)
+	}
+}
+
+func checkSafeBlobArguments(t *testing.T, args string) {
+	t.Helper()
+
+	got, err := os.ReadFile(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.HasSuffix(string(got), "--\n-x.json\n") || !strings.Contains(string(got), "--key=--hostile-key\n") {
+		t.Errorf("unsafe arguments: %q", got)
 	}
 }
 
@@ -157,7 +246,7 @@ func TestVerifyBlobErrorKinds(t *testing.T) {
 
 	reject := script(t, "echo bad >&2\nexit 1\n")
 
-	if got := kind(cosign.VerifyBlob(context.Background(), reject, blob, bundle, cosign.VerifyOptions{})); got != cosign.KindMissingBundle {
+	if got := kind(cosign.VerifyBlob(context.Background(), reject, blob, bundle, cosign.VerifyOptions{Key: "k.pub"})); got != cosign.KindMissingBundle {
 		t.Errorf("no bundle: kind = %s", got)
 	}
 
@@ -165,11 +254,11 @@ func TestVerifyBlobErrorKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := kind(cosign.VerifyBlob(context.Background(), reject, blob, bundle, cosign.VerifyOptions{})); got != cosign.KindNotVerified {
+	if got := kind(cosign.VerifyBlob(context.Background(), reject, blob, bundle, cosign.VerifyOptions{Key: "k.pub"})); got != cosign.KindNotVerified {
 		t.Errorf("rejected: kind = %s", got)
 	}
 
-	if got := kind(cosign.VerifyBlob(context.Background(), "/nonexistent/cosign", blob, bundle, cosign.VerifyOptions{})); got != cosign.KindCannotRun {
+	if got := kind(cosign.VerifyBlob(context.Background(), "/nonexistent/cosign", blob, bundle, cosign.VerifyOptions{Key: "k.pub"})); got != cosign.KindCannotRun {
 		t.Errorf("not startable: kind = %s", got)
 	}
 }
@@ -196,9 +285,9 @@ func TestVerifyBlobAttestationPassesThePinnedFlags(t *testing.T) {
 		{
 			name: "keyless with a trusted root",
 			opts: cosign.VerifyOptions{Identity: "bot@example.com", Issuer: "https://issuer.example.com", TrustedRoot: "/tr.json"},
-			want: "--certificate-identity bot@example.com --certificate-oidc-issuer https://issuer.example.com --trusted-root /tr.json",
+			want: "--certificate-identity=bot@example.com --certificate-oidc-issuer=https://issuer.example.com --trusted-root=/tr.json",
 		},
-		{name: "key", opts: cosign.VerifyOptions{Key: "k.pub"}, want: "--key k.pub"},
+		{name: "key", opts: cosign.VerifyOptions{Key: "k.pub"}, want: "--key=k.pub"},
 	}
 
 	for _, tt := range tests {
@@ -209,7 +298,7 @@ func TestVerifyBlobAttestationPassesThePinnedFlags(t *testing.T) {
 		got, _ := os.ReadFile(args)
 
 		// cosign must not compare the subject: Concordia does, and the subject is often not a file.
-		want := "verify-blob-attestation --bundle " + bundle + " --type " + predicateType + " --check-claims=false " + tt.want
+		want := "verify-blob-attestation --bundle=" + bundle + " --type=" + predicateType + " --check-claims=false " + tt.want
 		if strings.TrimSpace(string(got)) != want {
 			t.Errorf("%s: arguments = %q, want %q", tt.name, strings.TrimSpace(string(got)), want)
 		}
@@ -233,7 +322,7 @@ func TestVerifyBlobAttestationErrorKinds(t *testing.T) {
 
 	reject := script(t, "echo bad >&2\nexit 1\n")
 	verify := func(exe string) error {
-		return cosign.VerifyBlobAttestation(context.Background(), exe, bundle, "https://example.test/p/v1", cosign.VerifyOptions{})
+		return cosign.VerifyBlobAttestation(context.Background(), exe, bundle, "https://example.test/p/v1", cosign.VerifyOptions{Key: "k.pub"})
 	}
 
 	if got := kind(verify(reject)); got != cosign.KindMissingBundle {
