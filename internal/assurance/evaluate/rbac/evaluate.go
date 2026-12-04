@@ -21,9 +21,10 @@ const (
 	Unknown    Verdict = "unknown"
 )
 
-// Groups that Kubernetes adds to every ServiceAccount user.
+// Built-in groups and user prefixes that Kubernetes assigns to subjects.
 const (
 	groupAuthenticated   = "system:authenticated"
+	groupUnauthenticated = "system:unauthenticated"
 	groupServiceAccounts = "system:serviceaccounts"
 	serviceAccountUser   = "system:serviceaccount:"
 )

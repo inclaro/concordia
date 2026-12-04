@@ -168,6 +168,7 @@ clusterRoles:
   - {metadata: {name: pods-only}, rules: [{apiGroups: [""], resources: [pods], verbs: [get]}]}
   - {metadata: {name: pod-subs}, rules: [{apiGroups: [""], resources: ["pods/*"], verbs: [get]}]}
   - {metadata: {name: scale}, rules: [{apiGroups: [apps], resources: ["*/scale"], verbs: [update]}]}
+  - {metadata: {name: all-subs}, rules: [{apiGroups: [""], resources: ["*/*"], verbs: [get]}]}
   - {metadata: {name: named}, rules: [{apiGroups: [""], resources: [secrets], resourceNames: [db-password], verbs: [get]}]}
   - {metadata: {name: health}, rules: [{nonResourceURLs: ["/healthz", "/metrics/*"], verbs: [get]}]}
   - {metadata: {name: two-rules}, rules: [{apiGroups: [""], resources: [pods], verbs: [list]}, {apiGroups: [""], resources: [secrets], verbs: [delete]}]}
@@ -182,6 +183,7 @@ clusterRoleBindings:
   - {metadata: {name: b8}, subjects: [{kind: User, name: named}], roleRef: {kind: ClusterRole, name: named}}
   - {metadata: {name: b9}, subjects: [{kind: User, name: health}], roleRef: {kind: ClusterRole, name: health}}
   - {metadata: {name: b10}, subjects: [{kind: User, name: two-rules}], roleRef: {kind: ClusterRole, name: two-rules}}
+  - {metadata: {name: b11}, subjects: [{kind: User, name: all-subs}], roleRef: {kind: ClusterRole, name: all-subs}}
 `)
 	ev := newEval(in)
 
@@ -209,6 +211,8 @@ clusterRoleBindings:
 		{"resource rule grants the resource", "pods-only", req("get", "", "pods", ""), rbac.Granted},
 		{"resource/* grants every subresource", "pod-subs", req("get", "", "pods/exec", ""), rbac.Granted},
 		{"resource/* does not grant the resource", "pod-subs", req("get", "", "pods", ""), rbac.NotGranted},
+		{"*/* grants every subresource", "all-subs", req("get", "", "pods/log", ""), rbac.Granted},
+		{"*/* does not grant the resource", "all-subs", req("get", "", "pods", ""), rbac.NotGranted},
 		{"*/subresource", "scale", req("update", "apps", "deployments/scale", ""), rbac.Granted},
 		{"*/subresource, other subresource", "scale", req("update", "apps", "deployments/status", ""), rbac.NotGranted},
 		{"resourceNames matches the name", "named", req("get", "", "secrets", "db-password"), rbac.Granted},
@@ -350,6 +354,37 @@ clusterRoleBindings:
 		if got := ev.Evaluate(tt.q).Verdict; got != tt.want {
 			t.Errorf("%s: verdict = %s, want %s", tt.name, got, tt.want)
 		}
+	}
+}
+
+func TestAnonymousUserGroups(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		group string
+		want  rbac.Verdict
+	}{
+		{"authenticated excludes anonymous", "system:authenticated", rbac.NotGranted},
+		{"unauthenticated includes anonymous", "system:unauthenticated", rbac.Granted},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ev := newEval(build(t, `
+clusterRoles:
+  - {metadata: {name: view-pods}, rules: [{apiGroups: [""], resources: [pods], verbs: [get]}]}
+clusterRoleBindings:
+  - {metadata: {name: readers}, subjects: [{kind: Group, name: "`+tt.group+`"}], roleRef: {kind: ClusterRole, name: view-pods}}
+`))
+
+			subject := rbac.Subject{Kind: rbac.KindUser, Name: "system:anonymous"}
+			if got := ev.Evaluate(query(subject, "get", "pods", "shop")).Verdict; got != tt.want {
+				t.Fatalf("verdict = %s, want %s", got, tt.want)
+			}
+		})
 	}
 }
 
