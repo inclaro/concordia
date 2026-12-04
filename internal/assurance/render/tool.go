@@ -74,13 +74,17 @@ func versionArgs(tool string) []string {
 // the tool reports (`v4.3.1`, as renderer.ParseVersion reads it) and `sha256:<hex>` of the executable file. The
 // program starts with the scrubbed environment and no input.
 func Identify(ctx context.Context, run Runner, tool, executable string) (Identity, error) {
-	if run == nil {
-		run = procexec.Run
-	}
-
 	sum, err := digest.OfFile(executable)
 	if err != nil {
 		return Identity{}, fmt.Errorf("read %s: %w", tool, err)
+	}
+
+	return identifyAs(ctx, run, tool, executable, sum)
+}
+
+func identifyAs(ctx context.Context, run Runner, tool, executable, sum string) (Identity, error) {
+	if run == nil {
+		run = procexec.Run
 	}
 
 	home, err := os.MkdirTemp("", "concordia-probe-")
@@ -128,19 +132,13 @@ func ResolveRenderer(ctx context.Context, run Runner, locate Locator, tool strin
 		found = resolved
 	}
 
-	ident, err := Identify(ctx, run, tool, found)
+	sum, err := digest.OfFile(found)
 	if err != nil {
-		if ctx.Err() != nil {
-			return "", Identity{}, ctx.Err()
-		}
-
-		var spawn *procexec.SpawnError
-		if errors.As(err, &spawn) || errors.Is(err, os.ErrNotExist) {
-			return "", Identity{}, diag.Fail(diag.PRV003, diag.Detail(tool+" cannot be started: "+err.Error()))
-		}
-
-		return "", Identity{}, diag.Fail(diag.PRV003, diag.Detail(err.Error()))
+		return "", Identity{}, rendererError(ctx, tool, fmt.Errorf("read %s: %w", tool, err))
 	}
+
+	// The version is unknown until the digest authorizes executing the binary.
+	ident := Identity{Name: tool, Version: "unknown", SHA256: sum}
 
 	pin, ok := pins[tool]
 	if !ok || pin.SHA256 == "" {
@@ -148,10 +146,36 @@ func ResolveRenderer(ctx context.Context, run Runner, locate Locator, tool strin
 			"%s %s (%s) is not pinned in the lockfile; run `concordia lock update`", tool, ident.Version, ident.SHA256)))
 	}
 
-	if normalizeDigest(pin.SHA256) != normalizeDigest(ident.SHA256) || NormalizeVersion(pin.Version) != NormalizeVersion(ident.Version) {
-		return "", Identity{}, diag.Fail(diag.PRV003, diag.Detail(fmt.Sprintf(
-			"expected %s %s (%s), found %s %s (%s)", tool, pin.Version, pin.SHA256, tool, ident.Version, ident.SHA256)))
+	if normalizeDigest(pin.SHA256) != normalizeDigest(sum) {
+		return "", Identity{}, rendererMismatch(tool, pin, ident)
+	}
+
+	ident, err = identifyAs(ctx, run, tool, found, sum)
+	if err != nil {
+		return "", Identity{}, rendererError(ctx, tool, err)
+	}
+
+	if NormalizeVersion(pin.Version) != NormalizeVersion(ident.Version) {
+		return "", Identity{}, rendererMismatch(tool, pin, ident)
 	}
 
 	return found, ident, nil
+}
+
+func rendererMismatch(tool string, pin Pin, ident Identity) error {
+	return diag.Fail(diag.PRV003, diag.Detail(fmt.Sprintf(
+		"expected %s %s (%s), found %s %s (%s)", tool, pin.Version, pin.SHA256, tool, ident.Version, ident.SHA256)))
+}
+
+func rendererError(ctx context.Context, tool string, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	var spawn *procexec.SpawnError
+	if errors.As(err, &spawn) || errors.Is(err, os.ErrNotExist) {
+		return diag.Fail(diag.PRV003, diag.Detail(tool+" cannot be started: "+err.Error()))
+	}
+
+	return diag.Fail(diag.PRV003, diag.Detail(err.Error()))
 }
