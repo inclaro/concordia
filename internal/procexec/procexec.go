@@ -109,7 +109,7 @@ func Run(ctx context.Context, name string, args []string, opts Options) (Result,
 	stdout := &limitedBuffer{max: limit}
 	stderr := &limitedBuffer{max: limit}
 
-	cmd, err := startCommand(runCtx, name, args, &opts, func(cmd *exec.Cmd) {
+	cmd, grp, err := startCommand(runCtx, name, args, &opts, func(cmd *exec.Cmd) {
 		cmd.Stdout = stdout
 		cmd.Stderr = stderr
 	})
@@ -118,6 +118,9 @@ func Run(ctx context.Context, name string, args []string, opts Options) (Result,
 	}
 
 	waitErr := cmd.Wait()
+
+	grp.close()
+
 	res := Result{Stdout: stdout.buf.String(), Stderr: stderr.buf.String()}
 
 	if stdout.overflow || stderr.overflow {
@@ -170,7 +173,7 @@ func newSpawnError(name string, err error) *SpawnError {
 // such a descriptor until its own exec, for a just-written program. The condition
 // clears within milliseconds, so the start is retried a few times with a new command
 // (an exec.Cmd whose Start failed must not be started again).
-func startCommand(ctx context.Context, name string, args []string, opts *Options, wire func(*exec.Cmd)) (*exec.Cmd, error) {
+func startCommand(ctx context.Context, name string, args []string, opts *Options, wire func(*exec.Cmd)) (*exec.Cmd, *group, error) {
 	for attempt := 0; ; attempt++ {
 		cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // starting the given program without a shell is the function.
 		cmd.Dir = opts.Dir
@@ -178,19 +181,24 @@ func startCommand(ctx context.Context, name string, args []string, opts *Options
 		cmd.WaitDelay = waitDelay
 
 		wire(cmd)
+		grp := isolate(cmd)
 
 		err := cmd.Start()
 		if err == nil {
-			return cmd, nil
+			_ = grp.attach(cmd)
+
+			return cmd, grp, nil
 		}
 
+		grp.close()
+
 		if !errors.Is(err, syscall.ETXTBSY) || attempt >= busyRetries {
-			return nil, err
+			return nil, nil, err
 		}
 
 		select {
 		case <-ctx.Done():
-			return nil, err
+			return nil, nil, err
 		case <-time.After(busyBackoff * time.Duration(attempt+1)):
 		}
 	}

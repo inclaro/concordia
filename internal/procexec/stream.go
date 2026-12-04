@@ -15,12 +15,13 @@ const stderrTailBytes = 64 * 1024
 // Stream is a running program that the caller talks to through stdin and
 // stdout. It keeps the end of stderr, for error messages.
 type Stream struct {
-	// Stdin writes to the program. Stop closes it.
+	// Stdin writes to the program. Kill and Stop close it.
 	Stdin *os.File
 	// Stdout reads from the program. It gives EOF when the program ends and
 	// fails when Kill or Stop closes it.
 	Stdout *os.File
 	proc   *os.Process
+	grp    *group
 	stderr *tailBuffer
 	done   chan struct{}
 }
@@ -44,7 +45,7 @@ func Start(ctx context.Context, name string, args []string, opts Options) (*Stre
 
 	tail := &tailBuffer{max: stderrTailBytes}
 
-	cmd, err := startCommand(context.WithoutCancel(ctx), name, args, &opts, func(cmd *exec.Cmd) {
+	cmd, grp, err := startCommand(context.WithoutCancel(ctx), name, args, &opts, func(cmd *exec.Cmd) {
 		cmd.Stdin = inRead
 		cmd.Stdout = outWrite
 		cmd.Stderr = tail
@@ -59,10 +60,12 @@ func Start(ctx context.Context, name string, args []string, opts Options) (*Stre
 		return nil, newSpawnError(name, err)
 	}
 
-	s := &Stream{Stdin: inWrite, Stdout: outRead, proc: cmd.Process, stderr: tail, done: make(chan struct{})}
+	s := &Stream{Stdin: inWrite, Stdout: outRead, proc: cmd.Process, grp: grp, stderr: tail, done: make(chan struct{})}
 
 	go func() {
 		_ = cmd.Wait()
+
+		grp.close()
 
 		close(s.done)
 	}()
@@ -80,11 +83,13 @@ func (s *Stream) Exited() bool {
 	}
 }
 
-// Kill stops the program at once and closes Stdout, so that a reader of
-// Stdout does not wait. It is safe to call from another goroutine.
+// Kill stops the program and its process group at once and closes both pipes.
+// It is safe to call from another goroutine.
 func (s *Stream) Kill() {
+	s.grp.kill(s.proc.Pid)
 	_ = s.proc.Kill()
 	_ = s.Stdout.Close()
+	_ = s.Stdin.Close()
 }
 
 // Stop closes Stdin and waits up to grace for the program to end, then kills
