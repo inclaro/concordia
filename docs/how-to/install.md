@@ -30,12 +30,12 @@ On Windows, run in PowerShell:
 Invoke-WebRequest https://github.com/inclaro/concordia/releases/latest/download/install.ps1 -OutFile install.ps1; ./install.ps1
 ```
 
-`install.sh` takes `--version <tag>` and `--dir <dir>`; `install.ps1` takes `-Version <tag>` and `-Dir <dir>`. The default version is the latest release. The default directory is `~/.local/bin`, or `%LOCALAPPDATA%\Programs\codebase-memory-mcp` on Windows, the same directory as the CBM default.
+`install.sh` takes `--version <tag>`, `--dir <dir>`, and `--allow-unverified`; `install.ps1` takes `-Version <tag>`, `-Dir <dir>`, and `-AllowUnverified`. The default version is the latest release. The default directory is `~/.local/bin`, or `%LOCALAPPDATA%\Programs\codebase-memory-mcp` on Windows, the same directory as the CBM default.
 
 The installer:
 
 1. Downloads the archive for your platform, `concordia_checksums.txt`, and its signature bundle.
-2. Verifies the checksum file with cosign, with the Sigstore keyless signature of the release workflow, when cosign is on the `PATH`. Without cosign, it checks the checksums only and prints a warning: the checksums then prove that the download is intact, not who made it.
+2. Verifies the checksum file with cosign, using the Sigstore keyless signature of the release workflow. Cosign must be on the `PATH`. Without it, installation stops unless you pass `--allow-unverified` (`-AllowUnverified` in PowerShell). This opt-in checks the checksums only and prints a warning: the checksums then prove that the download is intact, not who made it.
 3. Installs `concordia` into the directory.
 4. Runs `concordia cbm install --dir <dir>`, which installs the pinned CBM build.
 

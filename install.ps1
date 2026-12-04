@@ -4,8 +4,8 @@ Installs Concordia from a public GitHub release of inclaro/concordia, then insta
 
 .DESCRIPTION
 Downloads the release over HTTPS. No GitHub login is needed.
-When cosign is on the PATH, the script verifies the signature of the checksum file. Without cosign it checks the
-checksum only and prints a warning.
+Cosign is required to verify the signature of the checksum file.
+Without cosign, -AllowUnverified permits checksum-only installation with a warning.
 After Concordia is installed, the script runs `concordia cbm install --dir <dir>`. Concordia never replaces a
 different codebase-memory-mcp build. When another build is found, the script reports it and exits with a non-zero
 code after Concordia is installed.
@@ -16,11 +16,15 @@ Release tag, for example v1.2.3. Default: the latest release.
 .PARAMETER Dir
 Install directory for concordia.exe and codebase-memory-mcp.exe.
 Default: $env:LOCALAPPDATA\Programs\codebase-memory-mcp.
+
+.PARAMETER AllowUnverified
+Allow checksum-only installation when cosign is not on the PATH.
 #>
 [CmdletBinding()]
 param(
     [string]$Version = '',
-    [string]$Dir = ''
+    [string]$Dir = '',
+    [switch]$AllowUnverified
 )
 
 $ErrorActionPreference = 'Stop'
@@ -50,6 +54,10 @@ if ([string]::IsNullOrEmpty($Dir)) {
         Stop-Install 'LOCALAPPDATA is not set; use -Dir'
     }
     $Dir = Join-Path $env:LOCALAPPDATA 'Programs\codebase-memory-mcp'
+}
+$cosign = Get-Command cosign -ErrorAction SilentlyContinue
+if ($null -eq $cosign -and -not $AllowUnverified) {
+    Stop-Install 'cosign is required to verify the release; install cosign or pass -AllowUnverified'
 }
 
 $goarch = switch ($env:PROCESSOR_ARCHITECTURE) {
@@ -86,7 +94,6 @@ try {
     }
 
     $checksums = Join-Path $stage $checksumsName
-    $cosign = Get-Command cosign -ErrorAction SilentlyContinue
     if ($null -ne $cosign) {
         Invoke-Native -Command $cosign.Source -Arguments @(
             'verify-blob', '--bundle', (Join-Path $stage $signatureName),
