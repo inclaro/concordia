@@ -2,7 +2,10 @@ package jsonschema_test
 
 import (
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -210,6 +213,39 @@ func TestAddErrors(t *testing.T) {
 
 	if _, err := r.Compile("https://example.test/unknown.json"); err == nil {
 		t.Error("expected an error for an unknown schema")
+	}
+}
+
+func TestCompileRefusesFileReferences(t *testing.T) {
+	t.Parallel()
+
+	target := filepath.Join(t.TempDir(), "target.json")
+	if err := os.WriteFile(target, []byte(`{"type":"string"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	filePath := filepath.ToSlash(target)
+	if !strings.HasPrefix(filePath, "/") {
+		filePath = "/" + filePath
+	}
+
+	ref := (&url.URL{Scheme: "file", Path: filePath}).String()
+	doc := fmt.Appendf(nil, `{"$id":"https://example.test/file-ref.json","$ref":%q}`, ref)
+
+	_, err := jsonschema.Compile("https://example.test/file-ref.json", doc)
+	if err == nil || !strings.Contains(err.Error(), "no URLLoader set") {
+		t.Fatalf("expected no URLLoader set, got %v", err)
+	}
+}
+
+func TestCompileRefusesHTTPSReferences(t *testing.T) {
+	t.Parallel()
+
+	doc := []byte(`{"$id":"https://example.test/https-ref.json","$ref":"https://example.invalid/x.json"}`)
+
+	_, err := jsonschema.Compile("https://example.test/https-ref.json", doc)
+	if err == nil || !strings.Contains(err.Error(), "no URLLoader set") {
+		t.Fatalf("expected no URLLoader set, got %v", err)
 	}
 }
 

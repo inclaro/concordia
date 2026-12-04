@@ -43,6 +43,7 @@ func NewRegistry() *Registry {
 	c := jsonschema.NewCompiler()
 	c.DefaultDraft(jsonschema.Draft2020)
 	c.AssertFormat()
+	c.UseLoader(nil)
 
 	return &Registry{compiler: c}
 }
