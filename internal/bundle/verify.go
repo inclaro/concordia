@@ -19,24 +19,24 @@ const (
 // The digest check is not authentication: the caller says "producer authenticated" only after it
 // verified the signature.
 func Verify(archivePath string) (*Manifest, error) {
-	// An empty directory: check sizes and digests only, write nothing.
-	manifest, text, err := open(archivePath, "")
-	if err != nil {
-		return nil, err
-	}
+	// An empty directory checks integrity without extracting files.
+	return Open(archivePath, "")
+}
 
+// checkManifest checks the integrity metadata and the digest of the manifest itself.
+func checkManifest(manifest *Manifest, text []byte) error {
 	if manifest.Kind != Kind {
-		return nil, invalid(fmt.Sprintf("manifest kind is '%s', want '%s'", manifest.Kind, Kind))
+		return invalid(fmt.Sprintf("manifest kind is '%s', want '%s'", manifest.Kind, Kind))
 	}
 
 	integrity := manifest.Integrity
 	if integrity.Algorithm != AlgorithmSHA256 {
-		return nil, invalid(fmt.Sprintf("integrity algorithm is '%s', want '%s'", integrity.Algorithm, AlgorithmSHA256))
+		return invalid(fmt.Sprintf("integrity algorithm is '%s', want '%s'", integrity.Algorithm, AlgorithmSHA256))
 	}
 
 	for _, f := range manifest.Files {
 		if got, ok := integrity.Files[f.Path]; !ok || got != f.SHA256 {
-			return nil, invalid(fmt.Sprintf("file %s: integrity.files does not match the file list of the manifest", f.Path))
+			return invalid(fmt.Sprintf("file %s: integrity.files does not match the file list of the manifest", f.Path))
 		}
 	}
 
@@ -51,23 +51,23 @@ func Verify(archivePath string) (*Manifest, error) {
 
 		slices.Sort(extra)
 
-		return nil, invalid(fmt.Sprintf("integrity.files lists files that are not in the file list: %v", extra))
+		return invalid(fmt.Sprintf("integrity.files lists files that are not in the file list: %v", extra))
 	}
 
 	if err := checkViews(manifest); err != nil {
-		return nil, err
+		return err
 	}
 
 	want, err := manifestDigestOf(text)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	if integrity.ManifestDigest != want {
-		return nil, invalid("manifest.json does not match integrity.manifestDigest")
+		return invalid("manifest.json does not match integrity.manifestDigest")
 	}
 
-	return manifest, nil
+	return nil
 }
 
 // checkViews checks the view entries against the file list: a present file names a listed bundle file under

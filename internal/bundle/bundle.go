@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -353,6 +354,16 @@ func Write(dst io.Writer, source *Manifest, entries []Entry) error {
 	sorted := slices.Clone(entries)
 	slices.SortFunc(sorted, func(a, b Entry) int { return canonjson.CompareUTF16(a.Path, b.Path) })
 
+	for i, entry := range sorted {
+		if entry.Path == ManifestPath {
+			return invalid("entry path is reserved: " + ManifestPath)
+		}
+
+		if i > 0 && entry.Path == sorted[i-1].Path {
+			return invalid(fmt.Sprintf("file %s appears two times", entry.Path))
+		}
+	}
+
 	text, err := manifestText(source, sorted)
 	if err != nil {
 		return err
@@ -427,15 +438,11 @@ func writeArchive(dst io.Writer, all []Entry) error {
 }
 
 func safePath(p string) bool {
-	if p == "" || strings.HasPrefix(p, "/") {
+	if strings.ContainsAny(p, `\:`) {
 		return false
 	}
 
-	if strings.Contains(p, "\\") {
-		return false
-	}
-
-	return !slices.Contains(strings.Split(p, "/"), "..")
+	return fs.ValidPath(p) && p != "." && filepath.IsLocal(filepath.FromSlash(p))
 }
 
 // Open extracts the archive at archivePath into dir, checks it against its manifest and gives the manifest.
@@ -448,18 +455,20 @@ func Open(archivePath, dir string) (*Manifest, error) {
 }
 
 // tarOf reads the gzip tar archive at archivePath. The decompressed stream is cut at maxStreamSize.
-func tarOf(archivePath string) (*tar.Reader, error) {
-	data, err := os.ReadFile(archivePath) //nolint:gosec // the caller chooses the archive.
+func tarOf(archivePath string) (*tar.Reader, io.Closer, error) {
+	file, err := os.Open(archivePath) //nolint:gosec // the caller chooses the archive.
 	if err != nil {
-		return nil, invalid(fmt.Sprintf("cannot read %s: %s", archivePath, err))
+		return nil, nil, invalid(fmt.Sprintf("cannot read %s: %s", archivePath, err))
 	}
 
-	gzr, err := gzip.NewReader(bytes.NewReader(data))
+	gzr, err := gzip.NewReader(file)
 	if err != nil {
-		return nil, invalid(fmt.Sprintf("%s is not a gzip archive: %s", archivePath, err))
+		_ = file.Close()
+
+		return nil, nil, invalid(fmt.Sprintf("%s is not a gzip archive: %s", archivePath, err))
 	}
 
-	return tar.NewReader(&capReader{r: gzr, left: maxStreamSize}), nil
+	return tar.NewReader(&capReader{r: gzr, left: maxStreamSize}), file, nil
 }
 
 // errStreamTooLarge is the error of a capReader past its limit.
@@ -494,31 +503,17 @@ func (c *capReader) Read(buf []byte) (int, error) {
 
 // open is Open that also gives the text of manifest.json. An empty dir checks the archive and writes nothing.
 func open(archivePath, dir string) (*Manifest, []byte, error) {
-	tarr, err := tarOf(archivePath)
+	tarr, closer, err := tarOf(archivePath)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	var used budget
+	defer func() { _ = closer.Close() }()
 
 	ext := &extraction{dir: dir, seen: map[string]struct{}{}}
+	if err := ext.read(tarr); err != nil {
+		ext.cleanup()
 
-	for {
-		hdr, content, err := used.next(tarr)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-
-		if err != nil {
-			return nil, nil, err
-		}
-
-		if err := ext.accept(hdr.Name, content); err != nil {
-			return nil, nil, err
-		}
-	}
-
-	if err := ext.finish(); err != nil {
 		return nil, nil, err
 	}
 
@@ -631,6 +626,33 @@ type extraction struct {
 	seen     map[string]struct{}
 	dir      string
 	text     []byte
+	written  []string
+}
+
+// read consumes the bounded archive and checks its complete manifest.
+func (x *extraction) read(archive *tar.Reader) error {
+	var used budget
+
+	for {
+		hdr, content, err := used.next(archive)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if err := x.accept(hdr.Name, content); err != nil {
+			return err
+		}
+	}
+
+	if err := x.finish(); err != nil {
+		return err
+	}
+
+	return checkManifest(x.manifest, x.text)
 }
 
 // accept checks the next file of the archive. The first one must be the manifest, the others
@@ -657,14 +679,14 @@ func (x *extraction) acceptManifest(name string, content []byte) error {
 
 	listed := make(map[string]ManifestFile, len(manifest.Files))
 	for _, f := range manifest.Files {
-		if !safePath(f.Path) {
+		if f.Path == ManifestPath || !safePath(f.Path) {
 			return invalid(fmt.Sprintf("manifest path '%s' is not allowed", f.Path))
 		}
 
 		listed[f.Path] = f
 	}
 
-	if err := extract(x.dir, ManifestPath, content); err != nil {
+	if err := x.extract(ManifestPath, content); err != nil {
 		return err
 	}
 
@@ -697,7 +719,7 @@ func (x *extraction) acceptListed(name string, content []byte) error {
 		return invalid(fmt.Sprintf("file %s does not match the digest in the manifest", name))
 	}
 
-	return extract(x.dir, name, content)
+	return x.extract(name, content)
 }
 
 // finish checks that the archive had a manifest and every file that it lists.
@@ -709,14 +731,24 @@ func (x *extraction) finish() error {
 	return allSeen(x.manifest, x.seen)
 }
 
-func extract(dir, name string, content []byte) error {
-	if dir == "" {
+func (x *extraction) extract(name string, content []byte) error {
+	if x.dir == "" {
 		return nil
 	}
 
-	if err := fsutil.WriteFileAtomic(filepath.Join(dir, filepath.FromSlash(name)), content); err != nil {
+	target := filepath.Join(x.dir, filepath.FromSlash(name))
+	if err := fsutil.WriteFileAtomic(target, content); err != nil {
 		return fmt.Errorf("extract %s: %w", name, err)
 	}
 
+	x.written = append(x.written, target)
+
 	return nil
+}
+
+// cleanup removes only files written by this extraction, never unrelated directory contents.
+func (x *extraction) cleanup() {
+	for _, path := range x.written {
+		_ = os.Remove(path)
+	}
 }
