@@ -223,6 +223,6 @@ func (m *dslModel) writeComponentViews(out *dslWriter, system *C4Element, focusC
 		}
 
 		key := m.ident[c.ID]
-		m.writeView(out, "component "+key+" "+DSLString("component-"+key), true)
+		m.writeView(out, "component "+key+" "+DSLString(m.viewKey(ViewComponent, "component-"+key)), true)
 	}
 }
