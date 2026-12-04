@@ -53,6 +53,73 @@ func findingsOf(out *conformance.ViewEvaluation, id string) []conformance.Findin
 	return found
 }
 
+func TestCorrespondenceFindingsDistinguishBases(t *testing.T) {
+	t.Parallel()
+
+	v := diagramView(standardMapping, views.BasisDeclared, views.BasisObserved)
+	in := testInputs(t, "HTTPS", v)
+	b := standardDiagram()
+	b.elements = []string{"customer", "orders", "db", "ledger", "audit"}
+	b.arrows = []string{"orders>db:SQL"}
+	diagram := evidenceOf(t, []block{b})
+	in.Observed.Evidence.Nodes = diagram.Nodes
+	in.Observed.Evidence.Edges = append(in.Observed.Evidence.Edges, diagram.Edges...)
+	out := evaluate(t, in, gitAt(map[string]string{diagramFile: "diagram"}), policy.UnknownFail)
+
+	found := findingsOf(out, views.RuleCorrespondence)
+	for _, basis := range []string{views.BasisDeclared, views.BasisObserved} {
+		want := conformance.Fingerprint(conformance.Parts{
+			RuleID: views.RuleCorrespondence, SourceArchitectureID: v.ID, TargetArchitectureID: "web-ui",
+			CanonicalEdgeKind: "view:correspondence:missing:element:" + basis, NormalizedRepositoryPath: diagramFile,
+		})
+		i := slices.IndexFunc(found, func(f conformance.Finding) bool { return f.Fingerprint == want })
+		requireEq(t, "basis finding exists: "+basis, i >= 0, true)
+		assertEq(t, "observed basis", strings.Contains(found[i].Observed, " against "+basis), true)
+		assertEq(t, "target", found[i].Target.ArchitectureID, "web-ui")
+	}
+}
+
+func TestPresenceManifestMismatchFindingSurvivesMissingFile(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"committed", "missing"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			v := containerView("payments-container")
+			in := testInputs(t, "HTTPS", v)
+			files := committedFiles(t, in, &in.Workspace.Views[0])
+
+			manifest, err := views.ParseManifest([]byte(files[v.ManifestPath()]))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			manifest.View.ID = "other-view"
+
+			files[v.ManifestPath()] = string(mustMarshal(t, manifest))
+			if name == "missing" {
+				delete(files, v.Output.Path)
+			}
+
+			out := evaluate(t, in, gitAt(files), policy.UnknownFail)
+			want := conformance.Fingerprint(conformance.Parts{
+				RuleID: views.RulePresence, SourceArchitectureID: v.ID, TargetArchitectureID: views.RoleManifest,
+				CanonicalEdgeKind: "view:presence:mismatch", NormalizedRepositoryPath: v.ManifestPath(),
+			})
+			count := 0
+
+			for _, f := range findingsOf(out, views.RulePresence) {
+				if f.Fingerprint == want {
+					count++
+				}
+			}
+
+			assertEq(t, "manifest mismatch findings", count, 1)
+		})
+	}
+}
+
 // committedRevision is the tracked revision of a generated view that was rendered and committed.
 func committedRevision(t *testing.T, in *views.Inputs, view *views.Definition) *workspace.FakeGit {
 	t.Helper()
@@ -256,7 +323,7 @@ func (c *fingerprintCase) requireCorrespondenceFingerprints(t *testing.T, out *c
 
 		want := conformance.Fingerprint(conformance.Parts{
 			RuleID: views.RuleCorrespondence, SourceArchitectureID: "payments-container", TargetArchitectureID: key,
-			CanonicalEdgeKind: "view:correspondence:" + d.Kind, NormalizedRepositoryPath: c.def.Output.Path,
+			CanonicalEdgeKind: "view:correspondence:" + d.Kind + ":" + d.Subject + ":" + d.Basis, NormalizedRepositoryPath: c.def.Output.Path,
 		})
 
 		if !hasDriftFinding(correspondence, want) {

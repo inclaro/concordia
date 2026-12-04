@@ -764,9 +764,11 @@ The version tag is the first hashed input. For a finding of a typed obligation, 
 |---|---|
 | `cycle` | Rule ID, the sorted cycle member IDs (first as source, comma-joined list as target), edge kind `cycle`; other inputs empty. |
 | `unobserved` | Rule ID, source ID, comma-joined target IDs, edge kind `unobserved`, the relationship ID as source qualified name; other inputs empty. |
-| view findings | Rule ID (`VIEW-PRES-001`, `VIEW-FRESH-001`, or `VIEW-CORR-001`); source architecture ID: the view ID; target architecture ID: the subject (an element ID, `<from>><to>`, or the file role or path); edge kind `view:<check>:<difference>` (for example `view:freshness:artifact` or `view:correspondence:missing`); the normalized path of the source or of the output. No provider ordinal, timestamp, or digest is an input, so a regenerated artifact keeps the identity of its finding and baselines and waivers keep working. Renaming a view changes the fingerprints of its findings. |
+| view findings | Rule ID (`VIEW-PRES-001`, `VIEW-FRESH-001`, or `VIEW-CORR-001`); source architecture ID: the view ID; target architecture ID: the subject (an element ID, `<from>><to>`, or the file role or path); edge kind `view:<check>:<difference>` (for example `view:freshness:artifact` or `view:correspondence:missing:element:declared`); the normalized path of the source or of the output. No provider ordinal, timestamp, or digest is an input, so a regenerated artifact keeps the identity of its finding and baselines and waivers keep working. Renaming a view changes the fingerprints of its findings. |
 
 Baselines and waivers store these values; see [Exceptions reference](exceptions.md) and [Fingerprints, baselines, and waivers](../explanation/fingerprints-baselines-waivers.md).
+
+Fingerprints of view correspondence findings changed to distinguish subjects and comparison bases; regenerate their baselines.
 
 ## Run manifest
 

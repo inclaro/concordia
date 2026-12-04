@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -117,6 +118,8 @@ func CheckPresence(ctx context.Context, input *PresenceInput) PresenceResult {
 			return presenceUnknown(revision, unknown)
 		}
 
+		result.manifestReasons(reasons)
+
 		result.Reasons = append(result.Reasons, reasons...)
 	}
 
@@ -129,6 +132,21 @@ func CheckPresence(ctx context.Context, input *PresenceInput) PresenceResult {
 	}
 
 	return result
+}
+
+func (r *PresenceResult) manifestReasons(reasons []string) {
+	if len(reasons) == 0 {
+		return
+	}
+
+	for i := range r.Files {
+		if r.Files[i].Role == RoleManifest {
+			r.Files[i].Reason = reasons[0]
+			r.Files[i].Detail = strings.Join(reasons[1:], "; ")
+
+			return
+		}
+	}
 }
 
 func presenceUnknown(revision, reason string) PresenceResult {

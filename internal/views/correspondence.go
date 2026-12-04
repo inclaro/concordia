@@ -267,6 +267,8 @@ func structuredCorrespondence(input *CorrespondenceInput, res *CorrespondenceRes
 	res.Method = MethodStructuredSource
 
 	if input.View.Source == nil {
+		res.Unknown = append(res.Unknown, UnknownReason{Reason: ReasonStructureNotAvailable, Subject: input.View.ID})
+
 		return
 	}
 
@@ -588,6 +590,7 @@ func claimedArrows(lay *layout, rel *intent.RelationshipDeclaration, loc Locatio
 // run compares the drawn diagram with the selected projections and adds the result to res.
 func (d *drawn) run(input *CorrespondenceInput, res *CorrespondenceResult) {
 	selections := d.selections(input, res)
+	complete := len(selections) == len(res.Against)
 
 	for _, s := range selections {
 		res.Compared = append(res.Compared, s.basis)
@@ -596,7 +599,7 @@ func (d *drawn) run(input *CorrespondenceInput, res *CorrespondenceResult) {
 	required := requiredElements(input)
 
 	res.Differences = append(res.Differences, d.differences...)
-	res.Differences = append(res.Differences, d.compare(selections, required)...)
+	res.Differences = append(res.Differences, d.compare(selections, required, complete)...)
 	res.Unknown = append(res.Unknown, d.unknown...)
 }
 
@@ -692,7 +695,7 @@ type pair struct{ from, to string }
 // compare gives the differences between the diagram and the selected projections. `missing` and `incorrect`
 // are judged against each projection; `extra` against all of them: an element or an arrow is extra only when no
 // selected projection has it.
-func (d *drawn) compare(selections []selection, required []string) []Difference {
+func (d *drawn) compare(selections []selection, required []string, complete bool) []Difference {
 	out := make([]Difference, 0, len(selections)+1)
 
 	arrows := d.arrowsByPair()
@@ -703,8 +706,10 @@ func (d *drawn) compare(selections []selection, required []string) []Difference 
 		out = append(out, d.compareRelationships(&s, arrows, consumed)...)
 	}
 
-	out = append(out, d.extraElements(selections)...)
-	out = append(out, d.extraArrows(selections, arrows, consumed)...)
+	if complete {
+		out = append(out, d.extraElements(selections)...)
+		out = append(out, d.extraArrows(selections, arrows, consumed)...)
+	}
 
 	return out
 }

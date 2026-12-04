@@ -172,6 +172,14 @@ func TestPresenceViewIDMismatch(t *testing.T) {
 
 	result := presence(t, &in.Workspace.Views[1], gitAt(files))
 	assertPresenceReasons(t, &result, views.StatusViolation, views.ReasonViewIDMismatch)
+	assertEq(t, "manifest reason", fileOf(t, &result, view.ManifestPath()).Reason, views.ReasonViewIDMismatch)
+
+	both := in.Workspace.Views[1]
+	both.Scope = []string{"ledger"}
+	mismatched := presence(t, &both, gitAt(files))
+	manifest := fileOf(t, &mismatched, both.ManifestPath())
+	assertEq(t, "primary reason", manifest.Reason, views.ReasonViewIDMismatch)
+	assertEq(t, "remaining reasons", manifest.Detail, views.ReasonScopeMismatch)
 
 	// A manifest with another scope is a scope mismatch, a manifest that cannot be read is not valid.
 	scoped := in.Workspace.Views[1]
@@ -185,6 +193,7 @@ func TestPresenceViewIDMismatch(t *testing.T) {
 
 	got = presence(t, &in.Workspace.Views[1], gitAt(broken))
 	assertSliceEq(t, "invalid manifest: reasons", got.Reasons, []string{views.ReasonManifestInvalid})
+	assertEq(t, "invalid manifest reason", fileOf(t, &got, view.ManifestPath()).Reason, views.ReasonManifestInvalid)
 }
 
 // Scenario "Workspace is not a Git repository": presence is unknown, never pass or violation.

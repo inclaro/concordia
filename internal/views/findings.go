@@ -546,7 +546,14 @@ func (b *findingBuilder) differenceFindings(corr *CorrespondenceResult, base *vi
 
 		spec := *base
 		spec.result, spec.action = conformance.VerdictViolation, NextActionCorrectIntent
-		spec.subject, spec.difference, spec.observed = diff.Key(), diff.Kind, observed
+
+		spec.subject, spec.difference = diff.Key(), diff.Kind+":"+diff.Subject
+		if diff.Basis != "" {
+			spec.difference += ":" + diff.Basis
+			observed += " against " + diff.Basis
+		}
+
+		spec.observed = observed
 
 		finding := b.finding(&spec)
 		placeAt(&finding, diff.Locations)
