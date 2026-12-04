@@ -175,12 +175,7 @@ func (s registerSource) line(pointer string) int {
 
 // loadRegisterFile reads, validates, and converts one register file.
 func loadRegisterFile(root, path string) (RegisterFile, []Entry, error) {
-	abs, err := fsutil.Confine(root, path)
-	if err != nil {
-		return RegisterFile{}, nil, registerSource{file: path}.problem("cannot read: "+err.Error(), "")
-	}
-
-	text, err := os.ReadFile(abs)
+	text, err := fsutil.ReadFileConfined(root, path)
 	if err != nil {
 		return RegisterFile{}, nil, registerSource{file: path}.problem("cannot read: "+err.Error(), "")
 	}

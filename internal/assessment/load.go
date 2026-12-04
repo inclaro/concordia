@@ -176,12 +176,7 @@ func isYAML(name string) bool {
 
 // loadFile reads one file into the set.
 func loadFile(root, file string, set *Set) *diag.Error {
-	abs, err := fsutil.Confine(root, file)
-	if err != nil {
-		return invalid(file, "cannot read: "+err.Error(), "", nil)
-	}
-
-	text, err := os.ReadFile(abs)
+	text, err := fsutil.ReadFileConfined(root, file)
 	if err != nil {
 		return invalid(file, "cannot read: "+err.Error(), "", nil)
 	}

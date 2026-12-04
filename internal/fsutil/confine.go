@@ -21,35 +21,42 @@ var ErrOutsideRoot = errors.New("path leaves the root")
 // The result is for reading right away. Confine cannot stop a race in which another process
 // swaps a link between this check and the read.
 func Confine(root, rel string) (string, error) {
+	_, target, err := confinedPath(root, rel)
+
+	return target, err
+}
+
+// confinedPath retains the resolved root alongside the target for rooted operations.
+func confinedPath(root, rel string) (resolvedRoot, resolvedTarget string, err error) {
 	if rel == "" || strings.ContainsRune(rel, 0) {
-		return "", fmt.Errorf("%w: %q is not a file path", ErrOutsideRoot, rel)
+		return "", "", fmt.Errorf("%w: %q is not a file path", ErrOutsideRoot, rel)
 	}
 
 	unified := strings.ReplaceAll(rel, `\`, "/")
 
 	if isAbsoluteRel(rel, unified) {
-		return "", fmt.Errorf("%w: %q is an absolute path", ErrOutsideRoot, rel)
+		return "", "", fmt.Errorf("%w: %q is an absolute path", ErrOutsideRoot, rel)
 	}
 
 	if hasDotDotElement(unified) {
-		return "", fmt.Errorf("%w: %q has a '..' element", ErrOutsideRoot, rel)
+		return "", "", fmt.Errorf("%w: %q has a '..' element", ErrOutsideRoot, rel)
 	}
 
 	realRoot, err := resolveRoot(root)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	target, err := filepath.EvalSymlinks(filepath.Join(realRoot, filepath.FromSlash(unified)))
 	if err != nil {
-		return "", fmt.Errorf("resolve %s: %w", rel, err)
+		return "", "", fmt.Errorf("resolve %s: %w", rel, err)
 	}
 
 	if !isBelow(realRoot, target) {
-		return "", fmt.Errorf("%w: %q resolves outside of the root", ErrOutsideRoot, rel)
+		return "", "", fmt.Errorf("%w: %q resolves outside of the root", ErrOutsideRoot, rel)
 	}
 
-	return target, nil
+	return realRoot, target, nil
 }
 
 // isAbsoluteRel reports whether rel names an absolute path on any platform. The argument unified

@@ -430,9 +430,9 @@ func bundleHasFile(wsp *workspace.Workspace, rel string) bool {
 		return false
 	}
 
-	abs, err := fsutil.Confine(wsp.Root, filepath.ToSlash(rel))
+	info, err := fsutil.StatConfined(wsp.Root, filepath.ToSlash(rel))
 
-	return err == nil && isFile(abs)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // confinedMapping keeps the entries of a bundle's URL mapping whose file stays below the root of the bundle. A bundle
