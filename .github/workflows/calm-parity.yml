@@ -46,15 +46,16 @@ jobs:
       - name: Compare Concordia with the recorded calm CLI results
         run: mise exec -- .bin/gotestsum -- -count=1 ./test/parity/...
 
-  drift:
+  drift-build:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # The job runs the upstream CALM CLI build and tests; keep tokens out
-          # of the git configuration until the pull-request step.
+          # Upstream code runs only in this read-only job.
           persist-credentials: false
 
       - name: Set up mise
@@ -80,6 +81,69 @@ jobs:
 
       - name: Record the upstream results
         run: mise run calm:record
+
+      - name: Compare Concordia with the calm CLI
+        run: mise exec -- .bin/gotestsum -- -count=1 ./test/parity/...
+
+      - name: Package parity changes
+        run: tar -czf calm-parity.tgz test/parity internal/intent/schemas
+
+      - name: Upload parity changes
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: calm-parity
+          path: calm-parity.tgz
+          if-no-files-found: error
+
+  drift-pr:
+    needs: drift-build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Download parity changes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: calm-parity
+          path: ${{ runner.temp }}/calm-parity
+
+      - name: Validate and extract parity changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/calm-parity/calm-parity.tgz"
+          listing=$(mktemp)
+          names=$(mktemp)
+          trap 'rm -f "$listing" "$names"' EXIT
+          # Escape control characters so a member cannot forge a listing line.
+          LC_ALL=C tar --quoting-style=escape -tvzf "$archive" >"$listing"
+          if grep -q '^[^-d]' "$listing"; then
+            echo "::error::parity archive contains a non-regular file or directory"
+            exit 1
+          fi
+          LC_ALL=C tar --quoting-style=escape -tzf "$archive" >"$names"
+          while IFS= read -r member; do
+            case "$member" in
+              /*|*..*|*\\*)
+                echo "::error::unsafe parity archive path"; exit 1 ;;
+              test/parity/*|internal/intent/schemas/*) ;;
+              *)
+                echo "::error::parity archive path is outside the allowed directories"; exit 1 ;;
+            esac
+          done <"$names"
+          tar -xzf "$archive" --no-same-owner --no-same-permissions
+          # Validate the JSON string before shell substitution can strip newlines.
+          if ! jq -es 'length == 1 and (.[0].tag | select(type == "string") | test("\\Acli-v[0-9]+\\.[0-9]+\\.[0-9]+\\z"))' \
+            test/parity/upstream.json >/dev/null; then
+            echo "::error::invalid upstream CALM CLI tag"
+            exit 1
+          fi
 
       - name: Open a pull request for upstream changes
         env:
@@ -110,6 +174,3 @@ jobs:
               --title "test(parity): record calm CLI ${tag}" \
               --body "The calm CLI changed. CI and the CALM CLI parity check run on this pull request; correct each difference in Concordia (\`mise run test-parity\`)."
           fi
-
-      - name: Compare Concordia with the calm CLI
-        run: mise exec -- .bin/gotestsum -- -count=1 ./test/parity/...
