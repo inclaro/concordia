@@ -294,3 +294,24 @@ func TestLoadValidatesDecorators(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadRefusesDecoratorStandardOutsideWorkspace(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	root := filepath.Join(parent, "workspace")
+	testutil.WriteTree(t, parent, map[string]string{"std.json": `{"type":"object"}`})
+
+	tree := decoratorTree(&decoratorCase{})
+	tree["decorator.json"] = decorator(t, func(doc map[string]any) {
+		doc["$schema"] = "../std.json"
+		doc["target"] = []any{"a.calm.json"}
+	})
+	testutil.WriteTree(t, root, tree)
+
+	result := intent.LoadArchitecture(filepath.Join(root, "a.calm.json"), intent.LoadContext{
+		Root: root, Decorators: []string{filepath.Join(root, "decorator.json")},
+	})
+	want := decoratorWant{code: diag.INT001, uri: "decorator.json", pointer: "/$schema", detail: "path leaves the root"}
+	want.check(t, &result)
+}

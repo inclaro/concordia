@@ -2,6 +2,7 @@ package intent
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path"
 	"path/filepath"
@@ -167,17 +168,9 @@ func (l *loader) decoratorStandard(std, file string, src diag.Option, seen map[s
 		return nil
 	}
 
-	var local string
-
-	if httpURL.MatchString(std) {
-		resolved, ok := l.noteRemote(std, src, seen, out)
-		if !ok {
-			return nil
-		}
-
-		local = resolved
-	} else {
-		local = filepath.Join(filepath.Dir(file), filepath.FromSlash(path.Clean(std)))
+	local, ok := l.decoratorStandardFile(std, file, src, seen, out)
+	if !ok {
+		return nil
 	}
 
 	schema, err := compileStandard(local, std)
@@ -188,6 +181,31 @@ func (l *loader) decoratorStandard(std, file string, src diag.Option, seen map[s
 	}
 
 	return schema
+}
+
+// decoratorStandardFile resolves a standard relative to its decorator, preserving its diagnostic source.
+func (l *loader) decoratorStandardFile(std, file string, src diag.Option, seen map[string]struct{}, out *[]workspace.ResourceRef) (string, bool) {
+	if httpURL.MatchString(std) {
+		return l.noteRemote(std, src, seen, out)
+	}
+
+	local := std
+	if !filepath.IsAbs(local) {
+		local = filepath.Join(filepath.Dir(file), filepath.FromSlash(path.Clean(std)))
+	}
+
+	resolved, err := l.confinedPath(local)
+	if errors.Is(err, fsutil.ErrOutsideRoot) {
+		l.diagnostics = append(l.diagnostics, diag.New(diag.INT001, diag.Detail(err.Error()), src))
+
+		return "", false
+	}
+
+	if err != nil {
+		return local, true
+	}
+
+	return resolved, true
 }
 
 // compileStandard compiles the JSON Schema file local. A schema without `$id` gets

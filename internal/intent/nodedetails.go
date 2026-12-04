@@ -126,7 +126,7 @@ func (l *loader) rootFile(ref, pointer string) (string, bool) {
 		return l.localFile(ref, pointer, nil, nil)
 	}
 
-	return filepath.Join(l.ctx.Root, filepath.FromSlash(path.Clean(ref))), true
+	return l.localFile(filepath.Join(l.ctx.Root, filepath.FromSlash(path.Clean(ref))), pointer, nil, nil)
 }
 
 // remoteFileQuiet resolves a remote URL like resolveRemote, without a diagnostic.

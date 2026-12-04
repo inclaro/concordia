@@ -2,6 +2,7 @@ package intent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -12,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -66,11 +68,33 @@ func (l *loader) localFile(ref, pointer string, seen map[string]struct{}, resour
 		return l.resolveRemote(ref, l.src(pointer))
 	}
 
-	if filepath.IsAbs(ref) {
-		return ref, true
+	abs := ref
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(filepath.Dir(l.abs), filepath.FromSlash(path.Clean(ref)))
 	}
 
-	return filepath.Join(filepath.Dir(l.abs), filepath.FromSlash(path.Clean(ref))), true
+	resolved, err := l.confinedPath(abs)
+	if errors.Is(err, fsutil.ErrOutsideRoot) {
+		l.add(diag.INT001, diag.Detail(err.Error()), pointer)
+
+		return "", false
+	}
+
+	if err != nil {
+		return abs, true
+	}
+
+	return resolved, true
+}
+
+// confinedPath gives the resolved path of abs when abs stays below the workspace root.
+func (l *loader) confinedPath(abs string) (string, error) {
+	rel, err := filepath.Rel(l.ctx.Root, abs)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s", fsutil.ErrOutsideRoot, abs)
+	}
+
+	return fsutil.Confine(l.ctx.Root, filepath.ToSlash(rel))
 }
 
 // mapped gives the local path of a remote URL.

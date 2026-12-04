@@ -524,7 +524,7 @@ func initCalmSchemaVersion(root, calm string) string {
 	}
 
 	// On error validateInit reports the same CO-INT-001 or CO-INT-003 later.
-	if version, err := intent.ReadSchemaVersion(p, calm); err == nil {
+	if version, err := intent.ReadSchemaVersion(root, p, calm); err == nil {
 		return version
 	}
 

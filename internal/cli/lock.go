@@ -311,7 +311,7 @@ func repinCalmSchema(ctx context.Context, app *Context, target lockTarget) error
 		archPath = wsp.ResolveInRoot(local)
 	}
 
-	version, err := intent.ReadSchemaVersion(archPath, wsp.Architecture.Source)
+	version, err := intent.ReadSchemaVersion(wsp.Root, archPath, wsp.Architecture.Source)
 	if err != nil {
 		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
 	}

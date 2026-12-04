@@ -13,6 +13,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/jsonschema"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -74,14 +75,14 @@ func SchemaVersionOf(doc map[string]any) (version string, ok bool) {
 // A `$schema` that names a pattern gives the PatternRelease of a local pattern,
 // and workspace.DefaultCalmSchemaVersion for a remote pattern or a pattern that
 // cannot be read (the loader reports those problems). uri is the diagnostic source.
-func ReadSchemaVersion(path, uri string) (string, error) {
+func ReadSchemaVersion(root, path, uri string) (string, error) {
 	doc, err := readSchemaDocument(path, uri)
 	if err != nil {
 		return "", err
 	}
 
 	if declared, ok := doc["$schema"].(string); ok && !isCalmSchemaURL(declared) {
-		return declaredPatternRelease(path, declared), nil
+		return declaredPatternRelease(root, path, declared), nil
 	}
 
 	version, ok := SchemaVersionOf(doc)
@@ -121,7 +122,7 @@ func readSchemaDocument(path, uri string) (map[string]any, error) {
 // declaredPatternRelease gives the release of the pattern that a document at
 // path names in `$schema`. A remote pattern or a pattern that cannot be read
 // gives workspace.DefaultCalmSchemaVersion.
-func declaredPatternRelease(path, declared string) string {
+func declaredPatternRelease(root, path, declared string) string {
 	if httpURL.MatchString(declared) {
 		return workspace.DefaultCalmSchemaVersion
 	}
@@ -129,6 +130,16 @@ func declaredPatternRelease(path, declared string) string {
 	file := declared
 	if !filepath.IsAbs(file) {
 		file = filepath.Join(filepath.Dir(path), filepath.FromSlash(pathpkg.Clean(declared)))
+	}
+
+	rel, err := filepath.Rel(root, file)
+	if err != nil {
+		return workspace.DefaultCalmSchemaVersion
+	}
+
+	file, err = fsutil.Confine(root, filepath.ToSlash(rel))
+	if err != nil {
+		return workspace.DefaultCalmSchemaVersion
 	}
 
 	_, pattern, err := readObjectFile(file)
