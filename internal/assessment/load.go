@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -12,6 +11,7 @@ import (
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/digest"
+	"github.com/inclaro/concordia/internal/fsutil"
 )
 
 // Document layout under an assessment path (design D2). The loader reads every `*.yaml` and `*.yml` file under
@@ -144,7 +144,12 @@ func expandItem(root, item string) ([]string, *diag.Error) {
 		return slices.DeleteFunc(matched, func(m string) bool { return !isYAML(m) }), nil
 	}
 
-	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(item)))
+	abs, err := fsutil.Confine(root, item)
+	if err != nil {
+		return nil, notValid("assessment path not found: " + item)
+	}
+
+	info, err := os.Stat(abs)
 
 	switch {
 	case err != nil:
@@ -171,7 +176,12 @@ func isYAML(name string) bool {
 
 // loadFile reads one file into the set.
 func loadFile(root, file string, set *Set) *diag.Error {
-	text, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file))) //nolint:gosec // the path matched assessments.paths.
+	abs, err := fsutil.Confine(root, file)
+	if err != nil {
+		return invalid(file, "cannot read: "+err.Error(), "", nil)
+	}
+
+	text, err := os.ReadFile(abs)
 	if err != nil {
 		return invalid(file, "cannot read: "+err.Error(), "", nil)
 	}

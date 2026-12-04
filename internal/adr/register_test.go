@@ -342,3 +342,28 @@ func TestLoadRegisterDoesNotWrite(t *testing.T) {
 		t.Error("register file changed")
 	}
 }
+
+func TestLoadRegisterRefusesOutsidePaths(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	root := filepath.Join(parent, "workspace")
+	testutil.WriteTree(t, parent, map[string]string{"r.yaml": registerHeader + validDecision, "workspace/keep": ""})
+
+	if err := os.Symlink(filepath.Join(parent, "r.yaml"), filepath.Join(root, "r.yaml")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ name, path string }{
+		{name: "traversal", path: "../r.yaml"},
+		{name: "symlink", path: "r.yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := adr.LoadRegister(root, []string{tc.path})
+			de := wantDiag(t, err, diag.ADR001)
+			registerWantContains(t, "message", de.Diagnostic.Message, "register file not found: "+tc.path)
+		})
+	}
+}

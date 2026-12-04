@@ -4,7 +4,6 @@ import (
 	"embed"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -17,6 +16,7 @@ import (
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/digest"
+	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/jsonschema"
 	"github.com/inclaro/concordia/internal/yamlparse"
 )
@@ -112,7 +112,7 @@ func expandRegisterFiles(root string, items []string) ([]string, error) {
 		item = strings.TrimPrefix(item, "./")
 
 		if !strings.ContainsAny(item, globMeta) {
-			if info, err := os.Stat(filepath.Join(root, filepath.FromSlash(item))); err != nil || !info.Mode().IsRegular() {
+			if !regularRegisterFile(root, item) {
 				return nil, diag.Fail(diag.ADR001, diag.Detail("register file not found: "+item),
 					diag.WithSource(diag.Source{URI: item}))
 			}
@@ -142,6 +142,17 @@ func expandRegisterFiles(root string, items []string) ([]string, error) {
 	return out, nil
 }
 
+func regularRegisterFile(root, item string) bool {
+	abs, err := fsutil.Confine(root, item)
+	if err != nil {
+		return false
+	}
+
+	info, err := os.Stat(abs)
+
+	return err == nil && info.Mode().IsRegular()
+}
+
 // registerSource is a register file with its parsed YAML tree, which locates the problems of its entries.
 type registerSource struct {
 	root *yaml.Node
@@ -164,7 +175,12 @@ func (s registerSource) line(pointer string) int {
 
 // loadRegisterFile reads, validates, and converts one register file.
 func loadRegisterFile(root, path string) (RegisterFile, []Entry, error) {
-	text, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path))) //nolint:gosec // the path matched the workspace adr.files.
+	abs, err := fsutil.Confine(root, path)
+	if err != nil {
+		return RegisterFile{}, nil, registerSource{file: path}.problem("cannot read: "+err.Error(), "")
+	}
+
+	text, err := os.ReadFile(abs)
 	if err != nil {
 		return RegisterFile{}, nil, registerSource{file: path}.problem("cannot read: "+err.Error(), "")
 	}

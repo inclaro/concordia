@@ -492,6 +492,53 @@ func TestCompensatingEvidenceResolution(t *testing.T) {
 	}
 }
 
+func TestResolveEvidenceRefusesOutsidePaths(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	sum := writeEvidenceFile(t, parent)
+	root := filepath.Join(parent, "workspace")
+
+	if err := os.Mkdir(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(filepath.Join(parent, "docs", "mitigation.md"), filepath.Join(root, "evidence.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ name, path string }{
+		{name: "traversal", path: "../docs/mitigation.md"},
+		{name: "symlink", path: "evidence.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			w := exceptions.Waiver{ID: "WV-1", CompensatingEvidence: []exceptions.Evidence{{Path: tc.path, SHA256: sum}}}
+
+			results, warnings := exceptions.ResolveEvidence(root, &w)
+			if len(results) != 1 || results[0].State != exceptions.EvidenceUnresolved {
+				t.Fatalf("results = %+v, want unresolved evidence", results)
+			}
+
+			wantUnreadableEvidenceWarning(t, warnings)
+		})
+	}
+}
+
+func wantUnreadableEvidenceWarning(t *testing.T, warnings []diag.Diagnostic) {
+	t.Helper()
+
+	if len(warnings) != 1 || warnings[0].Code != diag.EXC011 {
+		t.Fatalf("warnings = %+v, want CO-EXC-011", warnings)
+	}
+
+	message := diag.FormatDiagnostic(warnings[0])
+	if !strings.Contains(message, "the file cannot be read") || strings.Contains(message, "sha256:") {
+		t.Errorf("warning must report unreadable evidence without a digest: %s", message)
+	}
+}
+
 // writeEvidenceFile writes docs/mitigation.md under root and gives its digest.
 func writeEvidenceFile(t *testing.T, root string) string {
 	t.Helper()

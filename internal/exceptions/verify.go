@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"path/filepath"
 
 	"github.com/inclaro/concordia/internal/assessment"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/digest"
+	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/impact"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -203,7 +203,15 @@ func ResolveEvidence(root string, entry *Waiver) ([]EvidenceResult, []diag.Diagn
 		state := EvidenceResolved
 		detail := ""
 
-		switch actual, err := digest.OfFile(filepath.Join(root, filepath.FromSlash(ref.Path))); {
+		abs, err := fsutil.Confine(root, ref.Path)
+
+		var actual string
+
+		if err == nil {
+			actual, err = digest.OfFile(abs)
+		}
+
+		switch {
 		case err != nil:
 			state, detail = EvidenceUnresolved, "the file cannot be read"
 		case actual != ref.SHA256:

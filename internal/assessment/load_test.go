@@ -2,6 +2,8 @@ package assessment_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -358,5 +360,32 @@ func TestLoadIsDeterministic(t *testing.T) {
 	if fmt.Sprintf("%+v", first.Files) != fmt.Sprintf("%+v", second.Files) ||
 		first.Assessments[0].Digest != second.Assessments[0].Digest {
 		t.Error("two loads of the same tree differ")
+	}
+}
+
+func TestLoadRefusesOutsidePaths(t *testing.T) {
+	t.Parallel()
+
+	parent := workspace(t, edgeFiles())
+	root := filepath.Join(parent, "workspace")
+
+	if err := os.Mkdir(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(filepath.Join(parent, "assessments"), filepath.Join(root, "outside")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ name, path string }{
+		{name: "traversal", path: "../assessments"},
+		{name: "symlink", path: "outside"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := assessment.Load(root, []string{tc.path})
+			_ = wantDiag(t, err, diag.ASM001, "assessment path not found: "+tc.path)
+		})
 	}
 }
