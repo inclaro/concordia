@@ -194,7 +194,7 @@ type indexedCoverage struct {
 // measureCoverage freezes the graph of the project and compares the files of the working tree with the files of the
 // graph.
 func (r *indexRun) measureCoverage(ctx context.Context, proj *workspace.Project) (*indexedCoverage, error) {
-	root := r.wsp.AbsProjectRoot(proj)
+	root := r.repoOf(proj)
 	git := r.app.Git(root)
 
 	revision, err := git.Revision(ctx)

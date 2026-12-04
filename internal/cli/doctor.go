@@ -51,7 +51,7 @@ const (
 )
 
 // requiredCapabilities make `doctor` fail (exit code 5) when they are missing or incompatible.
-var requiredCapabilities = []string{capWorkspace, capCalmSchema, capCbm}
+var requiredCapabilities = []string{capWorkspace, capCalmSchema, capCbm, capLock}
 
 var (
 	gitVersionPattern    = regexp.MustCompile(`(\d+\.\d+(\.\d+)?)`)

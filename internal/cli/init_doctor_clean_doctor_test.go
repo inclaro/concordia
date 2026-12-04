@@ -342,6 +342,31 @@ func TestDoctorMissingOrIncompatibleCbmExits5(t *testing.T) {
 	}
 }
 
+func TestDoctorMalformedLockExits5ButMissingLockExits0(t *testing.T) {
+	t.Parallel()
+
+	dir := initialized(t)
+
+	lockPath := filepath.Join(dir, ".concordia.lock")
+	if err := os.WriteFile(lockPath, []byte("lockVersion: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := doctorRun(t, dir, nil, "--json")
+	if res.Code != 5 || capabilities(t, res.Stdout)["lock"].Status != "incompatible" {
+		t.Errorf("malformed lock: exit code = %d, stdout = %q", res.Code, res.Stdout)
+	}
+
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+
+	res = doctorRun(t, dir, nil, "--json")
+	if res.Code != 0 || capabilities(t, res.Stdout)["lock"].Status != "degraded" {
+		t.Errorf("missing lock: exit code = %d, stdout = %q", res.Code, res.Stdout)
+	}
+}
+
 func TestDoctorMissingWorkspaceExits5(t *testing.T) {
 	t.Parallel()
 

@@ -364,6 +364,28 @@ func TestIndexWithoutGitReadsAllFilesOfThePlainDirectory(t *testing.T) {
 	}
 }
 
+func TestIndexPersistMeasuresTheExplicitRepository(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	dir := indexDir(t)
+	testutil.WriteTree(t, dir, map[string]string{"services/workspace.ts": "workspace"})
+	repo := t.TempDir()
+	testutil.WriteTree(t, repo, map[string]string{"services/a/x.ts": "x", "services/a/y.ts": "y"})
+
+	deps := indexDeps(indexGraph("demo"), nil)
+	deps.NewGit = nil
+
+	res := runWith(t, &runConfig{Dir: dir, Deps: deps}, "index", "--persist", repo)
+	if res.Code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
+	}
+
+	rec := readCoverage(t, dir)
+	if rec.SourceRevision != "" || !indexFilesCovered(&rec, 2, 2) {
+		t.Errorf("record = %+v", rec)
+	}
+}
+
 func TestIndexIncompatibleCbmVersionGivesOBS004(t *testing.T) {
 	t.Parallel()
 

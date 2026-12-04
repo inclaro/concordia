@@ -83,7 +83,8 @@ func updateLockedPack(root string, pack workspace.LockPack) error {
 
 func policyAdd(ctx context.Context, app *Context, source string, opts *policyAddOptions) error {
 	// The workspace must be valid before anything is written.
-	if _, err := app.LoadWorkspace(); err != nil {
+	wsp, err := app.LoadWorkspace()
+	if err != nil {
 		return err
 	}
 
@@ -92,7 +93,7 @@ func policyAdd(ctx context.Context, app *Context, source string, opts *policyAdd
 		return err
 	}
 
-	adder := &packAdder{app: app, doc: doc, opts: opts}
+	adder := &packAdder{app: app, wsp: wsp, doc: doc, opts: opts}
 
 	use, text, err := adder.resolve(ctx, source)
 	if err != nil {
@@ -105,6 +106,7 @@ func policyAdd(ctx context.Context, app *Context, source string, opts *policyAdd
 // packAdder adds a pack to the workspace file of `policy add`.
 type packAdder struct {
 	app  *Context
+	wsp  *workspace.Workspace
 	doc  *workspaceDoc
 	opts *policyAddOptions
 }
@@ -156,7 +158,7 @@ func (a *packAdder) vendor(source string, text []byte) (string, error) {
 		return "", err
 	}
 
-	target := a.app.Abs(use)
+	target := a.wsp.ResolveInRoot(use)
 
 	if a.doc.find(use) != nil && !a.opts.force {
 		return "", usageError(use + " is already in policies.packs: use --force to replace it")
