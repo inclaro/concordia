@@ -1166,8 +1166,7 @@ dir = "{{config_root}}/bench"
 usage = 'arg "<args>" var=#true help "a job dir, or --latest <jobs-dir>, plus --csv/--require"'
 run = '''
 set -euo pipefail
-eval "set -- ${usage_args:-}"
-uv run --frozen python scripts/analyze_results.py "$@"
+printf '%s\n' "${usage_args:-}" | xargs uv run --frozen python scripts/analyze_results.py
 '''
 run_windows = '''
 [Console]::Error.WriteLine('bench tasks need bash and Docker; run them on Linux or macOS')
