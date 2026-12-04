@@ -182,14 +182,37 @@ func (r *reviewRun) markGovernanceDispositions(set *assessment.Set, eval *assess
 		return
 	}
 
-	applied := appliedApprovalAuthorities(eval)
+	applied := appliedRecords(eval, assessment.RecordApproval)
+	revoked := revokedGovernanceApprovals(set, eval)
 
 	for _, approval := range set.Approvals {
+		if revoked[approval.ID] || assessment.ApprovalExpired(approval, eval.At) {
+			continue
+		}
+
 		authorityID, ok := applied[approval.ID]
-		if ok && approval.Decision == assessment.DecisionApproved && r.isGovernanceAuthority(authorityID) {
+		if ok && r.approvedByGovernance(approval, authorityID) {
 			r.disposed[approval.Subject.Digest] = true
 		}
 	}
+}
+
+func (r *reviewRun) approvedByGovernance(approval *assessment.Approval, authorityID string) bool {
+	return approval.Decision == assessment.DecisionApproved && r.isGovernanceAuthority(authorityID)
+}
+
+// revokedGovernanceApprovals collects only revocations that the verifiers applied.
+func revokedGovernanceApprovals(set *assessment.Set, eval *assessment.Evaluation) map[string]bool {
+	applied := appliedRecords(eval, assessment.RecordRevocation)
+	revoked := map[string]bool{}
+
+	for _, rv := range set.Revocations {
+		if _, ok := applied[rv.ID]; ok {
+			revoked[rv.Approval.ID] = true
+		}
+	}
+
+	return revoked
 }
 
 func (r *reviewRun) anchorReadable() bool {
@@ -203,12 +226,12 @@ func (r *reviewRun) isGovernanceAuthority(authorityID string) bool {
 	return found && auth.Role == workspace.RoleGovernance
 }
 
-// appliedApprovalAuthorities maps the id of each approval record that the verifiers applied to its authority id.
-func appliedApprovalAuthorities(eval *assessment.Evaluation) map[string]string {
+// appliedRecords maps each applied record of the requested kind to its authority id.
+func appliedRecords(eval *assessment.Evaluation, kind string) map[string]string {
 	applied := map[string]string{}
 
 	for _, v := range eval.Verification {
-		if v.Applied && v.Kind == assessment.RecordApproval {
+		if v.Applied && v.Kind == kind {
 			applied[v.RecordID] = v.Authority
 		}
 	}

@@ -82,7 +82,7 @@ func (e *evaluator) endedApproval(doc *Assessment, subj *subject, pick *choice, 
 		e.recordTraversal(doc, subj, pick, cur)
 		endApproval(cur, CurrencyRevoked, DetailRevoked, fmt.Sprintf("approval %s was revoked by %s (%s): %s",
 			approval.ID, rv.ID, rv.Reviewer.Identity, rv.Reason))
-	case approvalExpired(approval, e.now):
+	case ApprovalExpired(approval, e.now):
 		e.recordTraversal(doc, subj, pick, cur)
 		endApproval(cur, CurrencyExpired, DetailExpired, fmt.Sprintf("approval %s expired at %s; the evaluation time is %s",
 			approval.ID, approval.Expiry.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"), e.now.Format("2006-01-02T15:04:05Z")))
@@ -101,8 +101,8 @@ func endApproval(cur *Currency, state CurrencyState, reason, detail string) {
 	cur.Approval.Reason = reason
 }
 
-// approvalExpired tells whether the approval has an expiry time that the evaluation time has reached.
-func approvalExpired(approval *Approval, now time.Time) bool {
+// ApprovalExpired tells whether the approval has an expiry time that the evaluation time has reached.
+func ApprovalExpired(approval *Approval, now time.Time) bool {
 	if approval.Expiry == nil || approval.Expiry.ExpiresAt.IsZero() {
 		return false
 	}
