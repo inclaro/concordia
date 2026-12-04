@@ -178,17 +178,28 @@ func (c *compiler) edgeKindConfidence(tokens map[string]observation.Confidence, 
 			return nil, problem
 		}
 
-		if !slices.Contains(ruleKinds, kinds[0]) {
+		if !setEdgeKindConfidence(out, kinds, ruleKinds, tokens[key]) {
 			d := diag.New(diag.POL001,
 				diag.Detail("evidence.edgeKinds names "+key+", which the rule does not traverse"), c.at(base+"/evidence/edgeKinds"))
 
 			return nil, &d
 		}
-
-		out[kinds[0]] = tokens[key]
 	}
 
 	return out, nil
+}
+
+func setEdgeKindConfidence(out map[observation.CanonicalEdgeKind]observation.Confidence, kinds, ruleKinds []observation.CanonicalEdgeKind, confidence observation.Confidence) bool {
+	matched := false
+
+	for _, kind := range kinds {
+		if slices.Contains(ruleKinds, kind) {
+			out[kind] = confidence
+			matched = true
+		}
+	}
+
+	return matched
 }
 
 func firstCoverage(values ...*float64) float64 {
