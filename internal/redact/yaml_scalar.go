@@ -113,6 +113,11 @@ func (p *yamlWalk) replaceSpan(val *yaml.Node, base int, repl redaction) {
 	}
 
 	from := position{line: line, byte: start}
+	if val.Anchor != "" {
+		from = p.scalarContentStart(from)
+		base = indentOf(p.buf.lines[line].text)
+	}
+
 	end, last := p.extent(val, from, base, repl.flow)
 
 	p.edits = append(p.edits, edit{line: line, start: start, end: end, class: repl.class, property: repl.property})
@@ -120,6 +125,23 @@ func (p *yamlWalk) replaceSpan(val *yaml.Node, base int, repl redaction) {
 	if last > line {
 		p.drops = append(p.drops, [2]int{line + 1, last + 1})
 	}
+}
+
+// scalarContentStart skips anchor and tag properties before scanning a quoted value.
+func (p *yamlWalk) scalarContentStart(from position) position {
+	text := p.buf.lines[from.line].text
+	for from.byte < len(text) && (text[from.byte] == '&' || text[from.byte] == '!') {
+		end := strings.IndexAny(text[from.byte:], " \t")
+		if end < 0 {
+			from.byte = len(text)
+			return from
+		}
+
+		from.byte += end
+		from.byte += len(text[from.byte:]) - len(strings.TrimLeft(text[from.byte:], " \t"))
+	}
+
+	return from
 }
 
 // extent gives the end offset in the first line and the last line of the scalar that starts at

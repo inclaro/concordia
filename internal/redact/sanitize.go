@@ -61,19 +61,25 @@ func needsEscape(text string, oneLine bool) bool {
 	return false
 }
 
-// isUnsafe says whether the rune is a control or invisible formatting character. Newline and
-// tab are not decided here.
-func isUnsafe(r rune) bool {
-	switch {
-	case r == '\n' || r == '\t':
+// unsafeRanges are invisible formatting characters that can disguise displayed text.
+var unsafeRanges = [...][2]rune{
+	{0x200b, 0x200f}, {0x2028, 0x202e}, {0x2060, 0x2064},
+	{0x2066, 0x2069}, {0xfeff, 0xfeff}, {0xE0000, 0xE007F},
+}
+
+// isUnsafe excludes newline and tab, which the caller handles separately.
+func isUnsafe(char rune) bool {
+	if char == '\n' || char == '\t' {
 		return false
-	case r < ' ' || r == 0x7f || (r >= 0x80 && r <= 0x9f):
-		return true
-	case r == 0x2028 || r == 0x2029 || r == 0xfeff, r >= 0x200b && r <= 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x2060 && r <= 0x2064, r >= 0x2066 && r <= 0x2069:
-		return true
 	}
 
-	return unicode.Is(unicode.Cc, r)
+	for _, span := range unsafeRanges {
+		if char >= span[0] && char <= span[1] {
+			return true
+		}
+	}
+
+	return unicode.Is(unicode.Cc, char)
 }
 
 // latin1Max is the first rune that needs four hex digits.

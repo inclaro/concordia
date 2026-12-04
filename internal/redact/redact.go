@@ -17,7 +17,7 @@ import (
 
 // Version is the version of the rule set. The bundle manifest records it. It changes when a
 // rule can redact a value that an earlier version left in place, or the reverse.
-const Version = "1"
+const Version = "2"
 
 // Classes of redacted values.
 const (
@@ -156,7 +156,9 @@ func kindOf(base, content string) fileKind {
 	case base == "dockerfile", strings.HasPrefix(base, "dockerfile."), strings.HasSuffix(base, ".dockerfile"),
 		base == "containerfile", strings.HasPrefix(base, "containerfile."), strings.HasSuffix(base, ".containerfile"):
 		return kindDockerfile
-	case strings.HasSuffix(base, ".tfvars"):
+	case strings.HasSuffix(base, ".tfvars"), strings.HasSuffix(base, ".tf"), strings.HasSuffix(base, ".hcl"),
+		strings.HasSuffix(base, ".toml"), strings.HasSuffix(base, ".ini"), strings.HasSuffix(base, ".properties"),
+		strings.HasSuffix(base, ".ps1"):
 		return kindVariables
 	case strings.HasSuffix(base, ".sh"), strings.HasSuffix(base, ".bash"), strings.HasSuffix(base, ".zsh"), strings.HasSuffix(base, ".ksh"),
 		base == ".env", strings.HasPrefix(base, ".env."), strings.HasSuffix(base, ".env"), base == ".envrc",

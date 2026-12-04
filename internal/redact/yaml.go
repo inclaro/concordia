@@ -63,7 +63,7 @@ func yamlDocument(buf *buffer, from, stop int) {
 		return
 	}
 
-	p := &yamlWalk{buf: buf, offset: from, done: map[*yaml.Node]struct{}{}}
+	p := &yamlWalk{buf: buf, offset: from, done: map[*yaml.Node]struct{}{}, visiting: map[*yaml.Node]bool{}}
 	p.walk(root, false)
 	buf.apply(p.edits)
 
@@ -73,11 +73,12 @@ func yamlDocument(buf *buffer, from, stop int) {
 }
 
 type yamlWalk struct {
-	buf    *buffer
-	done   map[*yaml.Node]struct{}
-	edits  []edit
-	drops  [][2]int
-	offset int
+	buf      *buffer
+	done     map[*yaml.Node]struct{}
+	visiting map[*yaml.Node]bool
+	edits    []edit
+	drops    [][2]int
+	offset   int
 }
 
 func isScalar(n *yaml.Node) bool { return n != nil && n.Kind == yaml.ScalarNode }
@@ -96,15 +97,23 @@ func isCollection(n *yaml.Node) bool {
 // inFlow says whether n is in flow style, given that its parent is (flow) or is not.
 func inFlow(n *yaml.Node, flow bool) bool { return flow || n.Style&yaml.FlowStyle != 0 }
 
-func (p *yamlWalk) walk(n *yaml.Node, flow bool) {
-	switch n.Kind {
+func (p *yamlWalk) walk(node *yaml.Node, flow bool) {
+	node = aliasTarget(node)
+	if p.visiting[node] {
+		return
+	}
+
+	p.visiting[node] = true
+	defer delete(p.visiting, node)
+
+	switch node.Kind {
 	case yaml.MappingNode:
-		p.mapping(n, inFlow(n, flow))
+		p.mapping(node, inFlow(node, flow))
 	case yaml.SequenceNode:
-		p.sequence(n, inFlow(n, flow), false)
-	case yaml.DocumentNode, yaml.AliasNode, yaml.ScalarNode:
-		for _, c := range n.Content {
-			p.walk(c, flow)
+		p.sequence(node, inFlow(node, flow), false)
+	case yaml.DocumentNode, yaml.ScalarNode, yaml.AliasNode:
+		for _, child := range node.Content {
+			p.walk(child, flow)
 		}
 	}
 }
@@ -127,11 +136,46 @@ func (p *yamlWalk) mapping(n *yaml.Node, flow bool) {
 	}
 }
 
+// aliasTarget keeps replacements at the anchor's source position.
+func aliasTarget(n *yaml.Node) *yaml.Node {
+	if n.Kind == yaml.AliasNode {
+		return n.Alias
+	}
+
+	return n
+}
+
+// merge applies inherited entries in the receiving mapping's Secret context.
+func (p *yamlWalk) merge(node *yaml.Node, secret, flow bool) {
+	node = aliasTarget(node)
+	if p.visiting[node] {
+		return
+	}
+
+	p.visiting[node] = true
+	defer delete(p.visiting, node)
+
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			p.entry(node.Content[i], node.Content[i+1], secret, inFlow(node, flow))
+		}
+
+		return
+	}
+
+	for _, child := range node.Content {
+		p.merge(child, secret, inFlow(node, flow))
+	}
+}
+
 // entry redacts one `key: value` pair of a mapping. secret says that the mapping is a Secret.
 func (p *yamlWalk) entry(key, val *yaml.Node, secret, flow bool) {
+	val = aliasTarget(val)
 	name := key.Value
 
 	switch {
+	case key.Tag == "!!merge":
+		p.merge(val, secret, flow)
 	case !isScalar(key):
 		p.walk(val, flow)
 	case isSecretData(secret, name, val):
@@ -175,7 +219,7 @@ func holdsSecretValues(name string, val *yaml.Node) bool {
 // secretData redacts every value of the `data` or `stringData` mapping of a Secret.
 func (p *yamlWalk) secretData(val *yaml.Node, flow bool) {
 	for j := 0; j+1 < len(val.Content); j += 2 {
-		p.redactScalar(val.Content[j+1], val.Content[j], ClassSecretData, flow)
+		p.redactScalar(aliasTarget(val.Content[j+1]), val.Content[j], ClassSecretData, flow)
 	}
 }
 
@@ -193,6 +237,14 @@ func (p *yamlWalk) envContainer(val *yaml.Node, flow bool) {
 // redactAll redacts every scalar below n with the property of key, the sensitive key that holds n. A
 // nested key that names a reference to a secret (secretName, tokenFile) keeps its value.
 func (p *yamlWalk) redactAll(node, key *yaml.Node, flow bool) {
+	node = aliasTarget(node)
+	if p.visiting[node] {
+		return
+	}
+
+	p.visiting[node] = true
+	defer delete(p.visiting, node)
+
 	if node.Kind == yaml.MappingNode {
 		p.redactAllMapping(node, key, flow)
 
@@ -219,6 +271,7 @@ func (p *yamlWalk) redactAllMapping(node, key *yaml.Node, flow bool) {
 // redactChild redacts a scalar child, and looks below any other child that is not a marker. A value
 // that spans lines continues at a deeper indentation than its owner, the key or item that holds it.
 func (p *yamlWalk) redactChild(child, owner, key *yaml.Node, flow bool) {
+	child = aliasTarget(child)
 	if isScalar(child) {
 		p.redactScalarAs(child, owner, redaction{property: key.Value, class: ClassSecretData, flow: flow})
 
@@ -261,7 +314,7 @@ func isEnvKey(name string) bool {
 // envMapping: `KEY: value` pairs. A sensitive name gives env-value.
 func (p *yamlWalk) envMapping(n *yaml.Node, flow bool) {
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		key, val := n.Content[i], n.Content[i+1]
+		key, val := n.Content[i], aliasTarget(n.Content[i+1])
 
 		if scalarPair(key, val) && sensitiveName(key.Value) {
 			p.redactScalar(val, key, ClassEnvValue, flow)
@@ -296,9 +349,9 @@ func (p *yamlWalk) namedValue(n *yaml.Node, flow bool) {
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		switch n.Content[i].Value {
 		case "name":
-			name = n.Content[i+1]
+			name = aliasTarget(n.Content[i+1])
 		case "value":
-			value, valueKey = n.Content[i+1], n.Content[i]
+			value, valueKey = aliasTarget(n.Content[i+1]), n.Content[i]
 		}
 	}
 

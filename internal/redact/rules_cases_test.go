@@ -34,6 +34,21 @@ var dockerRuleCases = []ruleCase{
 // scriptRuleCases are the cases of Terraform variable files, dotenv files, and shell scripts.
 var scriptRuleCases = []ruleCase{
 	{
+		name: "empty URL username", file: "x.sh", count: 1,
+		in:   "curl https://:tok@host/x\n",
+		want: "curl https://:[REDACTED:credential]@host/x\n",
+	},
+	{
+		name: "URL token username", file: "x.sh", count: 1,
+		in:   "git clone https://ghp_abc@host/r\n",
+		want: "git clone https://[REDACTED:credential]@host/r\n",
+	},
+	{
+		name: "redis URL password", file: "x.sh", count: 1,
+		in:   "redis://:secret@host:6379\n",
+		want: "redis://:[REDACTED:credential]@host:6379\n",
+	},
+	{
 		name: "tfvars string, list, object, heredoc", file: "terraform/prod.tfvars", count: 4,
 		in: "db_password = \"p1\"\nregion = \"eu\"\napi_tokens = [\n  \"a\",\n  \"b\",\n]\n" +
 			"creds = { user = \"u\", password = \"p2\" }\nprivate_key = <<EOT\nline1\nline2\nEOT\nafter = 1\n",

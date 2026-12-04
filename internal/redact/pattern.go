@@ -26,7 +26,14 @@ var shapes = []shape{
 	{re: regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}`), class: ClassToken},
 	{re: regexp.MustCompile(`\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}`), class: ClassToken},
 	{re: regexp.MustCompile(`(?i)\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token)\s+([A-Za-z0-9._~+/=-]{8,})`), class: ClassToken, group: 1},
-	{re: regexp.MustCompile(`\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@"'<>]+:([^\s/@"'<>]+)@`), class: ClassCredential, group: 1},
+	{re: regexp.MustCompile(`\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@"'<>\[\]]*:([^\s/@"'<>]+)@`), class: ClassCredential, group: 1},
+	{re: regexp.MustCompile(`\b[A-Za-z][A-Za-z0-9+.-]*://([^\s/:@"'<>\[\]]+)@`), class: ClassCredential, group: 1},
+	{re: regexp.MustCompile(`\bhooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]+`), class: ClassToken},
+	{re: regexp.MustCompile(`https://discord(?:app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+`), class: ClassToken},
+	{re: regexp.MustCompile(`\bhf_[A-Za-z0-9]{34,}`), class: ClassToken},
+	{re: regexp.MustCompile(`\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}`), class: ClassToken},
+	{re: regexp.MustCompile(`\bhv[sbr]\.[A-Za-z0-9_-]{24,}`), class: ClassToken},
+	{re: regexp.MustCompile(`\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}`), class: ClassToken},
 }
 
 var (

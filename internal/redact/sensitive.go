@@ -32,7 +32,7 @@ var (
 
 	// pointerWords end a name that refers to a secret and does not hold it: secretName, token_file.
 	pointerWords = map[string]struct{}{
-		"name": {}, "names": {}, "ref": {}, "file": {}, "path": {}, "dir": {}, "url": {}, "uri": {}, "namespace": {},
+		"name": {}, "names": {}, "ref": {}, "file": {}, "path": {}, "dir": {}, "namespace": {},
 		"enabled": {}, "required": {}, "length": {}, "policy": {}, "type": {}, "mode": {}, "version": {}, "algorithm": {},
 		"provider": {}, "store": {}, "class": {}, "kind": {}, "template": {}, "label": {}, "annotation": {}, "expiry": {},
 		"rotation": {}, "ttl": {}, "audience": {}, "issuer": {},
@@ -122,8 +122,9 @@ func sensitiveName(name string) bool {
 }
 
 var (
-	shellReference = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?::?[-+=?]([^}]*))?\}|\(.*\))$`)
-	templateRef    = regexp.MustCompile(`^\{\{.*\}\}$`)
+	shellReference = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?::?[-+=?]([^}]*))?\}|\((?:[^()]|\([^()]*\))*\))$`)
+	templateRef    = regexp.MustCompile("^\\{\\{[^{}\"'`|]*\\}\\}$")
+	markerRe       = regexp.MustCompile(`^\[REDACTED:[a-z-]+\]$`)
 )
 
 // isReference says whether a value is a reference to a value somewhere else (`${DB_PASSWORD}`,
@@ -144,5 +145,5 @@ func isReference(value string) bool {
 func isRedactable(value string) bool {
 	v := strings.TrimSpace(value)
 
-	return v != "" && !isReference(v) && !strings.Contains(v, markerPrefix)
+	return v != "" && !isReference(v) && !markerRe.MatchString(v)
 }
