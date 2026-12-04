@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/digest"
 	"github.com/inclaro/concordia/internal/fetch"
 	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/workspace"
@@ -107,12 +108,37 @@ func (r *Resolver) Resolve(ctx context.Context, uri string) (path, code, detail 
 		return "", diag.INT013, key + ": " + err.Error()
 	}
 
+	if !r.agreesWithLock(key, data) {
+		return "", diag.INT012, "digest of " + key + " does not agree with the lock"
+	}
+
 	cached, _, err = WriteCache(r.Root, data)
 	if err != nil {
 		return "", diag.INT013, key + ": cannot write the cache: " + err.Error()
 	}
 
 	return cached, "", ""
+}
+
+func (r *Resolver) lockedResource(key string) *workspace.LockResource {
+	if r.lock == nil {
+		return nil
+	}
+
+	for i := range r.lock.Resources {
+		entry := &r.lock.Resources[i]
+		if entry.URI == key {
+			return entry
+		}
+	}
+
+	return nil
+}
+
+func (r *Resolver) agreesWithLock(key string, data []byte) bool {
+	pin := r.lockedResource(key)
+
+	return pin == nil || pin.SHA256 == digest.OfBytes(data)
 }
 
 // checkURI gives a diagnostic code and detail when uri is not fetched at all.
@@ -144,25 +170,31 @@ func (r *Resolver) readLock() {
 // cachedCopy gives the cache file that the lockfile pins for key ("" when it
 // is not there) and whether the lockfile has an entry for key.
 func (r *Resolver) cachedCopy(key string) (path string, found bool) {
-	if r.lock == nil {
+	entry := r.lockedResource(key)
+	if entry == nil {
 		return "", false
 	}
 
-	for _, entry := range r.lock.Resources {
-		if entry.URI != key {
-			continue
-		}
+	cached, ok := CachePath(r.Root, entry.SHA256)
+	if !ok {
+		return "", false
+	}
 
-		if cached, ok := CachePath(r.Root, entry.SHA256); ok {
-			if _, err := os.Stat(cached); err == nil {
-				return cached, true
-			}
-		}
-
+	info, err := os.Lstat(cached)
+	if err != nil {
 		return "", true
 	}
 
-	return "", false
+	if !info.Mode().IsRegular() {
+		return "", false
+	}
+
+	sum, err := digest.OfFile(cached)
+	if err != nil || sum != entry.SHA256 {
+		return "", false
+	}
+
+	return cached, true
 }
 
 // ResolvePath gives the local path for an architecture.source or architecture.patterns value.
