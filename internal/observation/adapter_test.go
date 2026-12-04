@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/inclaro/concordia/internal/diag"
@@ -219,6 +220,80 @@ func TestListFiles(t *testing.T) {
 	t.Run("a cut page without a cursor gives CO-OBS-010", listFilesCaseCutWithoutCursor)
 	t.Run("a count that does not agree gives CO-OBS-010", listFilesCaseCountDisagrees)
 	t.Run("a total that is only a lower bound is not compared", listFilesCaseLowerBoundTotal)
+}
+
+func TestListFilesCachePerGeneration(t *testing.T) {
+	client := observation.NewFakeClient(func(_ string, args map[string]any) (any, error) {
+		project, _ := args["project"].(string)
+
+		return map[string]any{
+			"rows":  [][]any{{project + "/z.go"}, {project + "/a.go"}},
+			"total": 2, "total_relation": "eq",
+		}, nil
+	}, "")
+	provider := observation.NewCbmProvider(observation.CbmProviderOptions{Client: client})
+
+	for _, project := range []string{"a", "b", "a", "a"} {
+		ref := &observation.GraphSnapshotRef{Project: project, GraphGeneration: project + ":1"}
+
+		files, err := provider.ListFiles(t.Context(), ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := []string{project + "/a.go", project + "/z.go"}
+		if !slices.Equal(files, want) {
+			t.Fatalf("files for %s = %v, want %v", project, files, want)
+		}
+
+		// Neither a fresh result nor a cache hit may expose the cached slice.
+		files[0] = "changed"
+	}
+
+	if calls := len(queryCalls(client)); calls != 2 {
+		t.Fatalf("file queries = %d, want 2", calls)
+	}
+}
+
+func TestListFilesConcurrent(t *testing.T) {
+	const callers = 8
+
+	var queries sync.WaitGroup
+	queries.Add(callers)
+
+	client := observation.NewFakeClient(func(_ string, _ map[string]any) (any, error) {
+		// Keep all queries in flight so the calls exercise concurrent cache misses.
+		queries.Done()
+		queries.Wait()
+
+		return map[string]any{
+			"rows":  [][]any{{"z.go"}, {"a.go"}},
+			"total": 2, "total_relation": "eq",
+		}, nil
+	}, "")
+	provider := observation.NewCbmProvider(observation.CbmProviderOptions{Client: client})
+	ref := &observation.GraphSnapshotRef{Project: "a", GraphGeneration: "a:1"}
+	results := make([][]string, callers)
+	errs := make([]error, callers)
+
+	var workers sync.WaitGroup
+	for i := range callers {
+		workers.Go(func() {
+			results[i], errs[i] = provider.ListFiles(t.Context(), ref)
+		})
+	}
+
+	workers.Wait()
+
+	for i := range callers {
+		if errs[i] != nil {
+			t.Errorf("caller %d: %v", i, errs[i])
+		}
+
+		if !slices.Equal(results[i], []string{"a.go", "z.go"}) {
+			t.Errorf("caller %d files = %v", i, results[i])
+		}
+	}
 }
 
 func listFilesCaseOneQuery(t *testing.T) {

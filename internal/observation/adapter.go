@@ -155,23 +155,19 @@ type CbmProviderOptions struct {
 	MaxRows int
 }
 
-type fileCache struct {
-	generation string
-	files      []string
-}
-
 // CbmProvider is the observation provider on top of codebase-memory-mcp
 // (adapter schema `concordia-cbm/v2`).
 type CbmProvider struct {
 	client Client
 	log    *logger.Logger
-	cache  *fileCache
+	files  map[string][]string
 	// schemas are the graph schemas of the frozen projects, for VerifyProfile.
 	schemas map[string]GraphSchema
 	version string
 	maxRows int
 
 	schemaMu sync.Mutex
+	filesMu  sync.Mutex
 }
 
 var _ Provider = (*CbmProvider)(nil)
@@ -452,8 +448,12 @@ func (p *CbmProvider) VerifyFrozen(ctx context.Context, ref *GraphSnapshotRef) e
 // ListFiles gives all File node paths (sorted, "/" separators), read with
 // one paged `query_graph`. It gives CO-OBS-010 when the count does not agree.
 func (p *CbmProvider) ListFiles(ctx context.Context, ref *GraphSnapshotRef) ([]string, error) {
-	if p.cache != nil && p.cache.generation == ref.GraphGeneration {
-		return slices.Clone(p.cache.files), nil
+	p.filesMu.Lock()
+	cached, ok := p.files[ref.GraphGeneration]
+	p.filesMu.Unlock()
+
+	if ok {
+		return slices.Clone(cached), nil
 	}
 
 	res, err := p.runQuery(ctx, ref.Project, fileQuery, p.maxRows)
@@ -467,7 +467,14 @@ func (p *CbmProvider) ListFiles(ctx context.Context, ref *GraphSnapshotRef) ([]s
 	}
 
 	slices.SortFunc(files, canonjson.CompareUTF16)
-	p.cache = &fileCache{generation: ref.GraphGeneration, files: files}
+
+	p.filesMu.Lock()
+	if p.files == nil {
+		p.files = make(map[string][]string)
+	}
+
+	p.files[ref.GraphGeneration] = files
+	p.filesMu.Unlock()
 
 	return slices.Clone(files), nil
 }
