@@ -16,6 +16,7 @@ import (
 	"github.com/inclaro/concordia/internal/impact"
 	"github.com/inclaro/concordia/internal/logger"
 	"github.com/inclaro/concordia/internal/observation"
+	"github.com/inclaro/concordia/internal/redact"
 	"github.com/inclaro/concordia/internal/remote"
 	"github.com/inclaro/concordia/internal/runid"
 	"github.com/inclaro/concordia/internal/workspace"
@@ -213,7 +214,8 @@ func (c *Context) Out(text string) {
 
 // Err writes text to stderr.
 func (c *Context) Err(text string) {
-	_, _ = io.WriteString(c.IO.Stderr, text)
+	text, _ = redact.Default().RedactValue("", text)
+	_, _ = io.WriteString(c.IO.Stderr, redact.Sanitize(text))
 }
 
 // WriteOutput writes the primary machine output: to the `--output` file

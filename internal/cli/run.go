@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/redact"
 )
 
 const (
@@ -115,7 +116,8 @@ func optionValue(args []string, name string) (string, bool) {
 // streams.
 func Run(ctx context.Context, args []string, stdio *IO, deps Deps, build BuildInfo) (code int) {
 	report := func(d diag.Diagnostic) {
-		_, _ = fmt.Fprintln(stdio.Stderr, diag.FormatDiagnostic(d))
+		text, _ := redact.Default().RedactValue("", diag.FormatDiagnostic(d))
+		_, _ = fmt.Fprintln(stdio.Stderr, redact.Sanitize(text))
 	}
 
 	defer func() {
