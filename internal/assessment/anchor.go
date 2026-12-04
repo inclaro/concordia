@@ -80,15 +80,28 @@ func fetchHint(ref string) string {
 	return "fetch the reference (in a shallow clone: git fetch --depth=<n> origin " + branch + ":refs/remotes/" + ref + ")"
 }
 
+// initialAnchor checks that the source supplies the repository and reference needed to read an anchor.
+func (src *AnchorSource) initialAnchor() *Anchor {
+	if src == nil || src.Git == nil {
+		return (&Anchor{}).unreadable("the trust anchor needs a git repository", "")
+	}
+
+	out := &Anchor{Ref: src.Ref, Enforcement: []workspace.EnforcementEntry{}}
+	if src.Ref == "" {
+		return out.unreadable("no trust anchor is configured (assessments.trustAnchor.ref)",
+			"set assessments.trustAnchor.ref to the protected branch, for example origin/main")
+	}
+
+	return out
+}
+
 // ReadAnchor reads the trust anchor from git. It resolves Ref, checks that the anchor is an ancestor of HEAD or
 // the same commit, and loads the workspace file of that revision. It never gives an error: a problem makes the
 // anchor unreadable (reason `trust-anchor-unreadable`) and is shown as CO-ASM-007. Nothing leaves the machine.
 func ReadAnchor(ctx context.Context, src *AnchorSource) *Anchor {
-	out := &Anchor{Ref: src.Ref, Enforcement: []workspace.EnforcementEntry{}}
-
-	if src.Ref == "" {
-		return out.unreadable("no trust anchor is configured (assessments.trustAnchor.ref)",
-			"set assessments.trustAnchor.ref to the protected branch, for example origin/main")
+	out := src.initialAnchor()
+	if !out.Readable() {
+		return out
 	}
 
 	revision, err := src.Git.ResolveRef(ctx, src.Ref)

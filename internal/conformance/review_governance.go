@@ -161,16 +161,19 @@ func reviewRuleSetting(wspace *workspace.Workspace, rule *policy.RuleInfo, overr
 	return setting
 }
 
-func applyEvidenceOverride(setting *impact.RuleSetting, ev *workspace.RuleEvidenceOverride) {
-	if ev.OnUnknown != "" {
-		setting.OnUnknown = ev.OnUnknown
+func applyEvidenceOverride(setting *impact.RuleSetting, evidence *workspace.RuleEvidenceOverride) {
+	if evidence.OnUnknown != "" {
+		setting.OnUnknown = evidence.OnUnknown
 	}
 
-	if ev.MinimumCoverage != nil {
-		setting.MinimumCoverage = *ev.MinimumCoverage
+	switch {
+	case evidence.MinimumCoverage != nil:
+		setting.MinimumCoverage = *evidence.MinimumCoverage
+	case evidence.Coverage != nil && evidence.Coverage.Files != nil:
+		setting.MinimumCoverage = *evidence.Coverage.Files
 	}
 
-	setting.MinimumConfidence = ev.MinimumConfidence
+	setting.MinimumConfidence = evidence.MinimumConfidence
 }
 
 // markGovernanceDispositions marks the relaxations that a verified record of a governance authority covers: an
