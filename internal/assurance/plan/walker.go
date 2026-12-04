@@ -16,6 +16,10 @@ type walker struct {
 
 // mark gives the mirror entry for a key of an object: false when the mirror has none.
 func mark(mirror any, key string) any {
+	if isTrue(mirror) {
+		return true
+	}
+
 	if m, ok := mirror.(map[string]any); ok {
 		return m[key]
 	}
@@ -25,6 +29,10 @@ func mark(mirror any, key string) any {
 
 // markAt gives the mirror entry for an index of an array.
 func markAt(mirror any, index int) any {
+	if isTrue(mirror) {
+		return true
+	}
+
 	if m, ok := mirror.([]any); ok && index < len(m) {
 		return m[index]
 	}

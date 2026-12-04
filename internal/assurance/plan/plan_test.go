@@ -78,6 +78,65 @@ func TestAnAttributeThatIsUnknownUntilApplyIsAGapAndHasNoValue(t *testing.T) {
 	}
 }
 
+func TestReadRedactsAllAttributesWhenRootIsSensitive(t *testing.T) {
+	t.Parallel()
+
+	p := readInline(t, `{"format_version":"1.2","resource_changes":[{"address":"aws_instance.app",
+		"mode":"managed","type":"aws_instance","name":"app","change":{"actions":["create"],
+		"after":{"db_password":"x","region":"eu-west-1"},"after_sensitive":true}}]}`)
+	app := resource(t, p, "aws_instance.app")
+
+	want := map[string]any{
+		"db_password": redact.Marker(redact.ClassSecretData),
+		"region":      redact.Marker(redact.ClassSecretData),
+	}
+	if !reflect.DeepEqual(app.Values, want) {
+		t.Errorf("values = %v, want %v", app.Values, want)
+	}
+}
+
+func TestReadRootUnknownUntilApply(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		after   string
+		detail  string
+		unknown []string
+	}{
+		{
+			name: "attribute present", after: `{"id":"a"}`, unknown: []string{"id"},
+			detail: "aws_instance.app: id is unknown until apply",
+		},
+		{
+			name: "empty after", after: `{}`,
+			detail: "aws_instance.app: the resource is unknown until apply",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := readInline(t, `{"format_version":"1.2","resource_changes":[{"address":"aws_instance.app",
+				"mode":"managed","type":"aws_instance","name":"app","change":{"actions":["create"],
+				"after":`+tc.after+`,"after_unknown":true}}]}`)
+
+			app := resource(t, p, "aws_instance.app")
+			if !slices.Equal(app.Unknown, tc.unknown) {
+				t.Errorf("unknown = %v, want %v", app.Unknown, tc.unknown)
+			}
+
+			if len(app.Values) != 0 {
+				t.Errorf("unknown resource has values: %v", app.Values)
+			}
+
+			want := []assurance.Gap{{Kind: plan.GapUnknownAfterApply, Detail: tc.detail, Path: "p.json"}}
+			if !slices.Equal(p.Gaps, want) {
+				t.Errorf("gaps = %+v, want %+v", p.Gaps, want)
+			}
+		})
+	}
+}
+
 func TestASensitiveValueIsAbsentFromTheOutputAndRecorded(t *testing.T) {
 	t.Parallel()
 

@@ -308,5 +308,11 @@ func (r *reader) readResource(item *resourceChange) (Resource, []assurance.Gap, 
 		gaps[i] = assurance.Gap{Kind: GapUnknownAfterApply, Detail: item.Address + ": " + path + " is unknown until apply", Path: r.file}
 	}
 
+	if isTrue(item.Change.AfterUnknown) && len(after) == 0 {
+		gaps = []assurance.Gap{{
+			Kind: GapUnknownAfterApply, Detail: item.Address + ": the resource is unknown until apply", Path: r.file,
+		}}
+	}
+
 	return res, gaps, walk.redactions
 }
