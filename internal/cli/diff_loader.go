@@ -400,6 +400,15 @@ func bundleModel(ctx context.Context, wsp *workspace.Workspace) (*intent.Archite
 		return nil, diag.Fail(diag.WRK010, diag.Detail("the bundle has no local architecture.source"))
 	}
 
+	abs, err := fsutil.Confine(wsp.Root, filepath.ToSlash(source))
+	if errors.Is(err, fsutil.ErrOutsideRoot) {
+		return nil, diag.Fail(diag.REP006, diag.Params{keyPath: source, keyDetail: err.Error()})
+	}
+
+	if err != nil {
+		abs = filepath.Join(wsp.Root, filepath.FromSlash(source))
+	}
+
 	urlMapping := map[string]string{}
 
 	if bundleHasFile(wsp, wsp.Architecture.URLMapping) {
@@ -411,7 +420,7 @@ func bundleModel(ctx context.Context, wsp *workspace.Workspace) (*intent.Archite
 		urlMapping = confinedMapping(wsp.Root, mapping)
 	}
 
-	return loadModelFile(ctx, wsp.ResolveInRoot(source), modelLoadContext(wsp, urlMapping), nil)
+	return loadModelFile(ctx, abs, modelLoadContext(wsp, urlMapping), nil)
 }
 
 // bundleHasFile says whether the workspace-relative path is a file that the bundle holds below the root of its
@@ -455,7 +464,16 @@ func (l *diffLoader) bundleWorkspace(run *conformance.Run, inputs string) (*work
 		wsPath = "concordia.yaml"
 	}
 
-	wsp, err := workspace.Load(filepath.Join(inputs, filepath.FromSlash(wsPath)), l.app.Opts.Profile)
+	abs, err := fsutil.Confine(inputs, filepath.ToSlash(wsPath))
+	if errors.Is(err, fsutil.ErrOutsideRoot) {
+		return nil, diag.Fail(diag.REP006, diag.Params{keyPath: wsPath, keyDetail: err.Error()})
+	}
+
+	if err != nil {
+		abs = filepath.Join(inputs, filepath.FromSlash(wsPath))
+	}
+
+	wsp, err := workspace.Load(abs, l.app.Opts.Profile)
 	if err != nil {
 		return nil, fmt.Errorf("load the workspace of the bundle: %w", err)
 	}
