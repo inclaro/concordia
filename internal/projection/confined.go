@@ -125,6 +125,7 @@ func ConfinedEnv(getenv func(string) string, scratch string) []string {
 // directive is a DSL directive that loads outside content or code.
 type directive struct {
 	keyword string
+	refused string
 	// args are the arguments of the directive.
 	args []string
 	// inline says that the directive carries an inline block (`!script groovy {`).
@@ -134,6 +135,8 @@ type directive struct {
 
 var (
 	directivePattern = regexp.MustCompile(`(?i)^\s*!(include|script|plugin|docs|adrs|import)(?:\s+(.*))?$`)
+	externalPattern  = regexp.MustCompile(`(?i)^\s*(workspace\s+extends\b|themes?\b)`)
+	midLinePattern   = regexp.MustCompile(`(?i)\S.*!(include|script|plugin|docs|adrs|import)\b`)
 	urlPattern       = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*:(//|[a-z]:?[\\/])`)
 )
 
@@ -155,6 +158,18 @@ func scanDirectives(text string) []directive {
 		for strings.HasSuffix(strings.TrimRight(line, " \t"), `\`) && i+1 < len(lines) {
 			line = strings.TrimSuffix(strings.TrimRight(line, " \t"), `\`) + " " + lines[i+1]
 			i++
+		}
+
+		if matched := externalPattern.FindString(line); matched != "" {
+			out = append(out, directive{refused: "external definition is not allowed: " + strings.TrimSpace(matched), line: start + 1})
+
+			continue
+		}
+
+		if midLinePattern.MatchString(line) {
+			out = append(out, directive{refused: "a directive must start its line", line: start + 1})
+
+			continue
 		}
 
 		m := directivePattern.FindStringSubmatch(line)
@@ -275,6 +290,15 @@ func (s *includeScan) checkDirective(dir, file string, item directive) {
 
 // confinedShapeProblem gives the refusal reason for the arguments of a directive, or "".
 func confinedShapeProblem(item directive) string {
+	if item.refused != "" {
+		return item.refused
+	}
+
+	switch item.keyword {
+	case "script", "plugin":
+		return "!" + item.keyword + " executes code and is never allowed"
+	}
+
 	for _, arg := range item.args {
 		if urlPattern.MatchString(arg) {
 			return "URL " + arg + " is never allowed"
@@ -382,6 +406,12 @@ func (s *includeScan) confinedWalker(rel, resolved string, scanDSL bool) fs.Walk
 }
 
 func (s *includeScan) loadFile(rel, full string, scanDSL bool) {
+	if reservedScratchPath(rel) {
+		s.violations = append(s.violations, rel+": reserved name in the export scratch directory")
+
+		return
+	}
+
 	data, err := os.ReadFile(filepath.Clean(full))
 	if err != nil {
 		s.unavailable(rel, err)
@@ -500,6 +530,10 @@ func RunConfined(ctx context.Context, opts *ConfinedOptions) (ConfinedResult, er
 	return ConfinedResult{Version: version, Files: files}, nil
 }
 
+func reservedScratchPath(rel string) bool {
+	return rel == scratchDSL || rel == scratchOut || strings.HasPrefix(rel, scratchOut+"/")
+}
+
 func writeScratch(scratch string, dsl []byte, includes map[string][]byte) error {
 	if err := os.Mkdir(filepath.Join(scratch, scratchOut), scratchDirMode); err != nil {
 		return fmt.Errorf("create output directory: %w", err)
@@ -510,6 +544,10 @@ func writeScratch(scratch string, dsl []byte, includes map[string][]byte) error 
 	}
 
 	for rel, data := range includes {
+		if reservedScratchPath(rel) {
+			return fmt.Errorf("%s: reserved name in the export scratch directory", rel)
+		}
+
 		target := filepath.Join(scratch, filepath.FromSlash(rel))
 
 		if err := os.MkdirAll(filepath.Dir(target), scratchDirMode); err != nil {

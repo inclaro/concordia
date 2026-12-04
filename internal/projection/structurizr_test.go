@@ -386,17 +386,33 @@ func TestRunConfinedRefusesDirectivesWithoutStartingTheCLI(t *testing.T) {
 		"parent directory":     "workspace {\n  !include ../part.dsl\n}\n",
 		"missing path":         "workspace {\n  !include\n}\n",
 		"not in allowIncludes": "workspace {\n  !include other.dsl\n}\n",
+		"allowed script":       "workspace {\n  !script run.groovy\n}\n",
+		"allowed plugin":       "workspace {\n  !plugin com.example.P\n}\n",
+		"theme":                "workspace {\n  views {\n    theme https://x\n  }\n}\n",
+		"themes":               "workspace {\n  views {\n    themes a.json b.json\n  }\n}\n",
+		"extends":              "workspace extends ./base.dsl {\n}\n",
+		"midline":              "workspace { !include part.dsl }\n",
+		"quoted directive":     "description \"!include part.dsl\"\n",
+		"reserved output":      "!include out/x\n",
+		"reserved workspace":   "!include workspace.dsl\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			root := t.TempDir()
-			testutil.WriteTree(t, root, map[string]string{"part.dsl": "x\n", "other.dsl": "y\n"})
+			testutil.WriteTree(t, root, map[string]string{
+				"part.dsl": "x\n", "other.dsl": "y\n", "run.groovy": "println 1\n",
+				"com.example.P": "plugin\n", "out/x": "output\n", "workspace.dsl": "workspace {}\n",
+			})
 
 			marker := filepath.Join(t.TempDir(), "started")
 
-			// Only other.dsl is allowed, and only some cases name it.
-			_, err := confinedRun(t, &structurizrTestRun{exportBody: "  touch " + marker, dsl: dsl, allow: []string{"unused.dsl"}, root: root})
+			allow := map[string][]string{
+				"allowed script": {"run.groovy"}, "allowed plugin": {"com.example.P"},
+				"midline": {"part.dsl"}, "quoted directive": {"part.dsl"},
+				"reserved output": {"out/x"}, "reserved workspace": {"workspace.dsl"},
+			}[name]
+			_, err := confinedRun(t, &structurizrTestRun{exportBody: "  touch " + marker, dsl: dsl, allow: allow, root: root})
 
 			structurizrTestExpectDiag(t, err, structurizrTestDiag{code: diag.DGM003, exit: diag.InvalidInput})
 			structurizrTestNotCreated(t, marker, "the CLI was started")
