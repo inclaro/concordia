@@ -58,7 +58,7 @@ type lockTarget struct {
 func (t lockTarget) readLock() (*workspace.Lockfile, error) {
 	lock, _, err := workspace.ReadLock(t.path)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	return lock, nil
@@ -111,7 +111,7 @@ func lockUpdate(ctx context.Context, app *Context, uris []string) error {
 
 	lock, found, err := workspace.ReadLock(target.path)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	if !found {
@@ -273,7 +273,7 @@ func pinRenderer(ctx context.Context, app *Context, lock *workspace.Lockfile, to
 
 	found, err := renderer.Probe(ctx, tool, app.IO.Getenv)
 	if err != nil {
-		return false, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return false, err
 	}
 
 	pin := found.Pin.Pin()
@@ -303,7 +303,7 @@ func repinCalmSchema(ctx context.Context, app *Context, target lockTarget) error
 
 	local, _, err := remote.ResolvePath(ctx, app.remoteResolver(wsp), wsp.Architecture.Source)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	archPath := local
@@ -313,7 +313,7 @@ func repinCalmSchema(ctx context.Context, app *Context, target lockTarget) error
 
 	version, err := intent.ReadSchemaVersion(wsp.Root, archPath, wsp.Architecture.Source)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	// ResolvePath can add a remote architecture to the lock file: read it again.

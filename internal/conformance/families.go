@@ -57,7 +57,7 @@ func (r *planRun) candidates() ([]candidate, error) {
 
 	eval, ok := familyEvaluators[family]
 	if !ok {
-		return nil, fmt.Errorf("unknown predicate family %q", family) //nolint:err113 // reported as the rule error verdict.
+		return nil, fmt.Errorf("unknown predicate family %q", family)
 	}
 
 	return eval(r)

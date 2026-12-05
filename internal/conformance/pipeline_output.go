@@ -113,7 +113,7 @@ type evidenceFile struct {
 // evidence files, and last the `complete` run manifest. A stopped context leaves it `incomplete`.
 func writeRunFiles(ctx context.Context, opts *CheckOptions, wspace *workspace.Workspace, run *Run) error {
 	if opts.Deps.RenderReport == nil {
-		return errors.New("no report renderer: set Deps.RenderReport or SkipReports") //nolint:err113 // a programming error of the caller.
+		return errors.New("no report renderer: set Deps.RenderReport or SkipReports")
 	}
 
 	manifestPath := RunManifestPath(run.Run.ID)

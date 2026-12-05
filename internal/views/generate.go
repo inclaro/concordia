@@ -227,7 +227,7 @@ func RenderExports(ctx context.Context, generated *Generated, tools *Tools) Expo
 
 	version, err := projection.VerifyPinned(ctx, cli, getenv)
 	if err != nil {
-		return failAll(err) //nolint:wrapcheck // a *diag.Error that the caller classifies.
+		return failAll(err)
 	}
 
 	run.Version = version
@@ -264,7 +264,7 @@ func renderExport(ctx context.Context, generated *Generated, tools *Tools, cli s
 
 	data, err := projection.CanonicalizeExport(format, res.Files[idx].Data)
 	if err != nil {
-		return ExportOutcome{Err: err} //nolint:wrapcheck // the cause names the format.
+		return ExportOutcome{Err: err}
 	}
 
 	return ExportOutcome{Artifact: ExportArtifact{

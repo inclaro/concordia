@@ -332,7 +332,7 @@ func Load(ctx context.Context, opts *Options) (*Evidence, error) {
 	}
 
 	if err := ctx.Err(); err != nil {
-		return nil, err //nolint:wrapcheck // the CLI maps the context error to exit 130.
+		return nil, err
 	}
 
 	getenv := opts.Getenv

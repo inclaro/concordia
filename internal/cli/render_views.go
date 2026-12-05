@@ -99,7 +99,7 @@ func renderViewsHandler(ctx context.Context, app *Context, opts *renderOptions) 
 
 	run, err := conformance.RunCheck(ctx, &conformance.CheckOptions{Env: checkEnv(app), Deps: deps, SkipReports: true, KeepViewInput: true})
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	build, err := buildViewFiles(ctx, app, wsp, views.InputsOf(run.ViewInput), selected)
@@ -165,7 +165,7 @@ func validateViewsForRender(ctx context.Context, app *Context, wsp *workspace.Wo
 	}
 
 	if err := policy.ThrowOnErrors(found); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	for _, d := range found {
@@ -244,7 +244,7 @@ func (b *viewBuilder) build(ctx context.Context, inputs *views.Inputs, view *vie
 		}
 
 		if outcome.Err != nil {
-			return nil, outcome.Err //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return nil, outcome.Err
 		}
 
 		artifacts[i] = outcome.Artifact

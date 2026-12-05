@@ -156,7 +156,7 @@ func (l *diffLoader) worktreeModel(ctx context.Context, wsp *workspace.Workspace
 
 	local, _, err := remote.ResolvePath(ctx, res, source)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	if !strings.HasPrefix(source, "https://") {
@@ -249,7 +249,7 @@ func (l *diffLoader) gitRef(ctx context.Context, ref string) (*diffSide, error) 
 
 	rev, err := git.ResolveRef(ctx, ref)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	dir, err := l.tempDir()
@@ -303,7 +303,7 @@ func gitRefSource(wsp *workspace.Workspace) (string, error) {
 func (s gitSnapshot) model(ctx context.Context, source string) (*intent.ArchitectureModel, error) {
 	data, found, err := s.git.ShowFile(ctx, s.rev, source)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	if !found {
@@ -327,7 +327,7 @@ func (s gitSnapshot) model(ctx context.Context, source string) (*intent.Architec
 func (s gitSnapshot) writeBindingFiles(ctx context.Context, patterns []string) error {
 	all, err := s.git.ListFilesAt(ctx, s.rev)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	match := fsutil.GlobMatcher(patterns)
@@ -339,7 +339,7 @@ func (s gitSnapshot) writeBindingFiles(ctx context.Context, patterns []string) e
 
 		content, ok, showErr := s.git.ShowFile(ctx, s.rev, file)
 		if showErr != nil {
-			return showErr //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return showErr
 		}
 
 		if !ok {
@@ -362,7 +362,7 @@ func (l *diffLoader) bundle(ctx context.Context, arg, abs string) (*diffSide, er
 	}
 
 	if _, err := bundle.Open(abs, dir); err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	text, err := os.ReadFile(filepath.Join(dir, "results", "results.json")) //nolint:gosec // the bundle was extracted into our temporary directory.

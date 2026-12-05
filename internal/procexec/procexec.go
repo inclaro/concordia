@@ -86,7 +86,7 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 		return 0, fmt.Errorf("%w (limit %d bytes)", ErrOutputTooLarge, l.max)
 	}
 
-	return l.buf.Write(p) //nolint:wrapcheck // bytes.Buffer.Write never fails.
+	return l.buf.Write(p)
 }
 
 // Run runs a program without a shell. A non-zero exit code is a normal result.

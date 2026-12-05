@@ -165,7 +165,7 @@ func addMappedFile(app *Context, wsp *workspace.Workspace, rel string, byPath ma
 func addLockedResources(app *Context, wsp *workspace.Workspace, byPath map[string][]byte) error {
 	lock, found, err := workspace.ReadLock(workspace.LockPathFor(wsp.Root))
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	if !found {
@@ -286,7 +286,7 @@ func (f *bundleFiles) addScopedWaivers() error {
 
 	scopedWaivers, err := conformance.ScopedWaiversJSON(f.run)
 	if err != nil {
-		return err //nolint:wrapcheck // already has context.
+		return err
 	}
 
 	f.byPath[bundle.ScopedWaiversPath] = scopedWaivers
@@ -304,7 +304,7 @@ func (f *bundleFiles) addEvaluationFiles() ([]redact.Record, error) {
 
 	assuranceFiles, assuranceRecords, err := conformance.AssuranceBundleFiles(f.run)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // already has context.
+		return nil, err
 	}
 
 	for _, file := range assuranceFiles {

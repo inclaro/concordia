@@ -55,27 +55,27 @@ func adrValidate(ctx context.Context, app *Context) error {
 
 	files, problems, err := policy.LoadWorkspaceFiles(wsp)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	if err := policy.ThrowOnErrors(problems); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	caps := policy.ProviderCaps{SupportedCanonicalKinds: observation.SupportedCanonicalKinds()}
 
 	compiled, err := policy.CompilePolicies(files, model, caps, nil)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	if err := policy.ThrowOnErrors(compiled.Diagnostics); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	decl, err := adr.LoadDeclarations(wsp, model, &compiled)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	if decl == nil {
@@ -107,7 +107,7 @@ func loadAdrModel(ctx context.Context, app *Context, wsp *workspace.Workspace) (
 
 	local, _, err := remote.ResolvePath(ctx, res, wsp.Architecture.Source)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	archPath := local
@@ -117,7 +117,7 @@ func loadAdrModel(ctx context.Context, app *Context, wsp *workspace.Workspace) (
 
 	urlMapping, err := intent.LoadURLMapping(wsp)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	patterns, err := resolveArchitectureFiles(ctx, res, wsp, wsp.Architecture.Patterns)

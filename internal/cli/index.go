@@ -187,7 +187,7 @@ func indexHandler(ctx context.Context, app *Context, repoPath string, opts *inde
 
 	selected, err := conformance.SelectProjects(wsp, opts.projects)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	if repoPath != "" && len(selected) != 1 {
@@ -206,7 +206,7 @@ func indexHandler(ctx context.Context, app *Context, repoPath string, opts *inde
 func indexProjects(ctx context.Context, app *Context, wsp *workspace.Workspace, opts *indexOptions) ([]indexSummary, error) {
 	selected, err := conformance.SelectProjects(wsp, opts.projects)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	return indexSelected(ctx, &indexRequest{app: app, wsp: wsp, opts: opts, selected: selected})
@@ -217,7 +217,7 @@ func indexProjects(ctx context.Context, app *Context, wsp *workspace.Workspace, 
 func indexRepository(ctx context.Context, client observation.Client, args map[string]any) (observation.IndexResult, error) {
 	raw, err := client.Call(ctx, "index_repository", args)
 	if err != nil {
-		return observation.IndexResult{}, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return observation.IndexResult{}, err
 	}
 
 	var indexed indexRepositoryResult
@@ -234,7 +234,7 @@ func indexRepository(ctx context.Context, client observation.Client, args map[st
 		return observation.IndexResult{}, diag.Fail(diag.OBS001, diag.Detail(detail))
 	}
 
-	return observation.ParseIndexResult(raw) //nolint:wrapcheck // already has context.
+	return observation.ParseIndexResult(raw)
 }
 
 // writeIndexSummaries writes the summaries: the text of each project, or the JSON of the one summary or of the

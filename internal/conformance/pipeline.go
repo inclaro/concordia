@@ -143,7 +143,7 @@ func fileExists(p string) bool {
 func inputRef(root, abs string) (InputRef, error) {
 	rel, err := fsutil.ToPosixRelative(root, abs)
 	if err != nil {
-		return InputRef{}, err //nolint:wrapcheck // already has context.
+		return InputRef{}, err
 	}
 
 	d, err := digest.OfFile(abs)
@@ -262,7 +262,7 @@ func selectControls(model *intent.ArchitectureModel, plans []policy.RulePlan, co
 	for _, id := range controlIDs {
 		part, err := policy.ApplyControls(model, plans, policy.ApplyControlsOptions{ControlID: id, KnownRuleIDs: knownRuleIDs})
 		if err != nil {
-			return policy.ApplyControlsResult{}, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return policy.ApplyControlsResult{}, err
 		}
 
 		union.add(&part)
@@ -424,7 +424,7 @@ func RunCheck(ctx context.Context, opts *CheckOptions) (*Run, error) {
 func (c *checker) selectRun() (*workspace.Workspace, []workspace.Project, error) {
 	wspace, err := workspace.Load(c.opts.Env.WorkspacePath, c.opts.Env.Profile)
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, nil, err
 	}
 
 	selected, err := SelectProjects(wspace, c.opts.Projects)

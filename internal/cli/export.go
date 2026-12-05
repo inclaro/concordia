@@ -117,7 +117,7 @@ func exportSigner(app *Context, opts *exportBundleOptions) (string, error) {
 func cosignPath(app *Context) (string, error) {
 	exe, err := cosign.Path(app.IO.Getenv)
 	if err != nil {
-		return "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return "", err
 	}
 
 	return exe, nil
@@ -141,7 +141,7 @@ func exportCheckedRun(ctx context.Context, app *Context) (*workspace.Workspace, 
 		KeepViewInput: len(wsp.Views) > 0,
 	})
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, nil, err
 	}
 
 	return wsp, run, nil
@@ -173,7 +173,7 @@ func exportArchive(ctx context.Context, job *exportJob) ([]byte, error) {
 
 	var buf bytes.Buffer
 	if err := bundle.Write(&buf, &manifest, entries); err != nil {
-		return nil, err //nolint:wrapcheck // a described write error.
+		return nil, err
 	}
 
 	return buf.Bytes(), nil
@@ -203,7 +203,7 @@ func requireCompleteResults(wsp *workspace.Workspace) error {
 		return nil // no results file, no run to refuse.
 	}
 
-	return conformance.RequireCompleteRun(wsp.Root, runID) //nolint:wrapcheck // a *diag.Error that the caller reports.
+	return conformance.RequireCompleteRun(wsp.Root, runID)
 }
 
 // resultsRunID gives the ID of the run in the JSON results file of the workspace. The bool is false
@@ -263,7 +263,7 @@ func exportVerify(ctx context.Context, app *Context, arg string, opts *exportVer
 
 	path := app.Abs(arg)
 	if _, err := bundle.Verify(path); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	level, err := exportVerifiedLevel(ctx, cosignExe, path, opts)
@@ -321,5 +321,5 @@ func verifyBundleSignature(ctx context.Context, cosignExe, path string, opts *ex
 		return failure.Diagnostic()
 	}
 
-	return err //nolint:wrapcheck // nil here: VerifyBlob gives only a *cosign.VerifyError.
+	return err
 }

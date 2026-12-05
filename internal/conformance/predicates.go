@@ -150,7 +150,7 @@ func (r *planRun) budget() ([]candidate, error) {
 	case policy.BudgetCycles:
 		inner = r.cycleCandidates()
 	default:
-		return nil, fmt.Errorf("unknown budget measure %q", budget.Measure) //nolint:err113 // reported as the rule error verdict.
+		return nil, fmt.Errorf("unknown budget measure %q", budget.Measure)
 	}
 
 	inner = r.dropSubThreshold(inner)

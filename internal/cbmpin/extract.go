@@ -142,7 +142,7 @@ func copyFromZip(archive *os.File, want string, dst io.Writer) error {
 func copyZipEntry(file *zip.File, dst io.Writer) error {
 	content, err := file.Open()
 	if err != nil {
-		return err //nolint:wrapcheck // the caller adds the name of the entry.
+		return err
 	}
 
 	defer func() { _ = content.Close() }()

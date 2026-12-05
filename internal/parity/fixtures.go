@@ -142,7 +142,7 @@ func importCase(dst, src, upstreamPath string, keep func(rel string) bool) error
 	}
 
 	if len(fixtureCase.Runs) == 0 {
-		return os.RemoveAll(dst) //nolint:wrapcheck // the path is in the error.
+		return os.RemoveAll(dst)
 	}
 
 	return writeJSON(filepath.Join(dst, CaseFile), fixtureCase)

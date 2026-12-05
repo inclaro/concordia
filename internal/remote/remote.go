@@ -67,11 +67,11 @@ func WriteCache(root string, data []byte) (path, hexSum string, err error) {
 	path, _ = CachePath(root, hexSum)
 
 	if err := os.MkdirAll(filepath.Dir(path), cacheDirMode); err != nil {
-		return "", "", err //nolint:wrapcheck // the caller adds the context.
+		return "", "", err
 	}
 
 	if err := fsutil.WriteFileAtomic(path, data); err != nil {
-		return "", "", err //nolint:wrapcheck // the caller adds the context.
+		return "", "", err
 	}
 
 	return path, hexSum, nil

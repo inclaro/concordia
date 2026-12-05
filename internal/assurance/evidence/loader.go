@@ -107,7 +107,7 @@ func (l *loader) loadRenders(ctx context.Context) error {
 
 	for i := range sources {
 		if err := ctx.Err(); err != nil {
-			return err //nolint:wrapcheck // the CLI maps the context error to exit 130.
+			return err
 		}
 
 		renderOpts := &render.Options{
@@ -118,13 +118,13 @@ func (l *loader) loadRenders(ctx context.Context) error {
 
 		res, err := render.Render(ctx, renderOpts)
 		if err != nil {
-			return err //nolint:wrapcheck // a toolchain *diag.Error or the context error, both for the caller as they are.
+			return err
 		}
 
 		if l.opts.RenderTwice {
 			again, err := render.Render(ctx, renderOpts)
 			if err != nil {
-				return err //nolint:wrapcheck // as above.
+				return err
 			}
 
 			l.diags = append(l.diags, render.CompareRenders(res, again)...)
@@ -187,7 +187,7 @@ func (l *loader) verifyAll(ctx context.Context, kind string, paths []string) ([]
 
 	for i := range loaded {
 		if err := ctx.Err(); err != nil {
-			return nil, err //nolint:wrapcheck // the CLI maps the context error to exit 130.
+			return nil, err
 		}
 
 		item := &loaded[i]
@@ -204,7 +204,7 @@ func (l *loader) verifyAll(ctx context.Context, kind string, paths []string) ([]
 			Producers: l.cfg.Producers, Offline: l.opts.Context.Offline,
 		})
 		if err != nil {
-			return nil, err //nolint:wrapcheck // the CO-WRK-014 *diag.Error of a missing cosign, for the caller as it is.
+			return nil, err
 		}
 
 		if ver.Signature == statement.SignatureVerified || ver.Signature == statement.SignatureFailed {
@@ -587,7 +587,7 @@ func (l *loader) loadPlans(ctx context.Context) error {
 
 	for i := range declared {
 		if err := ctx.Err(); err != nil {
-			return err //nolint:wrapcheck // the CLI maps the context error to exit 130.
+			return err
 		}
 
 		one, err := l.loadPlan(ctx, &declared[i])

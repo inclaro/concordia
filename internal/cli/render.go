@@ -150,7 +150,7 @@ func checkRenderOptions(app *Context, opts *renderOptions) (format, cli string, 
 	}
 
 	if cli, err = projection.RequireCLI("--format "+format, app.IO.Getenv); err != nil {
-		return "", "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return "", "", err
 	}
 
 	return format, cli, nil
@@ -169,7 +169,7 @@ func renderArchitecturePath(ctx context.Context, app *Context, wsp *workspace.Wo
 
 	local, _, err := remote.ResolvePath(ctx, app.remoteResolver(wsp), source)
 	if err != nil {
-		return "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return "", err
 	}
 
 	if strings.HasPrefix(source, "https://") {
@@ -209,7 +209,7 @@ func loadRenderModel(ctx context.Context, app *Context, wsp *workspace.Workspace
 		Remote: func(u string) (string, string, string) { return res.Resolve(ctx, u) },
 	})
 	if err := policy.ThrowOnErrors(loaded.Diagnostics); err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	if loaded.Model == nil {
@@ -277,7 +277,7 @@ func buildRenderDSL(app *Context, wsp *workspace.Workspace, model *intent.Archit
 	}
 
 	if err := policy.ThrowOnErrors(bindings.Diagnostics); err != nil {
-		return "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return "", err
 	}
 
 	var diagnostics []diag.Diagnostic
@@ -289,7 +289,7 @@ func buildRenderDSL(app *Context, wsp *workspace.Workspace, model *intent.Archit
 
 	dsl, err := projection.ToStructurizrDSL(model, job.run, dslOpts)
 	if err != nil {
-		return "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return "", err
 	}
 
 	for _, d := range diagnostics {
@@ -392,12 +392,12 @@ func renderDSLOptions(wsp *workspace.Workspace, opts *renderOptions, run *projec
 // exportRendered validates the DSL file with the Structurizr CLI, exports it and opens the result for --open.
 func exportRendered(ctx context.Context, app *Context, job *renderJob, out renderOutput) error {
 	if err := projection.Validate(ctx, job.cli, out.dslPath); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	exportDir := filepath.Join(out.outDir, job.format)
 	if err := projection.Export(ctx, job.cli, out.dslPath, projection.ExportFormat(job.format), exportDir); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	app.Err(fmt.Sprintf("exported %s: %s\n", job.format, exportDir))

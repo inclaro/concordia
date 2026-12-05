@@ -44,7 +44,7 @@ func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource
 
 	wspace, err := workspace.Load(opts.Env.WorkspacePath, opts.Env.Profile)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	selected, err := SelectProjects(wspace, opts.Projects)

@@ -89,7 +89,7 @@ func keysOf(t *testing.T, text string) []string {
 			t.Fatal(err)
 		}
 
-		keys = append(keys, tok.(string)) //nolint:errcheck,forcetypeassert // the decoder gives a string for an object key.
+		keys = append(keys, tok.(string)) //nolint:errcheck // the decoder gives a string for an object key.
 
 		var skip json.RawMessage
 		if err := dec.Decode(&skip); err != nil {

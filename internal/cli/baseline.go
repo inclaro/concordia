@@ -191,7 +191,7 @@ func baselineCreate(ctx context.Context, app *Context, opts *baselineCreateOptio
 
 	base := exceptions.Baseline{SchemaVersion: exceptions.BaselineVersion, CreatedFrom: run.createdFrom(), Findings: entries}
 	if err := exceptions.WriteBaseline(out, &base); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error or a described write error.
+		return err
 	}
 
 	app.Err(fmt.Sprintf("baseline written: %d finding(s) -> %s\n", len(entries), out))
@@ -317,7 +317,7 @@ func baselineUpdate(ctx context.Context, app *Context, opts *baselineUpdateOptio
 
 	base, err := exceptions.ReadBaseline(path)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	run, err := loadBaselineRun(ctx, app, opts.from)
@@ -396,11 +396,11 @@ func writeUpdatedBaseline(path string, updated *exceptions.Baseline) error {
 	}
 
 	if _, err = exceptions.ParseBaselineJSON(text, path); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	if err := exceptions.WriteBaseline(path, updated); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error or a described write error.
+		return err
 	}
 
 	return nil

@@ -201,7 +201,7 @@ func policyVerify(app *Context) error {
 
 	files, problems, err := policy.LoadWorkspaceFiles(wsp)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	tally := &verifyTally{declared: map[string]string{}, problems: problems}
@@ -210,7 +210,7 @@ func policyVerify(app *Context) error {
 	}
 
 	if err := policy.ThrowOnErrors(tally.problems); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	return tally.write(app)

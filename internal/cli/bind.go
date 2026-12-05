@@ -153,7 +153,7 @@ func (l *bindLoader) sourcePath(ctx context.Context) (string, error) {
 
 	local, _, err := remote.ResolvePath(ctx, l.res, source)
 	if err != nil {
-		return "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return "", err
 	}
 
 	if strings.HasPrefix(source, "https://") {
@@ -209,7 +209,7 @@ func prepareBind(ctx context.Context, app *Context, opts *bindOptions, strategie
 
 	selected, err := conformance.SelectProjects(wsp, opts.projects)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	loader := &bindLoader{app: app, wsp: wsp, res: app.remoteResolver(wsp)}
@@ -320,7 +320,7 @@ func writeBindSummary(app *Context, summary *bindValidateSummary) error {
 func resolveBindings(bind *bindContext) (loaded binding.Loaded, set binding.Set, err error) {
 	loaded, err = binding.Load(bind.ws, bind.model)
 	if err != nil {
-		return loaded, set, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return loaded, set, err
 	}
 
 	if err = policy.ThrowOnErrors(loaded.Diagnostics); err != nil {

@@ -259,7 +259,7 @@ func (f *foundation) cli(t *testing.T, args ...string) cliResult {
 	return f.cliWith(t, t.Context(), args...)
 }
 
-func (f *foundation) cliWith(t *testing.T, ctx context.Context, args ...string) cliResult { //nolint:revive // the context follows the test handle of the helper family.
+func (f *foundation) cliWith(t *testing.T, ctx context.Context, args ...string) cliResult {
 	t.Helper()
 
 	var stdout, stderr bytes.Buffer

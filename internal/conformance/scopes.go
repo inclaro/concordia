@@ -540,16 +540,16 @@ func (c *checker) finishCoverage(runCov *RunCoverage, evaluated *EvaluateOutput)
 func fetchProject(ctx context.Context, provider observation.Provider, project *frozenProject, nativeKinds []string) (observation.EvidenceQueryResult, []string, error) {
 	part, err := provider.FetchEdges(ctx, project.ref, nativeKinds)
 	if err != nil {
-		return part, nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return part, nil, err
 	}
 
 	files, err := provider.ListFiles(ctx, project.ref)
 	if err != nil {
-		return part, nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return part, nil, err
 	}
 
 	if err := provider.VerifyFrozen(ctx, project.ref); err != nil {
-		return part, nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return part, nil, err
 	}
 
 	return part, files, nil

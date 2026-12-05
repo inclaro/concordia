@@ -62,14 +62,14 @@ func compileTree(tree obj, fallbackID string) (*jsonschema.Schema, error) {
 
 	doc, err := json.Marshal(copied)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller adds the context.
+		return nil, err
 	}
 
 	if _, err := reg.Add(doc); err != nil {
-		return nil, err //nolint:wrapcheck // the caller adds the context.
+		return nil, err
 	}
 
-	return reg.Compile(schemaID) //nolint:wrapcheck // the caller adds the context.
+	return reg.Compile(schemaID)
 }
 
 // readPattern reads a pattern file. A read or JSON error is a CO-INT-001 without a rule.

@@ -73,12 +73,12 @@ func updateLockedPack(root string, pack workspace.LockPack) error {
 
 	lock, found, err := workspace.ReadLock(lockPath)
 	if err != nil || !found {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	lock.SetPack(pack)
 
-	return workspace.WriteLock(lockPath, lock) //nolint:wrapcheck // a *diag.Error that the caller reports.
+	return workspace.WriteLock(lockPath, lock)
 }
 
 func policyAdd(ctx context.Context, app *Context, source string, opts *policyAddOptions) error {
@@ -150,7 +150,7 @@ func (a *packAdder) builtin(source, name string) (use string, text []byte, err e
 func (a *packAdder) vendor(source string, text []byte) (string, error) {
 	info, problems := policy.DescribePack(policy.PolicyFile{Path: workspace.SanitizeURI(source), Text: string(text)})
 	if err := policy.ThrowOnErrors(problems); err != nil {
-		return "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return "", err
 	}
 
 	use, err := a.vendoredUse(&info)
@@ -193,7 +193,7 @@ func (a *packAdder) vendoredUse(info *policy.PackInfo) (string, error) {
 // vendoredTargetUnchanged says whether the vendored file already holds the text. A file with
 // other content is an error without --force.
 func (a *packAdder) vendoredTargetUnchanged(use, target string, text []byte) (bool, error) {
-	if existing, readErr := os.ReadFile(target); readErr == nil { //nolint:gosec // the path is inside the workspace vendor directory.
+	if existing, readErr := os.ReadFile(target); readErr == nil { //nolint:gosec // the name passed fileNamePart, so the path is a file in the vendor directory.
 		if bytes.Equal(existing, text) {
 			return true, nil
 		}

@@ -114,7 +114,7 @@ func evaluateAssessmentStatus(ctx context.Context, app *Context, opts *assessmen
 
 	set, err := assessment.Load(wsp.Root, assessmentPaths(wsp))
 	if err != nil {
-		return assessmentStatusReport{}, diag.InvalidInput, err //nolint:wrapcheck // the load error is a diagnostic with its exit code.
+		return assessmentStatusReport{}, diag.InvalidInput, err
 	}
 
 	if opts.assessment != "" && len(set.Versions(opts.assessment)) == 0 {
@@ -137,7 +137,7 @@ func evaluateAssessmentStatus(ctx context.Context, app *Context, opts *assessmen
 
 	evaluation, err := assessment.Evaluate(ctx, input)
 	if err != nil {
-		return assessmentStatusReport{}, diag.Internal, err //nolint:wrapcheck // Evaluate wraps the verifier and fact source errors.
+		return assessmentStatusReport{}, diag.Internal, err
 	}
 
 	return statusReportOf(evaluation, input, opts.assessment), diag.OK, nil

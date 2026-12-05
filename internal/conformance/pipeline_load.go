@@ -25,7 +25,7 @@ func (c *checker) architecturePath(ctx context.Context, res *remote.Resolver, ws
 	case wspace.Architecture.Source != "":
 		p, ref, err := remote.ResolvePath(ctx, res, wspace.Architecture.Source)
 		if err != nil {
-			return "", nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return "", nil, err
 		}
 
 		if ref == nil {
@@ -46,7 +46,7 @@ func resolveArchitectureFiles(ctx context.Context, res *remote.Resolver, wspace 
 	for _, p := range values {
 		local, ref, err := remote.ResolvePath(ctx, res, p)
 		if err != nil {
-			return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return nil, err
 		}
 
 		if ref != nil {
@@ -117,7 +117,7 @@ func (c *checker) loadArchitectureModel(ctx context.Context, res *remote.Resolve
 		Remote: func(u string) (string, string, string) { return res.Resolve(ctx, u) },
 	})
 	if err := policy.ThrowOnErrors(loaded.Diagnostics); err != nil {
-		return intent.LoadResult{}, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return intent.LoadResult{}, err
 	}
 
 	c.cacheHits += res.CacheHits
@@ -169,7 +169,7 @@ func (c *checker) loadInputs(ctx context.Context, wspace *workspace.Workspace, s
 func (c *checker) verifyLock(wspace *workspace.Workspace, inp *inputs, conn *observation.Connection, profile *observation.ProfileRef, resources []workspace.ResourceRef) error {
 	lock, _, err := workspace.ReadLock(inp.lockPath)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	if lock != nil && lock.Resolved.CBM.Profile != nil {
@@ -182,7 +182,7 @@ func (c *checker) verifyLock(wspace *workspace.Workspace, inp *inputs, conn *obs
 		CalmSchemaVersion: inp.model.SchemaVersion,
 	})
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	c.diags = append(c.diags, warnings...)
@@ -219,7 +219,7 @@ func (c *checker) loadBindings(wspace *workspace.Workspace, inp *inputs) error {
 	}
 
 	if err := policy.ThrowOnErrors(loaded.Diagnostics); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	c.diags = append(c.diags, loaded.Diagnostics...)
@@ -260,16 +260,16 @@ func (c *checker) loadPolicyFiles(wspace *workspace.Workspace) ([]policy.PolicyF
 			paths = append(paths, c.resolveCwd(p))
 		}
 
-		return policy.ReadPolicyFiles(wspace.Root, paths) //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return policy.ReadPolicyFiles(wspace.Root, paths)
 	}
 
 	files, problems, err := policy.LoadWorkspaceFiles(wspace)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	if err := policy.ThrowOnErrors(problems); err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	return files, nil
@@ -292,11 +292,11 @@ func (c *checker) compilePolicies(wspace *workspace.Workspace, inp *inputs, caps
 
 	compiled, err := policy.CompilePolicies(files, inp.model, *caps, &overrides)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	if err := policy.ThrowOnErrors(compiled.Diagnostics); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	c.diags = append(c.diags, compiled.Diagnostics...)
@@ -309,7 +309,7 @@ func (c *checker) compilePolicies(wspace *workspace.Workspace, inp *inputs, caps
 	}
 
 	if err := policy.ThrowOnErrors(selected.Diagnostics); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	c.diags = append(c.diags, selected.Diagnostics...)
@@ -343,7 +343,7 @@ func readBaselineAt(path string) (*exceptions.Baseline, error) {
 
 	b, err := exceptions.ReadBaseline(path)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	return &b, nil
@@ -357,7 +357,7 @@ func readWaiversAt(path string, maxExpiryDays int, now time.Time) ([]exceptions.
 
 	w, err := exceptions.ReadWaivers(path, exceptions.WithMaxExpiry(maxExpiryDays, now))
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	return w, nil

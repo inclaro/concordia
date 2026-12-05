@@ -209,7 +209,7 @@ func (v *Verifier) path() (string, error) {
 			return "", failure
 		}
 
-		return "", err //nolint:wrapcheck // cosign.Path gives only a *diag.Error.
+		return "", err
 	}
 
 	v.exe = exe

@@ -34,7 +34,7 @@ type Observation struct {
 func NewRecord(loaded *statement.Loaded, verification statement.Verification, ctx assurance.Context, cfg *workspace.Assurance) (Record, error) {
 	parsed, err := statement.ParseDeploymentRecord(&loaded.Statement)
 	if err != nil {
-		return Record{}, err //nolint:wrapcheck // the reader names the predicate type that is wrong.
+		return Record{}, err
 	}
 
 	req := admissionRequest{loaded: loaded, verification: verification, ctx: ctx, cfg: cfg}
@@ -50,7 +50,7 @@ func NewRecord(loaded *statement.Loaded, verification statement.Verification, ct
 func NewObservation(loaded *statement.Loaded, verification statement.Verification, ctx assurance.Context, cfg *workspace.Assurance) (Observation, error) {
 	parsed, err := statement.ParseWorkloadObservation(&loaded.Statement)
 	if err != nil {
-		return Observation{}, err //nolint:wrapcheck // the reader names the predicate type that is wrong.
+		return Observation{}, err
 	}
 
 	req := admissionRequest{loaded: loaded, verification: verification, ctx: ctx, cfg: cfg}

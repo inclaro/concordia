@@ -159,7 +159,7 @@ func readObjectFile(file string) (data []byte, tree obj, err error) {
 
 	data, err = json.Marshal(tree)
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // a parsed document always encodes.
+		return nil, nil, err
 	}
 
 	return data, tree, nil

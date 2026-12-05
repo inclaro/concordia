@@ -46,7 +46,7 @@ type Time struct{ time.Time }
 func (t *Time) UnmarshalJSON(data []byte) error {
 	var text *string
 	if err := json.Unmarshal(data, &text); err != nil {
-		return err //nolint:wrapcheck // the decoder gives the position.
+		return err
 	}
 
 	if text == nil || strings.TrimSpace(*text) == "" {
@@ -57,7 +57,7 @@ func (t *Time) UnmarshalJSON(data []byte) error {
 
 	parsed, err := time.Parse(time.RFC3339Nano, *text)
 	if err != nil {
-		return err //nolint:wrapcheck // the message names the text.
+		return err
 	}
 
 	t.Time = parsed

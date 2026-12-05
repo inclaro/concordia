@@ -241,7 +241,7 @@ func listAllProjects(ctx context.Context, client observation.Client) ([]projectE
 			"offset":              len(all),
 		})
 		if err != nil {
-			return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return nil, err
 		}
 
 		all = append(all, page.Projects...)

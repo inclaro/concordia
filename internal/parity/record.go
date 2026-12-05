@@ -128,7 +128,7 @@ func readPin(dir string) (Pin, error) {
 func writeJSON(file string, v any) error {
 	data, err := canonjson.Marshal(v)
 	if err != nil {
-		return err //nolint:wrapcheck // canonjson errors name the cause.
+		return err
 	}
 
 	if err := os.WriteFile(file, data, filePerm); err != nil {

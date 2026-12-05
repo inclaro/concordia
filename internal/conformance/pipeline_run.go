@@ -127,7 +127,7 @@ func waiversRelPath(root, waiversPath string) (string, error) {
 
 	rel, err := fsutil.ToPosixRelative(root, waiversPath)
 	if err != nil {
-		return "", err //nolint:wrapcheck // already has context.
+		return "", err
 	}
 
 	return rel, nil

@@ -54,7 +54,7 @@ func Parse(st *statement.Statement) (Result, error) {
 
 	fields, err := statement.DecodePredicate(st, statement.PredicateCheckResult, &result)
 	if err != nil {
-		return Result{}, err //nolint:wrapcheck // the message names the predicate.
+		return Result{}, err
 	}
 
 	result.Missing = fields.Missing(required)

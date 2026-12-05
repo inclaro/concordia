@@ -144,7 +144,7 @@ func cbmInstall(ctx context.Context, app *Context, dirFlag string) error {
 		Asset:  asset,
 	})
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	app.Out(fmt.Sprintf("Installed codebase-memory-mcp %s to %s\nThe digest %s is the pinned digest.\n", pin.Version(), path, asset.BinarySHA256))

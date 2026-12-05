@@ -406,7 +406,7 @@ func (c *checker) addRuntimeTraces(wspace *workspace.Workspace, state *frozen, i
 		MaxAge: time.Duration(runtimeCfg.MaxAgeDays) * 24 * time.Hour, Now: c.now(), GraphGeneration: state.generation,
 	})
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	if result.Nodes == nil {

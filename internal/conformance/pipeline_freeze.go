@@ -243,7 +243,7 @@ func (c *checker) freezeSource(ctx context.Context, wspace *workspace.Workspace,
 
 	proj.dirtyDigest, err = workspace.DirtyTreeDigest(proj.root, dirty)
 	if err != nil {
-		return err //nolint:wrapcheck // already has context.
+		return err
 	}
 
 	proj.dirty = proj.prefixed(dirty)
@@ -262,7 +262,7 @@ func freezeGraph(ctx context.Context, wspace *workspace.Workspace, state *frozen
 			Project: proj.project.Name, GitRevision: proj.revision, IndexedRevision: ReadIndexedRevision(wspace.Root, coverageFile, proj.project.Name),
 		})
 		if err != nil {
-			return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return err
 		}
 
 		proj.ref = ref
@@ -289,7 +289,7 @@ func (c *checker) freeze(ctx context.Context, wspace *workspace.Workspace, selec
 
 	state.conn, err = observation.Connect(ctx, c.newClient(wspace), c.log)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	c.diags = append(c.diags, state.conn.Diagnostics...)

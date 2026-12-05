@@ -108,7 +108,6 @@ func (g *CliGit) run(ctx context.Context, maxBuffer int, args []string) (procexe
 func (g *CliGit) exec(ctx context.Context, maxBuffer int, args []string) (procexec.Result, error) {
 	env := append(os.Environ(), "LC_ALL=C", "LANGUAGE=C")
 
-	//nolint:wrapcheck // checkRun and isRepo read the *procexec.SpawnError.
 	return procexec.Run(ctx, "git", args, procexec.Options{Dir: g.root, Env: env, Timeout: gitTimeout, MaxBuffer: maxBuffer})
 }
 

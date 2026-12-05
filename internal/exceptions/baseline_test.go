@@ -153,7 +153,7 @@ func goodBaseline() map[string]any {
 
 // firstBaselineEntry gives the first entry of the findings of a baseline document.
 func firstBaselineEntry(m map[string]any) map[string]any {
-	return m["findings"].([]any)[0].(map[string]any) //nolint:forcetypeassert,errcheck // the test builds this value.
+	return m["findings"].([]any)[0].(map[string]any) //nolint:errcheck // the test builds this value.
 }
 
 // baselineMutations change a good baseline document so that it does not parse.
@@ -163,8 +163,8 @@ func baselineMutations() map[string]func(m map[string]any) {
 	return map[string]func(m map[string]any){
 		"wrong version":           func(m map[string]any) { m["schemaVersion"] = "2.0" },
 		"no createdFrom":          func(m map[string]any) { delete(m, "createdFrom") },
-		"no sourceRevision":       func(m map[string]any) { delete(m["createdFrom"].(map[string]any), "sourceRevision") }, //nolint:forcetypeassert,errcheck // the test builds this value.
-		"number revision":         func(m map[string]any) { m["createdFrom"].(map[string]any)["sourceRevision"] = 1.0 },   //nolint:forcetypeassert,errcheck // the test builds this value.
+		"no sourceRevision":       func(m map[string]any) { delete(m["createdFrom"].(map[string]any), "sourceRevision") }, //nolint:errcheck // the test builds this value.
+		"number revision":         func(m map[string]any) { m["createdFrom"].(map[string]any)["sourceRevision"] = 1.0 },   //nolint:errcheck // the test builds this value.
 		"findings not a list":     func(m map[string]any) { m["findings"] = "x" },
 		"entry not an object":     func(m map[string]any) { m["findings"] = []any{"x"} },
 		"empty owner":             func(m map[string]any) { entry(m)["owner"] = "" },
@@ -175,7 +175,7 @@ func baselineMutations() map[string]func(m map[string]any) {
 		"expiresAt invalid date":  func(m map[string]any) { entry(m)["expiresAt"] = "2026-13-45" },
 		"expiresAt trailing text": func(m map[string]any) { entry(m)["expiresAt"] = "2026-07-01extra" },
 		"duplicate": func(m map[string]any) {
-			m["findings"] = append(m["findings"].([]any), entry(m)) //nolint:forcetypeassert,errcheck // the test builds this value.
+			m["findings"] = append(m["findings"].([]any), entry(m)) //nolint:errcheck // the test builds this value.
 		},
 	}
 }

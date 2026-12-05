@@ -25,7 +25,7 @@ func freezeChanged(ctx context.Context, state *frozen, ref string) error {
 
 		set, err := proj.git.ChangedFiles(ctx, ref)
 		if err != nil {
-			return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return err
 		}
 
 		proj.changedBase = set.Base

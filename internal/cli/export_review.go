@@ -44,7 +44,7 @@ func addReview(app *Context, wsp *workspace.Workspace, run *conformance.Run, byP
 
 	verification, err := conformance.ReviewVerificationJSON(run)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // already has context.
+		return nil, err
 	}
 
 	byPath[bundle.AssessmentVerificationPath] = verification

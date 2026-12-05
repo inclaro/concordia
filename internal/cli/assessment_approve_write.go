@@ -107,7 +107,7 @@ func signRecord(ctx context.Context, f *decisionFile, abs, bundle string) error 
 	if err := cosign.SignBlobTo(ctx, f.cosign, blob, bundle, f.signKey); err != nil {
 		_ = os.Remove(bundle)
 
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	return nil

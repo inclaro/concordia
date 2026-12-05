@@ -116,7 +116,7 @@ func (c *projectCollector) freeze(ctx context.Context, project *workspace.Projec
 		IndexedRevision: conformance.ReadIndexedRevision(c.wsp.Root, conformance.CoverageFileFor(prefix == "", project.Name), project.Name),
 	})
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	return ref, nil
@@ -131,11 +131,11 @@ func (c *projectCollector) readFrozen(ctx context.Context, ref *observation.Grap
 
 	indexed, err = c.provider.ListFiles(ctx, ref)
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, nil, err
 	}
 
 	if err := c.provider.VerifyFrozen(ctx, ref); err != nil {
-		return nil, nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, nil, err
 	}
 
 	return nodes, indexed, nil

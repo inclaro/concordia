@@ -86,12 +86,12 @@ func nonNilSlice[T any](s []T) []T {
 func readJSONFile(file string) (any, error) {
 	data, err := os.ReadFile(file) //nolint:gosec // the path comes from the architecture document or the URL mapping.
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller adds the reference.
+		return nil, err
 	}
 
 	var value any
 	if err := json.Unmarshal(data, &value); err != nil {
-		return nil, err //nolint:wrapcheck // the caller adds the reference.
+		return nil, err
 	}
 
 	return value, nil

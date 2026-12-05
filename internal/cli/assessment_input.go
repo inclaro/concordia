@@ -48,11 +48,11 @@ func assessmentEvalInput(ctx context.Context, app *Context, wsp *workspace.Works
 
 	files, problems, err := policy.LoadWorkspaceFiles(wsp)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	if err := policy.ThrowOnErrors(problems); err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	policyDigest := assessment.PolicyDigest(files)

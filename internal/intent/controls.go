@@ -282,7 +282,7 @@ func compileByID(id string) (*jsonschema.Schema, error) {
 		return nil, err
 	}
 
-	return reg.Compile(id) //nolint:wrapcheck // the caller adds the URL.
+	return reg.Compile(id)
 }
 
 // errUnresolved is the error of a remote reference that did not resolve; the

@@ -213,12 +213,12 @@ func (l *loader) decoratorStandardFile(std, file string, src diag.Option, seen m
 func compileStandard(local, std string) (*jsonschema.Schema, error) {
 	data, err := os.ReadFile(local) //nolint:gosec // the path comes from the decorator or the URL mapping.
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller adds the context.
+		return nil, err
 	}
 
 	var tree map[string]any
 	if err := json.Unmarshal(data, &tree); err != nil {
-		return nil, err //nolint:wrapcheck // the caller adds the context.
+		return nil, err
 	}
 
 	if tree == nil {

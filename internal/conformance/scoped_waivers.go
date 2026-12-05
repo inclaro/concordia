@@ -70,7 +70,7 @@ func VerifyScopedWaivers(ctx context.Context, opts *WaiverVerifyOptions, registe
 
 	rel, err := fsutil.ToPosixRelative(wsp.Root, register)
 	if err != nil || strings.HasPrefix(rel, "../") {
-		return exceptions.VerifyApprovers(ctx, outsideWorkspace{}, register, waivers) //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return exceptions.VerifyApprovers(ctx, outsideWorkspace{}, register, waivers)
 	}
 
 	anchor := opts.Anchor
@@ -87,7 +87,7 @@ func VerifyScopedWaivers(ctx context.Context, opts *WaiverVerifyOptions, registe
 		Git: opts.Git, Anchor: anchor, Root: wsp.Root, Getenv: opts.Getenv, Offline: opts.Offline,
 	})
 
-	return exceptions.VerifyApprovers(ctx, verifier, rel, waivers) //nolint:wrapcheck // a *diag.Error that the caller reports.
+	return exceptions.VerifyApprovers(ctx, verifier, rel, waivers)
 }
 
 // outsideWorkspace is the verifier of a register that lies outside the workspace: it cannot be on the trust

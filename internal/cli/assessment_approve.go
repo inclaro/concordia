@@ -113,7 +113,7 @@ func decisionGuard(app *Context, verb string, opts *assessmentDecisionOptions) (
 
 	exe, err := cosign.Path(app.IO.Getenv)
 	if err != nil {
-		return "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return "", err
 	}
 
 	return exe, nil
@@ -123,12 +123,12 @@ func decisionGuard(app *Context, verb string, opts *assessmentDecisionOptions) (
 func loadDecisionSet(app *Context) (*workspace.Workspace, *assessment.Set, error) {
 	wsp, err := app.LoadWorkspace()
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, nil, err
 	}
 
 	set, err := assessment.Load(wsp.Root, assessmentPaths(wsp))
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, nil, err
 	}
 
 	return wsp, set, nil
@@ -309,12 +309,12 @@ func assessmentApprove(ctx context.Context, app *Context, id string, opts *asses
 
 	text, err := assessment.RenderApproval(record)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	parsed, err := assessment.ParseApproval(file, text)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	f := &decisionFile{
@@ -375,12 +375,12 @@ func assessmentRevoke(ctx context.Context, app *Context, approvalID string, opts
 
 	text, err := assessment.RenderRevocation(record)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	parsed, err := assessment.ParseRevocation(file, text)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	f := &decisionFile{

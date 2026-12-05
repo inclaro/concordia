@@ -70,7 +70,7 @@ func (s *Signed) Verify(ctx context.Context, rec Record) (VerifyResult, error) {
 
 	exe, err := cosign.Path(s.getenv)
 	if err != nil {
-		return VerifyResult{}, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return VerifyResult{}, err
 	}
 
 	blob, cleanup, err := writeTemp("record-*.json", rec.Canonical)

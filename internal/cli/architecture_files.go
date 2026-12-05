@@ -16,7 +16,7 @@ func resolveArchitectureFiles(ctx context.Context, res *remote.Resolver, wsp *wo
 	for i, p := range values {
 		local, _, err := remote.ResolvePath(ctx, res, p)
 		if err != nil {
-			return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return nil, err
 		}
 
 		out[i] = local

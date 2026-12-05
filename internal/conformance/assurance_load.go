@@ -43,7 +43,7 @@ func LoadAssurance(ctx context.Context, opts *CheckOptions, renderTwice bool) (*
 
 	wspace, err := workspace.Load(opts.Env.WorkspacePath, opts.Env.Profile)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	inp := &inputs{lockPath: workspace.LockPathFor(wspace.Root)}
@@ -56,12 +56,12 @@ func LoadAssurance(ctx context.Context, opts *CheckOptions, renderTwice bool) (*
 
 	revision, err := git.Revision(ctx)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	dirty, err := git.DirtyFiles(ctx)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	dirty = slices.DeleteFunc(dirty, GeneratedPathFilter(wspace))
@@ -110,7 +110,7 @@ func (c *checker) loadAssuranceEvidence(ctx context.Context, wspace *workspace.W
 
 	lock, _, err := workspace.ReadLock(inp.lockPath)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	environments := make(map[string]string, len(wspace.Environments))
@@ -128,7 +128,7 @@ func (c *checker) loadAssuranceEvidence(ctx context.Context, wspace *workspace.W
 		Context: loadCtx, DeferScenarios: true, RenderTwice: renderTwice, Getenv: getenv, Locate: renderer.LocatorWith(getenv),
 	})
 	if err != nil {
-		return err //nolint:wrapcheck // a *evidence.ConfigError, a toolchain *diag.Error, or the context error of an interrupted run.
+		return err
 	}
 
 	c.diags = append(c.diags, found.Diagnostics...)
@@ -159,7 +159,7 @@ func (c *checker) loadScenarios(wspace *workspace.Workspace, inp *inputs) error 
 		known.Rules[id] = struct{}{}
 	}
 
-	return c.assurance.ev.LoadScenarios(wspace.Assurance, wspace.Root, known) //nolint:wrapcheck // a *evidence.ConfigError (exit 2).
+	return c.assurance.ev.LoadScenarios(wspace.Assurance, wspace.Root, known)
 }
 
 // elementIDs gives the ids of the nodes and relationships of the model: what a scenario may name as its scope.

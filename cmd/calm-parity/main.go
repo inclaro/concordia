@@ -55,5 +55,5 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("record needs --upstream, --node, and --cases")
 	}
 
-	return parity.Record(ctx, &opts) //nolint:wrapcheck // the errors of Record name their cause.
+	return parity.Record(ctx, &opts)
 }

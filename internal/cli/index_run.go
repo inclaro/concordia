@@ -204,7 +204,7 @@ func (r *indexRun) measureCoverage(ctx context.Context, proj *workspace.Project)
 
 	ref, err := r.conn.Provider.Freeze(ctx, observation.FreezeRequest{Project: proj.Name, GitRevision: revision})
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	workspaceFiles, err := git.ListFiles(ctx)
@@ -214,7 +214,7 @@ func (r *indexRun) measureCoverage(ctx context.Context, proj *workspace.Project)
 
 	cbmFiles, err := r.conn.Provider.ListFiles(ctx, ref)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	dirty, err := git.DirtyFiles(ctx)
@@ -261,7 +261,7 @@ func (r *indexRun) finishIndex(ctx context.Context, proj *workspace.Project, ind
 	// `check` reads the index result (excluded directories, files not indexed, partly parsed files) as coverage evidence.
 	record := indexResult.Record(project, measured.generation, measured.revision)
 	if writeErr := conformance.WriteIndexRecord(r.wsp.Root, conformance.IndexRecordFileFor(atRoot, project), &record); writeErr != nil {
-		return indexSummary{}, writeErr //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return indexSummary{}, writeErr
 	}
 
 	return measured.summary(project, coverageFile), nil
