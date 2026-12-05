@@ -5,9 +5,13 @@ package canonjson
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -46,9 +50,13 @@ func Canonicalize(data []byte) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 
-	var tree any
-	if err := dec.Decode(&tree); err != nil {
+	tree, err := readValue(dec)
+	if err != nil {
 		return nil, fmt.Errorf("canonjson: decode: %w", err)
+	}
+
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("canonjson: trailing data after the JSON value")
 	}
 
 	var out bytes.Buffer
@@ -57,6 +65,107 @@ func Canonicalize(data []byte) ([]byte, error) {
 	out.WriteByte('\n')
 
 	return out.Bytes(), nil
+}
+
+// readValue preserves integer precision while rejecting ambiguous objects.
+func readValue(dec *json.Decoder) (any, error) {
+	token, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+
+	switch token {
+	case json.Delim('{'):
+		return readObject(dec)
+	case json.Delim('['):
+		var list []any
+
+		for dec.More() {
+			value, err := readValue(dec)
+			if err != nil {
+				return nil, err
+			}
+
+			list = append(list, value)
+		}
+
+		_, err := dec.Token()
+
+		return list, err
+	default:
+		if number, ok := token.(json.Number); ok {
+			return normalizeNumber(number)
+		}
+
+		return token, nil
+	}
+}
+
+func readObject(dec *json.Decoder) (any, error) {
+	object := make(map[string]any)
+
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+
+		// The decoder only permits string tokens in an object's key position.
+		key, ok := token.(string)
+		if !ok {
+			return nil, errors.New("canonjson: object key is not a string")
+		}
+
+		if _, exists := object[key]; exists {
+			return nil, fmt.Errorf("canonjson: duplicate key %q", key)
+		}
+
+		value, err := readValue(dec)
+		if err != nil {
+			return nil, err
+		}
+
+		object[key] = value
+	}
+
+	_, err := dec.Token()
+
+	return object, err
+}
+
+// normalizeNumber keeps integer lexemes exact and formats fractional/exponent
+// lexemes as ECMAScript binary64 numbers. Doing this while reading propagates
+// range errors before the writer emits any bytes.
+func normalizeNumber(number json.Number) (json.Number, error) {
+	text := number.String()
+	if !strings.ContainsAny(text, ".eE") {
+		if text == "-0" {
+			return json.Number("0"), nil
+		}
+
+		return number, nil
+	}
+
+	value, err := number.Float64()
+	if err != nil {
+		return "", err
+	}
+
+	if value == 0 {
+		return json.Number("0"), nil
+	}
+
+	const fixedMin, fixedMax = 1e-6, 1e21
+	if magnitude := math.Abs(value); magnitude >= fixedMin && magnitude < fixedMax {
+		return json.Number(strconv.FormatFloat(value, 'f', -1, 64)), nil
+	}
+
+	// FormatFloat uses at least two exponent digits; ECMAScript does not.
+	text = strconv.FormatFloat(value, 'e', -1, 64)
+	mantissa, exponent, _ := strings.Cut(text, "e")
+	exponent = exponent[:1] + strings.TrimLeft(exponent[1:], "0")
+
+	return json.Number(mantissa + "e" + exponent), nil
 }
 
 // MustString gives the canonical JSON text of v as a string. It panics when v
