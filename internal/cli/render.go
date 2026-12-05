@@ -529,6 +529,9 @@ func dynamicSteps(finding *conformance.Finding, bindings []binding.Binding, buil
 
 	for i := range finding.EvidencePath {
 		step := &finding.EvidencePath[i]
+		if step.Node == nil && step.Edge == nil {
+			continue
+		}
 
 		if step.Edge != nil {
 			walk.noteEdge(step.Edge)

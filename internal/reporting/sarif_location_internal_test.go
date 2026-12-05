@@ -1,10 +1,12 @@
 package reporting
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 // Only a finding about rendered documents falls back to the declared rendering source of its environment. A
@@ -31,5 +33,35 @@ func TestOnlyRenderedFindingsAreLocatedAtTheRenderingSource(t *testing.T) {
 
 	if check := primaryLocation(run, &conformance.Finding{RuleID: "CHK-001", Environment: "production"}); check != nil {
 		t.Errorf("check-result finding location = %+v, want none", check)
+	}
+}
+
+func TestCodeFlowsSkipsEmptyEvidenceSteps(t *testing.T) {
+	t.Parallel()
+
+	if got := codeFlowsOf(&conformance.Finding{EvidencePath: []conformance.EvidenceStep{{}}}); got != nil {
+		t.Fatalf("empty evidence produced a code flow: %#v", got)
+	}
+}
+
+func TestCodeFlowsPreservesValidEvidenceAmongEmptySteps(t *testing.T) {
+	t.Parallel()
+
+	finding := testutil.SampleRun().Findings[0]
+
+	want := codeFlowsOf(&finding)
+
+	if len(want) == 0 {
+		t.Fatal("fixture has no evidence flow")
+	}
+
+	mixed := make([]conformance.EvidenceStep, 1, 1+2*len(finding.EvidencePath))
+	for _, step := range finding.EvidencePath {
+		mixed = append(mixed, step, conformance.EvidenceStep{})
+	}
+
+	finding.EvidencePath = mixed
+	if got := codeFlowsOf(&finding); !reflect.DeepEqual(got, want) {
+		t.Errorf("mixed evidence flow = %#v, want %#v", got, want)
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/cli"
+	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/testutil"
 )
 
@@ -144,6 +145,60 @@ func TestRenderFindingWritesADynamicView(t *testing.T) {
 	if bad := runIn(t, dir, "render", "--results", "results.json", "--finding", "zzzz1234"); bad.Code != 2 || !strings.Contains(bad.Stderr, "CO-WRK-010") {
 		t.Errorf("unknown finding: exit code = %d, stderr = %q", bad.Code, bad.Stderr)
 	}
+}
+
+func TestRenderFindingSkipsEmptyEvidenceSteps(t *testing.T) {
+	t.Parallel()
+
+	dsl, stderr := renderEvidenceSteps(t, []conformance.EvidenceStep{{}})
+	if strings.Contains(dsl, "dynamic ") || !strings.Contains(stderr, "CO-PRJ-008") {
+		t.Errorf("empty evidence fabricated a view or missed its diagnostic: stderr = %q\n%s", stderr, dsl)
+	}
+}
+
+func TestRenderFindingPreservesValidEvidenceAmongEmptySteps(t *testing.T) {
+	t.Parallel()
+
+	steps := testutil.SampleRun().Findings[0].EvidencePath
+
+	want, _ := renderEvidenceSteps(t, steps)
+	if !strings.Contains(want, "dynamic ") {
+		t.Fatal("fixture has no dynamic view")
+	}
+
+	mixed := make([]conformance.EvidenceStep, 1, 1+2*len(steps))
+	for _, step := range steps {
+		mixed = append(mixed, step, conformance.EvidenceStep{})
+	}
+
+	if got, _ := renderEvidenceSteps(t, mixed); got != want {
+		t.Errorf("empty steps changed the dynamic DSL:\n%s", got)
+	}
+}
+
+func renderEvidenceSteps(t *testing.T, steps []conformance.EvidenceStep) (dsl, stderr string) {
+	t.Helper()
+
+	dir := dynamicDir(t)
+
+	run := testutil.SampleRun()
+	for i := range run.Findings {
+		run.Findings[i].EvidencePath = steps
+	}
+
+	text, err := canonjson.Marshal(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	testutil.WriteTree(t, dir, map[string]string{"results.json": string(text)})
+
+	res := runIn(t, dir, "render", "--results", "results.json", "--finding", testutil.FPActive[7:15], "--workspace-out", "out.dsl")
+	if res.Code != 0 {
+		t.Fatalf("exit = %d, stderr = %q", res.Code, res.Stderr)
+	}
+
+	return readFile(t, dir, "out.dsl"), res.Stderr
 }
 
 func TestRenderOpenCallsDepsOpenWithTheDSLPath(t *testing.T) {
