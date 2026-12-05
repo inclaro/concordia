@@ -2,6 +2,7 @@ package adr
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -45,7 +46,8 @@ func NewLifecycle(active []string, statusMap map[string]string) (*Lifecycle, err
 
 	mapped := make(map[string]string, len(statusMap))
 
-	for text, status := range statusMap {
+	for _, text := range slices.Sorted(maps.Keys(statusMap)) {
+		status := statusMap[text]
 		if !slices.Contains(knownStatuses, status) {
 			return nil, diag.Fail(diag.ADR005, diag.Detail(fmt.Sprintf(
 				"adr.lifecycle.statusMap maps %q to unknown status %q", text, status)))

@@ -207,11 +207,13 @@ const (
 
 // Covers says whether the action names the manifest file: the file itself, or a file under the chart directory.
 func (a *Action) Covers(file string) bool {
+	file = path.Clean(file)
+
 	if a.TargetKind == TargetChart {
 		return strings.HasPrefix(file, strings.TrimSuffix(path.Clean(a.Target), "/")+"/")
 	}
 
-	return path.Clean(a.Target) == path.Clean(file)
+	return path.Clean(a.Target) == file
 }
 
 // EvidenceKinds are the canonical kinds that the trace reads: the image references of the workloads, the build links
@@ -546,7 +548,19 @@ func uniquePlacements(list []HostingTarget) []HostingTarget {
 		return cmp.Or(canonjson.CompareUTF16(a.Identity, b.Identity), canonjson.CompareUTF16(a.FactID, b.FactID))
 	})
 
-	return slices.CompactFunc(list, func(a, b HostingTarget) bool { return a.Identity == b.Identity })
+	out := list[:0]
+	for _, placement := range list {
+		if len(out) == 0 || out[len(out)-1].Identity != placement.Identity {
+			out = append(out, placement)
+			continue
+		}
+
+		previous := &out[len(out)-1]
+		previous.Locations = sortedLocations(append(previous.Locations, placement.Locations...))
+		previous.Subjects = sortedStrings(append(previous.Subjects, placement.Subjects...))
+	}
+
+	return out
 }
 
 // actions reads the `deploys-artifact` facts that a tool run makes: a `kubectl` action names a file and a `helm`

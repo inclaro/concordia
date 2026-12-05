@@ -174,3 +174,18 @@ func TestMalformedADRIdentifierIsInvalidWhetherOrNotGovernanceIsEvaluated(t *tes
 	expectLoaded(t, "code", errs[0].Diagnostic.Code, diag.QUA001)
 	expectLoaded(t, "exit code", errs[0].ExitCode, diag.InvalidInput)
 }
+
+func TestResolveLinksCanonicalCollisionIsDeterministic(t *testing.T) {
+	t.Parallel()
+
+	for range 20 {
+		links := resolveFixtureLinks(t, "valid.yaml", map[string]quality.DecisionState{
+			"ADR-0007": quality.DecisionActive, "ADR-7": quality.DecisionInactive,
+		})
+		for _, link := range links {
+			if link.State != quality.DecisionInactive {
+				t.Fatalf("link = %+v", link)
+			}
+		}
+	}
+}

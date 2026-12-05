@@ -2,6 +2,7 @@ package quality
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/inclaro/concordia/internal/canonjson"
@@ -74,8 +75,8 @@ func ResolveLinks(set *Set, states map[string]DecisionState, canonical func(stri
 
 	if states != nil {
 		byCanonical = make(map[string]DecisionState, len(states))
-		for id, state := range states {
-			byCanonical[canonical(id)] = state
+		for _, id := range slices.Sorted(maps.Keys(states)) {
+			byCanonical[canonical(id)] = states[id]
 		}
 	}
 

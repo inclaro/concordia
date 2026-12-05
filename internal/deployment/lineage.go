@@ -184,7 +184,7 @@ func buildEntities(def *BuildDefinition, resolution observation.Resolution) []En
 	out := make([]Entity, 1, 1+len(def.Bases)+len(def.Copies))
 	out[0] = Entity{
 		Identity: def.Path, Kind: KindDockerfile, Resolution: resolution, Lineage: LineageCandidate,
-		Locations: slices.Compact(locations), Properties: props(map[string]string{propRepository: def.Repository, propTool: tool}),
+		Locations: sortedLocations(locations), Properties: props(map[string]string{propRepository: def.Repository, propTool: tool}),
 	}
 
 	for i := range def.Bases {

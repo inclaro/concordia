@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -194,21 +195,41 @@ func (c *copier) copyDir(src, rel string) *assurance.Gap {
 // copyFile copies one regular file and records the digest of its content. src is below the declared path and was
 // checked with Lstat on every component, so no link is followed.
 func (c *copier) copyFile(src, rel string) *assurance.Gap {
-	data, err := os.ReadFile(src) //nolint:gosec // G304: src is below the workspace root and holds no symbolic link (Lstat above).
+	input, err := os.OpenInRoot(filepath.Dir(src), filepath.Base(src))
 	if err != nil {
 		return &assurance.Gap{Kind: GapMissingSource, Detail: "the file " + rel + " cannot be read: " + err.Error(), Path: rel}
 	}
+	defer func() { _ = input.Close() }()
 
 	dest := filepath.Join(c.in, filepath.FromSlash(rel))
 	if err := os.MkdirAll(filepath.Dir(dest), dirMode); err != nil {
 		return &assurance.Gap{Kind: GapMissingSource, Detail: err.Error(), Path: rel}
 	}
 
-	if err := os.WriteFile(dest, data, fileMode); err != nil { //nolint:gosec // G703: dest is below the temporary directory of this render.
+	root, err := os.OpenRoot(c.in)
+	if err != nil {
+		return &assurance.Gap{Kind: GapMissingSource, Detail: err.Error(), Path: rel}
+	}
+	defer func() { _ = root.Close() }()
+
+	out, err := root.OpenFile(filepath.FromSlash(rel), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fileMode)
+	if err != nil {
 		return &assurance.Gap{Kind: GapMissingSource, Detail: err.Error(), Path: rel}
 	}
 
-	c.files[rel] = digest.OfBytes(data)
+	hash := sha256.New()
+	_, copyErr := io.Copy(io.MultiWriter(out, hash), input)
+	closeErr := out.Close()
+
+	if copyErr != nil {
+		return &assurance.Gap{Kind: GapMissingSource, Detail: copyErr.Error(), Path: rel}
+	}
+
+	if closeErr != nil {
+		return &assurance.Gap{Kind: GapMissingSource, Detail: closeErr.Error(), Path: rel}
+	}
+
+	c.files[rel] = digest.Prefix + hex.EncodeToString(hash.Sum(nil))
 
 	return nil
 }

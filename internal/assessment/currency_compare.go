@@ -327,7 +327,7 @@ func (e *evaluator) assumptionRefs(doc *Assessment) []Ref {
 }
 
 // diffRefs names the first difference between what an approval bound and the current refs, "" when equal. With
-// lenient set, a digest is compared only when both sides have one (an evidence entry may carry no digest).
+// lenient set, a digest is compared only when the approval bound one (an evidence entry may carry no digest).
 func diffRefs(bound, current []Ref, lenient bool) string {
 	was, now := refDigests(bound), refDigests(current)
 
@@ -379,7 +379,7 @@ func refDifference(key string, was, now map[string]string, lenient bool) string 
 		return key + " is not bound by the approval"
 	case !hasNow:
 		return key + " is bound by the approval and no longer listed"
-	case lenient && (w == "" || n == ""):
+	case lenient && w == "":
 		return ""
 	case w != n:
 		return key + " has another digest"

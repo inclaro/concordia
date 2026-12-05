@@ -256,14 +256,14 @@ func TestAnUnjudgedEarlierVersionDoesNotEraseARejection(t *testing.T) {
 	t.Fatal("no result for ASM-EDGE v2")
 }
 
-func TestWithoutAFactSourceAnApprovedAssessmentIsUnknown(t *testing.T) {
+func TestWithoutAFactSourceBoundEvidenceNeedsReview(t *testing.T) {
 	t.Parallel()
 
 	in := edgeInput(t, newFacts(entryPoint("k8s:ingress/api", "api.example.com")))
 	approve(t, in, "ASM-EDGE-v1-0001", atDecision)
 	in.Facts = nil
 
-	wantState(t, &edgeResult(t, evaluate(t, in)).Currency, assessment.CurrencyUnknown, assessment.ReasonCoverageIncomplete)
+	wantState(t, &edgeResult(t, evaluate(t, in)).Currency, assessment.CurrencyReviewRequired, assessment.DetailEvidenceDigestMismatch)
 }
 
 // Scenario: Trust anchor cannot be read.
@@ -681,5 +681,35 @@ func TestEvidenceDigestComesFromTheFileAtTheRevision(t *testing.T) {
 
 	delete(factsOf(t, in).files, "docs/security/edge-review.md")
 
-	wantState(t, &edgeResult(t, evaluate(t, in)).Currency, assessment.CurrencyUnknown, assessment.ReasonReferenceUnresolved)
+	wantState(t, &edgeResult(t, evaluate(t, in)).Currency, assessment.CurrencyReviewRequired, assessment.DetailEvidenceDigestMismatch)
+}
+
+func TestEvidenceDigestBoundByApprovalCannotDisappear(t *testing.T) {
+	t.Parallel()
+
+	for _, bound := range []bool{true, false} {
+		name := "unbound"
+		if bound {
+			name = "bound"
+		}
+
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			in := edgeInput(t, newFacts(entryPoint("k8s:ingress/api", "api.example.com")))
+			approval := approve(t, in, "ASM-EDGE-v1-0001", atDecision)
+			factsOf(t, in).files["docs/security/edge-review.md"] = ""
+
+			if !bound {
+				approval.Evidence[0].Digest = ""
+			}
+
+			currency := &edgeResult(t, evaluate(t, in)).Currency
+			if bound {
+				wantState(t, currency, assessment.CurrencyReviewRequired, assessment.DetailEvidenceDigestMismatch)
+			} else {
+				wantState(t, currency, assessment.CurrencyCurrent, "")
+			}
+		})
+	}
 }

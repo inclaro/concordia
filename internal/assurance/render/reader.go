@@ -184,9 +184,12 @@ func readDocument(doc map[string]any, ctx *docContext) (Resource, []ContainerOcc
 func readTyped(res *Resource, doc map[string]any, defaultNS string, gap func(kind, detail string)) []ContainerOccurrence {
 	gkey := groupKind{res.ID.Group, res.ID.Kind}
 
-	// The legacy `extensions` group served Ingress and NetworkPolicy before they moved to networking.k8s.io.
+	// Legacy extensions served both workloads and networking resources.
 	if gkey.group == groupExtensions {
 		gkey.group = groupNetworking
+		if podTemplateKinds[groupKind{groupApps, gkey.kind}] {
+			gkey.group = groupApps
+		}
 	}
 
 	if src, ok := podSourceOf(gkey, doc); ok {
@@ -492,6 +495,8 @@ func readPeer(raw map[string]any) (NetworkPolicyPeer, error) {
 
 	if ip := asMap(raw["ipBlock"]); ip != nil {
 		peer.IPBlock = readIPBlock(ip)
+	} else if raw["ipBlock"] != nil {
+		return peer, fmt.Errorf("%w: ipBlock is not a mapping", errUnsupported)
 	}
 
 	return peer, first

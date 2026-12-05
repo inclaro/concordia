@@ -95,7 +95,7 @@ func wantA10Build(t *testing.T, sub *deployment.SubjectTrace) {
 	t.Helper()
 
 	build := entitiesOf(stepOf(t, sub, deployment.StepBuildDefinition), deployment.KindDockerfile)
-	traceWantSlice(t, "build step", firstLocationsOf(build), []deployment.Location{{Path: "build/Dockerfile", Line: 1}})
+	traceWantSlice(t, "build step", firstLocationsOf(build), []deployment.Location{{Path: "Makefile", Line: 3}})
 	traceWantSlice(t, "build lineage", lineagesOf(build), []deployment.Lineage{deployment.LineageCandidate})
 
 	// The step shows the build command too: the place that names the image.
