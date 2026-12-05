@@ -130,7 +130,7 @@ func (c *checker) evaluateViews(ctx context.Context, wspace *workspace.Workspace
 
 	out, err := hook(ctx, &ViewEvalInput{
 		State: c.viewInput, Git: c.newGit(wspace.Root), Getenv: c.opts.Deps.Getenv,
-		ToolVersion: c.opts.Env.ToolVersion, OnUnknown: onUnknown, Currency: c.currencyEvaluation(),
+		ToolVersion: c.opts.Env.ToolVersion, OnUnknown: onUnknown, Currency: currencyEvaluation(c.review),
 	})
 	if err != nil {
 		return err

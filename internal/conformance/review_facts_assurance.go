@@ -49,8 +49,7 @@ type ReviewAssurance struct {
 }
 
 // reviewAssurance gives the assurance evidence that the review facts read, nil without an `assurance` key.
-func (c *checker) reviewAssurance() *ReviewAssurance {
-	state := c.assurance
+func reviewAssurance(state *assuranceRun) *ReviewAssurance {
 	if state == nil || state.ev == nil {
 		return nil
 	}

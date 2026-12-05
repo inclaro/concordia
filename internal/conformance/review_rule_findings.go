@@ -63,7 +63,7 @@ func reviewFindingFingerprint(ruleID, source, target, reason string) string {
 	return Fingerprint(Parts{RuleID: ruleID, SourceArchitectureID: source, TargetArchitectureID: target, CanonicalEdgeKind: "review:" + reason})
 }
 
-func (c *checker) reviewFinding(plan *policy.RulePlan, spec *reviewSpec) Finding {
+func reviewFinding(plan *policy.RulePlan, spec *reviewSpec) Finding {
 	related := make([]RelatedRef, 0, len(spec.Related))
 	for _, id := range sortedUniqueStrings(spec.Related) {
 		related = append(related, RelatedRef{Kind: "assessment", ID: id})

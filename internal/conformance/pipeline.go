@@ -290,13 +290,12 @@ type checker struct {
 	runEnv
 	decisionsOut
 	anchorOut
+	reviewOut
 	// viewInput is the state for the view checks, set with CheckOptions.KeepViewInput or when the run evaluates views.
 	viewInput *ViewInput
 	// views are the results of the view checks and structurizr is the CLI version that verified an export.
 	views       []ViewResult
 	structurizr string
-	// review is the result of the review-currency hook; nil when the run did not evaluate assessments.
-	review *reviewRun
 	// external is the assurance evidence of the run: the results of the rules of the families `effective-access`,
 	// `check-result`, and `assurance-claim`, and the verdicts of the checks of the controls (see external.go). nil: the
 	// workspace has no `assurance` key, so those rules are `unknown` and every check has no result.
@@ -611,7 +610,7 @@ func (c *checker) evaluateFollowUps(ctx context.Context, state *runState, evalua
 
 	c.mergeDecisionPhase(state, evaluated)
 
-	c.mergeReview(state.inp, &evaluated.out, state.followUpInput(evaluated))
+	c.mergeReviewPhase(state, evaluated)
 
 	// Quality scenarios read the rule verdicts and the review currency of this run, so they come after both (D21). They
 	// get the run's enforcement, so `check.enforcement` and an active `check.rollback` apply to them as to other rules.

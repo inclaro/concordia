@@ -94,6 +94,6 @@ func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource
 	return NewReviewFacts(&ReviewFactsInput{
 		Evidence: &evidence.result, BindingSet: &bindingSet, Profile: profile, Model: inp.model, Git: chk.newGit(wspace.Root),
 		Root: wspace.Root, ProviderVersion: state.caps.ExecutableVersion, AdapterSchema: state.caps.AdapterSchema,
-		Coverage: runCov.Predicates, Bindings: inp.bindings.Bindings, Environments: declared, Assurance: chk.reviewAssurance(),
+		Coverage: runCov.Predicates, Bindings: inp.bindings.Bindings, Environments: declared, Assurance: reviewAssurance(chk.assurance),
 	}), nil
 }

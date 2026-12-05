@@ -225,7 +225,7 @@ func (c *checker) scenarioOutcome(scenario *quality.Scenario, rules map[string]q
 
 // reviewedResult evaluates a reviewed scenario against the currency of the review evaluation.
 func (c *checker) reviewedResult(scenario *quality.Scenario) quality.Result {
-	eval := c.currencyEvaluation()
+	eval := currencyEvaluation(c.review)
 
 	var currency []assessment.SubjectCurrency
 	if eval != nil {

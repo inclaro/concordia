@@ -36,13 +36,13 @@ func environmentsOfWorkspace(wspace *workspace.Workspace) []deployment.Environme
 // empty when the anchor cannot be read (the rule is `unknown` through the anchor) and when the candidate equals the
 // anchor. When the workspace file at a readable anchor cannot be read again, failure says why, so that the rule is
 // `unknown` and never a pass.
-func (c *checker) governanceChanges(ctx context.Context, wspace *workspace.Workspace, anchor *assessment.Anchor) (changes []impact.SettingChange, failure string) {
+func governanceChanges(ctx context.Context, env *runEnv, wspace *workspace.Workspace, anchor *assessment.Anchor) (changes []impact.SettingChange, failure string) {
 	if !anchor.Readable() {
 		return nil, ""
 	}
 
-	git := c.newGit(wspace.Root)
-	rel := filepath.ToSlash(filepath.Base(c.opts.Env.WorkspacePath))
+	git := env.newGit(wspace.Root)
+	rel := filepath.ToSlash(filepath.Base(env.opts.Env.WorkspacePath))
 
 	data, found, err := git.ShowFile(ctx, anchor.Revision, rel)
 
@@ -53,7 +53,7 @@ func (c *checker) governanceChanges(ctx context.Context, wspace *workspace.Works
 		return nil, fmt.Sprintf("the workspace file %s is not at the trust anchor", rel)
 	}
 
-	atAnchor, err := workspace.LoadBytes(c.opts.Env.WorkspacePath, data, c.opts.Env.Profile)
+	atAnchor, err := workspace.LoadBytes(env.opts.Env.WorkspacePath, data, env.opts.Env.Profile)
 	if err != nil {
 		return nil, fmt.Sprintf("the workspace file %s at the trust anchor cannot be loaded: %v", rel, err)
 	}

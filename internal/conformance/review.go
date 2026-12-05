@@ -10,6 +10,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/assessment"
 	"github.com/inclaro/concordia/internal/canonjson"
+	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/impact"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
@@ -38,6 +39,26 @@ type reviewRun struct {
 	dispositions []DispositionEntry
 	// anchorConfigured says that the workspace sets `assessments.trustAnchor`.
 	anchorConfigured bool
+}
+
+type reviewIn struct {
+	workspace   *workspace.Workspace
+	anchor      *assessment.Anchor
+	facts       *ReviewFactsInput
+	plans       []policy.RulePlan
+	policyFiles []policy.PolicyFile
+}
+
+type reviewOut struct {
+	review *reviewRun
+}
+
+type reviewMergeIn struct {
+	review      *reviewRun
+	evaluated   *EvaluateOutput
+	evaluation  *EvaluateInput
+	enforcement *EnforcementConfig
+	plans       []policy.RulePlan
 }
 
 // reviewConfigured says whether the run evaluates assessments: the workspace has an `assessments` key, or a
@@ -101,59 +122,60 @@ func readRunAnchor(ctx context.Context, env *runEnv, input anchorIn) anchorOut {
 // runReview loads the assessments, builds the fact source once, and evaluates the currency. It runs after the
 // evidence, the bindings, and the coverage exist, and before the views, which read the evaluation. An invalid
 // assessment document is a *diag.Error (exit 2) that stops the run before any area is produced.
-func (c *checker) runReview(ctx context.Context, wspace *workspace.Workspace, inp *inputs, state *frozen, evidence *fetched) error {
-	if !reviewConfigured(wspace, inp.selected.Plans) {
-		return nil
+func runReview(ctx context.Context, env *runEnv, input *reviewIn) (reviewOut, []diag.Diagnostic, error) {
+	wspace := input.workspace
+	if !reviewConfigured(wspace, input.plans) {
+		return reviewOut{}, nil, nil
 	}
 
 	run := &reviewRun{disposed: map[string]bool{}}
-	c.review = run
+	out := reviewOut{review: run}
 
 	cfg := wspace.Assessments
 	if cfg == nil {
 		// The pack is enabled and no `assessments` key exists: nothing is required, the rules are not applicable.
-		return nil
+		return out, nil, nil
 	}
 
 	set, err := assessment.Load(wspace.Root, cfg.Paths)
 	if err != nil {
-		return err
+		return out, nil, err
 	}
 
 	run.set = set
-	run.anchor = c.loadAnchorPhase(ctx, wspace)
+	run.anchor = readRunAnchor(ctx, env, anchorIn{workspace: wspace, cached: input.anchor}).anchor
 	run.anchorConfigured = cfg.TrustAnchor != nil
 
+	var diagnostics []diag.Diagnostic
 	if run.anchorConfigured && run.anchor.Diagnostic != nil {
-		c.diags = append(c.diags, *run.anchor.Diagnostic)
+		diagnostics = append(diagnostics, *run.anchor.Diagnostic)
 	}
 
-	eval, err := assessment.Evaluate(ctx, c.reviewEvalInput(wspace, inp, run, c.reviewFacts(wspace, inp, state, evidence)))
+	eval, err := assessment.Evaluate(ctx, reviewEvalInput(env, input, run, reviewFacts(env, input)))
 	if err != nil {
-		return fmt.Errorf("evaluate assessments: %w", err)
+		return out, diagnostics, fmt.Errorf("evaluate assessments: %w", err)
 	}
 
 	run.eval = eval
-	c.diags = append(c.diags, eval.Diagnostics...)
+	diagnostics = append(diagnostics, eval.Diagnostics...)
 
-	run.governance, run.governanceFailure = c.governanceChanges(ctx, wspace, run.anchor)
+	run.governance, run.governanceFailure = governanceChanges(ctx, env, wspace, run.anchor)
 	run.markGovernanceDispositions(set, eval)
 
-	return nil
+	return out, diagnostics, nil
 }
 
 // reviewFacts builds the fact source of the evaluation from the evidence, the bindings, and the coverage of the run.
-func (c *checker) reviewFacts(wspace *workspace.Workspace, inp *inputs, state *frozen, evidence *fetched) *ReviewFacts {
-	return NewReviewFacts(&ReviewFactsInput{
-		Evidence: &evidence.result, BindingSet: &evidence.bindingSet, Profile: profileOf(&state.caps), Model: inp.model,
-		Git: c.newGit(wspace.Root), Root: wspace.Root, ProviderVersion: state.caps.ExecutableVersion, AdapterSchema: state.caps.AdapterSchema,
-		Coverage: c.runCov.Predicates, Bindings: inp.bindings.Bindings, Environments: environmentsOfWorkspace(wspace), Assurance: c.reviewAssurance(),
-	})
+func reviewFacts(env *runEnv, input *reviewIn) *ReviewFacts {
+	input.facts.Git = env.newGit(input.workspace.Root)
+
+	return NewReviewFacts(input.facts)
 }
 
 // reviewEvalInput makes the input of the evaluation. The required assessments come from the trust anchor when one is
 // configured and readable, else from the working tree.
-func (c *checker) reviewEvalInput(wspace *workspace.Workspace, inp *inputs, run *reviewRun, facts *ReviewFacts) *assessment.EvalInput {
+func reviewEvalInput(env *runEnv, phase *reviewIn, run *reviewRun, facts *ReviewFacts) *assessment.EvalInput {
+	wspace := phase.workspace
 	cfg := wspace.Assessments
 
 	required := cfg.Required
@@ -162,17 +184,17 @@ func (c *checker) reviewEvalInput(wspace *workspace.Workspace, inp *inputs, run 
 	}
 
 	verifier := assessment.NewAuthorities(&assessment.AuthorityOptions{
-		Git: c.newGit(wspace.Root), Anchor: run.anchor, Root: wspace.Root, Getenv: c.getenv(), Offline: c.opts.Env.Offline,
+		Git: env.newGit(wspace.Root), Anchor: run.anchor, Root: wspace.Root, Getenv: env.getenv(), Offline: env.opts.Env.Offline,
 	})
 
 	input := &assessment.EvalInput{
-		Set: run.set, Verifier: verifier, Required: required, Facts: facts, Now: c.now,
-		PolicyDigest: assessment.PolicyDigest(inp.policyFiles), AuthorityDigest: reviewAuthorityDigest(wspace, run.anchor),
+		Set: run.set, Verifier: verifier, Required: required, Facts: facts, Now: env.now,
+		PolicyDigest: assessment.PolicyDigest(phase.policyFiles), AuthorityDigest: reviewAuthorityDigest(wspace, run.anchor),
 		Limits: impact.Limits{MaxDepth: cfg.AnalysisLimits.MaxDepth, MaxVisited: cfg.AnalysisLimits.MaxVisited, MaxSeconds: cfg.AnalysisLimits.MaxSeconds},
 	}
 
 	// Only `check --incremental` reads and writes the impact cache; a plain check writes nothing under the workspace.
-	if c.opts.Incremental {
+	if env.opts.Incremental {
 		input.Incremental = &assessment.Incremental{Dir: filepath.Join(wspace.Root, filepath.FromSlash(impact.CacheDir)), AnchorRevision: run.anchor.Revision}
 	}
 
@@ -196,25 +218,26 @@ func profileOf(caps *observation.Capabilities) *observation.CapabilityProfile {
 // mergeReview builds the rule results and findings of the review rules from the evaluation and appends them to
 // the output of the evaluation, so that dispositions, `check.failOn`, `check.unknown`, and the exit code treat them
 // as normal findings. It also fills the area. A run that does not evaluate assessments is left as it is.
-func (c *checker) mergeReview(inp *inputs, evaluated *EvaluateOutput, input *EvaluateInput) {
-	run := c.review
+func mergeReview(input *reviewMergeIn) {
+	run := input.review
 	if run == nil {
 		return
 	}
 
-	plans := reviewPlans(inp.selected.Plans)
+	plans := reviewPlans(input.plans)
 	if len(plans) == 0 {
 		return
 	}
 
 	for i := range plans {
 		plan := &plans[i]
-		rule, found := c.reviewRule(run, plan)
+		rule, found := reviewRule(run, plan, input.enforcement)
 		run.rules = append(run.rules, rule)
 		run.findings = append(run.findings, found...)
 	}
 
-	completeFindings(run.findings, run.rules, input, evaluated.Reconciliation)
+	evaluated := input.evaluated
+	completeFindings(run.findings, run.rules, input.evaluation, evaluated.Reconciliation)
 
 	evaluated.RuleResults = append(evaluated.RuleResults, run.rules...)
 	slices.SortStableFunc(evaluated.RuleResults, func(a, b RuleResult) int { return compareStrings(a.RuleID, b.RuleID) })
@@ -264,20 +287,20 @@ func (u *reviewUnit) open() bool {
 }
 
 // reviewUnits gives the units of a review rule: one set for each required assessment, none when nothing is required.
-func (c *checker) reviewUnits(run *reviewRun, plan *policy.RulePlan) []reviewUnit {
+func reviewUnits(run *reviewRun, plan *policy.RulePlan) []reviewUnit {
 	if run.eval == nil || len(run.eval.Required) == 0 {
 		return nil
 	}
 
 	switch plan.Predicate.AssessmentCurrency {
 	case "approval":
-		return c.approvalUnits(run, plan)
+		return approvalUnits(run, plan)
 	case "disposition":
-		return c.dispositionUnits(run, plan)
+		return dispositionUnits(run, plan)
 	case "capability":
-		return c.capabilityUnits(run, plan)
+		return capabilityUnits(run, plan)
 	case "governance":
-		return c.governanceUnits(run, plan)
+		return governanceUnits(run, plan)
 	default:
 		return nil
 	}
@@ -358,17 +381,17 @@ func (t *reviewTally) result(plan *policy.RulePlan) (RuleResult, []Finding) {
 }
 
 // reviewRule makes the rule result of one review rule from its units, and its findings.
-func (c *checker) reviewRule(run *reviewRun, plan *policy.RulePlan) (RuleResult, []Finding) {
-	units := c.reviewUnits(run, plan)
+func reviewRule(run *reviewRun, plan *policy.RulePlan, enforcement *EnforcementConfig) (RuleResult, []Finding) {
+	units := reviewUnits(run, plan)
 	tally := newReviewTally(len(units))
 
 	for i := range units {
 		unit := &units[i]
-		tally.add(plan, unit, run.mode(&c.enforcement, plan, unit.env))
+		tally.add(plan, unit, run.mode(enforcement, plan, unit.env))
 	}
 
 	if !tally.haveMode {
-		tally.mode = run.mode(&c.enforcement, plan, "")
+		tally.mode = run.mode(enforcement, plan, "")
 	}
 
 	return tally.result(plan)
@@ -409,8 +432,7 @@ func sortedUniqueStrings(in []string) []string {
 // reviewInputs fills the run manifest inputs of the review evaluation: the assessment and assumption files, the
 // approval and revocation files, the digest of the authority configuration that verification used, and the
 // revision of the trust anchor.
-func (c *checker) reviewInputs(wspace *workspace.Workspace, inputs *RunInputs) {
-	run := c.review
+func reviewInputs(run *reviewRun, wspace *workspace.Workspace, inputs *RunInputs) {
 	if run == nil || run.set == nil {
 		return
 	}
@@ -435,8 +457,7 @@ func (c *checker) reviewInputs(wspace *workspace.Workspace, inputs *RunInputs) {
 
 // applyReview adds the review sections and the area to the run. A run that does not evaluate assessments is left
 // as it is, so its result is the one of before.
-func (c *checker) applyReview(run *Run, wspace *workspace.Workspace) {
-	review := c.review
+func applyReview(review *reviewRun, run *Run, wspace *workspace.Workspace) {
 	if review == nil {
 		return
 	}
@@ -450,7 +471,7 @@ func (c *checker) applyReview(run *Run, wspace *workspace.Workspace) {
 		return
 	}
 
-	run.ReviewEvidence = c.reviewEvidence(wspace)
+	run.ReviewEvidence = reviewEvidence(review, wspace)
 	run.AssessmentCurrency = currencyReport(review.eval)
 	run.Governance = review.governanceReport()
 	run.Analysis = analysisReport(review.eval)
@@ -478,12 +499,12 @@ func reviewAuthorityDigest(wspace *workspace.Workspace, anchor *assessment.Ancho
 
 // currencyEvaluation gives the evaluation of the run for the consumers (the views), nil when the run evaluated no
 // assessments. It is the evaluation that the review rules use, not a second one.
-func (c *checker) currencyEvaluation() *assessment.Evaluation {
-	if c.review == nil {
+func currencyEvaluation(review *reviewRun) *assessment.Evaluation {
+	if review == nil {
 		return nil
 	}
 
-	return c.review.eval
+	return review.eval
 }
 
 // getenv gives the environment reader of the run: Deps.Getenv, else the process environment. Every signature check

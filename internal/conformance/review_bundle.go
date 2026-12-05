@@ -49,8 +49,7 @@ const (
 )
 
 // reviewEvidence collects the bundle data of the review evaluation.
-func (c *checker) reviewEvidence(wspace *workspace.Workspace) *ReviewEvidence {
-	review := c.review
+func reviewEvidence(review *reviewRun, wspace *workspace.Workspace) *ReviewEvidence {
 	if review == nil || review.eval == nil || review.set == nil {
 		return nil
 	}

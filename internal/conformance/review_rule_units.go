@@ -34,7 +34,7 @@ func reasonOfCurrency(cur *assessment.Currency) string {
 }
 
 // approvalUnits are the units of REV-APR-001: one for each required assessment.
-func (c *checker) approvalUnits(run *reviewRun, plan *policy.RulePlan) []reviewUnit {
+func approvalUnits(run *reviewRun, plan *policy.RulePlan) []reviewUnit {
 	byKey := map[string]*assessment.Result{}
 
 	for i := range run.eval.Assessments {
@@ -80,7 +80,7 @@ func (c *checker) approvalUnits(run *reviewRun, plan *policy.RulePlan) []reviewU
 		}
 
 		spec.NextAction = nextActionOfReview(unit.verdict, spec.Reason)
-		f := c.reviewFinding(plan, &spec)
+		f := reviewFinding(plan, &spec)
 		unit.finding = &f
 		units = append(units, unit)
 	}
@@ -119,7 +119,7 @@ func requiredResults(eval *assessment.Evaluation) []*assessment.Result {
 
 // dispositionUnits are the units of REV-DSP-001: one for each removed item that no verified disposition accounts
 // for (violation); an assessment with none is one passing unit.
-func (c *checker) dispositionUnits(run *reviewRun, plan *policy.RulePlan) []reviewUnit {
+func dispositionUnits(run *reviewRun, plan *policy.RulePlan) []reviewUnit {
 	var units []reviewUnit
 
 	for _, res := range requiredResults(run.eval) {
@@ -154,7 +154,7 @@ func (c *checker) dispositionUnits(run *reviewRun, plan *policy.RulePlan) []revi
 			}
 			spec.Message = fmt.Sprintf("%s was removed from the subject of %s without a recorded disposition; next action: %s", name, res.Key(), NextActionGetReview)
 
-			f := c.reviewFinding(plan, &spec)
+			f := reviewFinding(plan, &spec)
 			units = append(units, reviewUnit{
 				verdict: VerdictViolation, subject: res.ID, env: res.Environment, code: reasonUndisposed, message: spec.Message, finding: &f,
 			})
@@ -167,7 +167,7 @@ func (c *checker) dispositionUnits(run *reviewRun, plan *policy.RulePlan) []revi
 // capabilityUnits are the units of REV-CAP-001: one for each capability loss that touches an approved dependency and
 // that no verified disposition accounts for (unknown, with the reason of the loss); an assessment with none is one
 // passing unit.
-func (c *checker) capabilityUnits(run *reviewRun, plan *policy.RulePlan) []reviewUnit {
+func capabilityUnits(run *reviewRun, plan *policy.RulePlan) []reviewUnit {
 	var units []reviewUnit
 
 	for _, res := range requiredResults(run.eval) {
@@ -193,7 +193,7 @@ func (c *checker) capabilityUnits(run *reviewRun, plan *policy.RulePlan) []revie
 			spec.Message = fmt.Sprintf("%s: %s; %s needs review; next action: %s", name, reg.Detail, res.Key(), NextActionGetReview)
 			spec.NextAction = nextActionOfReview(VerdictUnknown, reg.Reason)
 
-			f := c.reviewFinding(plan, &spec)
+			f := reviewFinding(plan, &spec)
 			units = append(units, reviewUnit{
 				verdict: VerdictUnknown, subject: res.ID, env: res.Environment, code: reg.Reason, message: spec.Message, finding: &f,
 			})
@@ -230,16 +230,16 @@ func (r *reviewRun) anchorUnreadableDetail() string {
 // governanceUnits are the units of REV-GOV-001: one for each relaxation of the review configuration against the
 // trust anchor that no record of a governance authority binds (violation). With an unreadable anchor nothing can be
 // compared: one unknown unit with the reason `trust-anchor-unreadable`. With no relaxation the rule passes.
-func (c *checker) governanceUnits(run *reviewRun, plan *policy.RulePlan) []reviewUnit {
+func governanceUnits(run *reviewRun, plan *policy.RulePlan) []reviewUnit {
 	if !run.governanceComparable() {
-		return []reviewUnit{c.anchorUnreadableUnit(run, plan)}
+		return []reviewUnit{anchorUnreadableUnit(run, plan)}
 	}
 
 	var units []reviewUnit
 
 	for i := range run.governance {
 		if change := &run.governance[i]; change.Relaxation() {
-			units = append(units, c.relaxationUnit(run, plan, change))
+			units = append(units, relaxationUnit(run, plan, change))
 		}
 	}
 
@@ -251,7 +251,7 @@ func (c *checker) governanceUnits(run *reviewRun, plan *policy.RulePlan) []revie
 }
 
 // anchorUnreadableUnit is the one unknown unit of a run whose trust anchor cannot be compared.
-func (c *checker) anchorUnreadableUnit(run *reviewRun, plan *policy.RulePlan) reviewUnit {
+func anchorUnreadableUnit(run *reviewRun, plan *policy.RulePlan) reviewUnit {
 	detail := run.anchorUnreadableDetail()
 
 	spec := reviewSpec{
@@ -262,7 +262,7 @@ func (c *checker) anchorUnreadableUnit(run *reviewRun, plan *policy.RulePlan) re
 	}
 	spec.Message = "the review configuration cannot be compared with the trust anchor: " + detail
 
-	f := c.reviewFinding(plan, &spec)
+	f := reviewFinding(plan, &spec)
 
 	return reviewUnit{
 		verdict: VerdictUnknown, subject: spec.Subject, code: string(ReasonTrustAnchorUnreadable), message: spec.Message, finding: &f,
@@ -270,7 +270,7 @@ func (c *checker) anchorUnreadableUnit(run *reviewRun, plan *policy.RulePlan) re
 }
 
 // relaxationUnit is the unit of one relaxation: a pass when a governance record binds it, else a violation.
-func (c *checker) relaxationUnit(run *reviewRun, plan *policy.RulePlan, change *impact.SettingChange) reviewUnit {
+func relaxationUnit(run *reviewRun, plan *policy.RulePlan, change *impact.SettingChange) reviewUnit {
 	subject := string(change.Kind) + ":" + change.Subject
 	if run.disposed[change.Digest] {
 		return reviewUnit{verdict: VerdictPass, subject: subject, key: change.Digest}
@@ -284,7 +284,7 @@ func (c *checker) relaxationUnit(run *reviewRun, plan *policy.RulePlan, change *
 	}
 	spec.Message = fmt.Sprintf("the candidate relaxes %s (%s) without a governance disposition; next action: %s", subject, change.Op, NextActionGetReview)
 
-	f := c.reviewFinding(plan, &spec)
+	f := reviewFinding(plan, &spec)
 
 	return reviewUnit{
 		verdict: VerdictViolation, subject: subject, code: reasonRelaxation, message: spec.Message, finding: &f,

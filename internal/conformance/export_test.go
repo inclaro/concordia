@@ -16,7 +16,7 @@ func GovernanceDispositionFinding(set *assessment.Set, eval *assessment.Evaluati
 		anchor: anchor, governance: []impact.SettingChange{change}, disposed: map[string]bool{},
 	}
 	run.markGovernanceDispositions(set, eval)
-	unit := (&checker{}).relaxationUnit(run, &policy.RulePlan{RuleID: "REV-GOV-001"}, &change)
+	unit := relaxationUnit(run, &policy.RulePlan{RuleID: "REV-GOV-001"}, &change)
 
 	return unit.finding
 }

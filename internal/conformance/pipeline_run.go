@@ -77,6 +77,25 @@ func (c *checker) mergeDecisionPhase(state *runState, evaluated *evaluatedRun) {
 	c.diags = append(c.diags, diagnostics...)
 }
 
+func (c *checker) mergeReviewPhase(state *runState, evaluated *evaluatedRun) {
+	mergeReview(&reviewMergeIn{
+		review: c.review, evaluated: &evaluated.out, evaluation: state.followUpInput(evaluated),
+		enforcement: &c.enforcement, plans: state.inp.selected.Plans,
+	})
+}
+
+func (c *checker) runReviewPhase(ctx context.Context, input *reviewIn) error {
+	out, diagnostics, err := runReview(ctx, &c.runEnv, input)
+	c.reviewOut = out
+	c.diags = append(c.diags, diagnostics...)
+
+	if c.review != nil && c.review.anchor != nil {
+		c.anchor = c.review.anchor
+	}
+
+	return err
+}
+
 // disposed holds the result of the exception registers.
 type disposed struct {
 	orphaned []string
@@ -230,7 +249,7 @@ func (c *checker) buildRun(
 		runInputs.Decisions = c.decisions.evaluation.Inputs
 	}
 
-	c.reviewInputs(wspace, &runInputs)
+	reviewInputs(c.review, wspace, &runInputs)
 
 	lead := state.lead()
 
@@ -326,7 +345,7 @@ func (c *checker) attachRunExtras(run *Run, wspace *workspace.Workspace, finding
 
 	c.applyAssurance(run)
 
-	c.applyReview(run, wspace)
+	applyReview(c.review, run, wspace)
 
 	run.SettleAreas()
 }
@@ -586,7 +605,15 @@ func coverageGlobs(state *frozen) (include, exclude []string) {
 // evaluated once per run, over the full evidence: `--changed` reduces the findings of edge rules only and never the
 // currency (A44). The views read the evaluation.
 func (c *checker) prepareViews(ctx context.Context, wspace *workspace.Workspace, inp *inputs, state *frozen, evidence *fetched, evaluated *EvaluateOutput, reconcile *ReconcileInput) error {
-	if err := c.runReview(ctx, wspace, inp, state, evidence); err != nil {
+	if err := c.runReviewPhase(ctx, &reviewIn{
+		workspace: wspace, anchor: c.anchor, plans: inp.selected.Plans, policyFiles: inp.policyFiles,
+		facts: &ReviewFactsInput{
+			Evidence: &evidence.result, BindingSet: &evidence.bindingSet, Profile: profileOf(&state.caps), Model: inp.model,
+			Root: wspace.Root, ProviderVersion: state.caps.ExecutableVersion, AdapterSchema: state.caps.AdapterSchema,
+			Coverage: c.runCov.Predicates, Bindings: inp.bindings.Bindings,
+			Environments: environmentsOfWorkspace(wspace), Assurance: reviewAssurance(c.assurance),
+		},
+	}); err != nil {
 		return err
 	}
 
