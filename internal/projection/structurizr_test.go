@@ -14,6 +14,35 @@ import (
 	"github.com/inclaro/concordia/internal/testutil"
 )
 
+func TestFindCLIRelativePathIsAbsolute(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	testutil.WriteTree(t, dir, map[string]string{"fake-cli": "fake executable"})
+
+	if err := os.Chmod("fake-cli", 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok := projection.FindCLI(func(key string) string {
+		if key == projection.EnvStructurizrCLI {
+			return "./fake-cli"
+		}
+
+		return ""
+	})
+	if !ok {
+		t.Fatal("FindCLI did not find ./fake-cli")
+	}
+
+	if !filepath.IsAbs(got) {
+		t.Errorf("FindCLI = %q; want an absolute path", got)
+	}
+
+	if want := filepath.Join(dir, "fake-cli"); got != want {
+		t.Errorf("FindCLI = %q; want %q", got, want)
+	}
+}
+
 // fakeCLI writes a shell script that stands for the Structurizr CLI. version is
 // the version that `version` prints; exportBody runs for `export` with the
 // output directory in $7 (the arguments are `export -workspace F -format X -output D`).

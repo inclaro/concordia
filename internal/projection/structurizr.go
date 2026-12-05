@@ -64,8 +64,8 @@ func executable(p string) bool {
 }
 
 func onPath(name, pathEnv string) (string, bool) {
-	if filepath.IsAbs(name) || strings.Contains(name, "/") {
-		return name, executable(name)
+	if filepath.IsAbs(name) || strings.ContainsAny(name, `/\`) {
+		return absoluteExecutable(name)
 	}
 
 	for _, dir := range filepath.SplitList(pathEnv) {
@@ -79,6 +79,15 @@ func onPath(name, pathEnv string) (string, bool) {
 	}
 
 	return "", false
+}
+
+func absoluteExecutable(name string) (string, bool) {
+	abs, err := filepath.Abs(name)
+	if err != nil {
+		return "", false
+	}
+
+	return abs, executable(abs)
 }
 
 // FindCLI finds the Structurizr CLI: the program that STRUCTURIZR_CLI names, then
