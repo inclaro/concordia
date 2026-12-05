@@ -387,5 +387,9 @@ func acceptsOnly(own, accepted []string) bool {
 
 // leavesOfOneDimension says whether both selectors are leaves of one dimension.
 func leavesOfOneDimension(a, b *SelectorExpr) bool {
+	if a == nil || b == nil {
+		return false
+	}
+
 	return a.Op == OpMatch && b.Op == OpMatch && a.Dimension == b.Dimension
 }

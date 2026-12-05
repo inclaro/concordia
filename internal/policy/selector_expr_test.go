@@ -279,3 +279,60 @@ func TestDimensionsListAllSelectorDimensions(t *testing.T) {
 		t.Errorf("workload properties = %v", got)
 	}
 }
+
+func TestStructuredLeafReportsFirstUTF16Property(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		fields      map[string]any
+		name, first string
+	}{
+		{fields: map[string]any{"b": "x", "a": "x"}, name: "ascii", first: "a"},
+		{fields: map[string]any{"\uE000": "x", "\U00010000": "x"}, name: "utf16", first: "\U00010000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			for range 20 {
+				problem := policy.StructuredLeafForTest(tc.fields)
+				if problem == nil {
+					t.Fatal("invalid properties accepted")
+				}
+
+				if got := problem.Source.Pointer; got != "/workload/"+tc.first {
+					t.Fatalf("problem = %+v, want first property %q", problem, tc.first)
+				}
+			}
+		})
+	}
+}
+
+func TestSelectorNilOperandsAreTrue(t *testing.T) {
+	t.Parallel()
+
+	unknown := policy.Match(policy.DimensionProtocol, "https")
+	for _, tc := range []struct {
+		expr *policy.SelectorExpr
+		name string
+		want policy.Tri
+	}{
+		{expr: policy.Not(nil), name: "not", want: policy.TriFalse},
+		{expr: policy.AllOf(nil), name: "all", want: policy.TriTrue},
+		{expr: policy.AllOf(nil, unknown), name: "all unknown", want: policy.TriUnknown},
+		{expr: policy.AllOf(nil, policy.Not(nil)), name: "all false", want: policy.TriFalse},
+		{expr: policy.AnyOf(unknown, nil), name: "any", want: policy.TriTrue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := tc.expr.Eval(nil)
+			if got.Value != tc.want {
+				t.Errorf("evaluation = %+v, want %s", got, tc.want)
+			}
+
+			if tc.want != policy.TriUnknown && len(got.Unknown) != 0 {
+				t.Errorf("decided evaluation has unknown properties: %+v", got)
+			}
+		})
+	}
+}

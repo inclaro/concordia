@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -313,6 +314,10 @@ func (e *SelectorExpr) eval(ctx EvalContext) (Tri, []Property) {
 			return TriUnknown, nil
 		}
 
+		if e.Operands[0] == nil {
+			return TriFalse, nil
+		}
+
 		value, missing := e.Operands[0].eval(ctx)
 
 		return value.Not(), missing
@@ -336,7 +341,12 @@ func (e *SelectorExpr) evalOperands(ctx EvalContext) (Tri, []Property) {
 	var missing []Property
 
 	for _, operand := range e.Operands {
-		value, props := operand.eval(ctx)
+		value := TriTrue
+
+		var props []Property
+		if operand != nil {
+			value, props = operand.eval(ctx)
+		}
 
 		if value == decisive {
 			return decisive, nil
@@ -697,12 +707,12 @@ func (c *compiler) structuredLeaf(dimension Dimension, raw any, place string) (*
 
 	accepted := make(map[string][]string, len(fields))
 
-	for name, value := range fields {
+	for _, name := range slices.SortedFunc(maps.Keys(fields), canonjson.CompareUTF16) {
 		if !slices.Contains(properties, name) {
 			return nil, c.selectorProblem("'"+string(dimension)+"' has no property '"+name+"' (use "+strings.Join(properties, ", ")+")", place+"/"+name)
 		}
 
-		values, ok := acceptedValues(value)
+		values, ok := acceptedValues(fields[name])
 		if !ok {
 			return nil, c.selectorProblem("'"+string(dimension)+"."+name+"' takes a string or a list of strings", place+"/"+name)
 		}
