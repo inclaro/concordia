@@ -110,3 +110,31 @@ func TestDiffGitRefRejectsSourceOutsideWorkspace(t *testing.T) {
 		wantContains(t, res.Stderr, "CO-WRK-010", "outside the workspace")
 	}
 }
+
+func TestDiffPrettySanitizesFindingMessage(t *testing.T) {
+	t.Parallel()
+
+	from, to := testutil.SampleRun(), testutil.SampleRun()
+	from.Findings = []conformance.Finding{}
+	to.Findings[0].Message = "\x1b[31munsafe finding"
+	files := make(map[string]string)
+
+	for name, run := range map[string]*conformance.Run{"from.json": from, "to.json": to} {
+		data, err := canonjson.Marshal(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		files[name] = string(data)
+	}
+
+	dir := t.TempDir()
+	testutil.WriteTree(t, dir, files)
+
+	res := runIn(t, dir, "diff", "--from", "from.json", "--to", "to.json", "--kind", "findings")
+	if res.Code != 0 || strings.ContainsRune(res.Stdout, '\x1b') {
+		t.Fatalf("exit %d, stdout %q, stderr %q", res.Code, res.Stdout, res.Stderr)
+	}
+
+	wantContains(t, res.Stdout, "unsafe finding", "NEW")
+}

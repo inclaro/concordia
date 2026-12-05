@@ -16,6 +16,8 @@ import (
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/digest"
+	"github.com/inclaro/concordia/internal/redact"
 	"github.com/inclaro/concordia/internal/reporting"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -238,14 +240,8 @@ func watchHandler(ctx context.Context, app *Context, opts *watchOptions) (int, e
 		case <-ticker.C:
 		}
 
-		key := monitor.sourceKey(ctx)
-
-		switch monitor.tick.decide(key, monitor.generations) {
-		case tickIndexAndCheck:
-			monitor.cycle(ctx, true)
-		case tickCheckOnly:
-			monitor.cycle(ctx, false)
-		case tickNone:
+		if done, code := monitor.tickOnce(ctx); done {
+			return code, nil
 		}
 	}
 }
@@ -284,7 +280,6 @@ func (s *tickState) decide(key string, generation func() string) tickAction {
 
 	if s.pending && key == s.pendingKey {
 		s.pending = false
-		s.lastKey = key
 
 		return tickIndexAndCheck
 	}
@@ -304,26 +299,63 @@ type watcher struct {
 	json bool
 }
 
-// sourceKey identifies the source state: for each project the revision and the dirty-tree digest.
+func (w *watcher) tickOnce(ctx context.Context) (done bool, code int) {
+	if ctx.Err() != nil {
+		return true, diag.Interrupted
+	}
+
+	switch w.tick.decide(w.sourceKey(ctx), w.generations) {
+	case tickIndexAndCheck:
+		if err := w.reload(); err != nil {
+			w.fail(err)
+
+			return false, 0
+		}
+
+		w.cycle(ctx, true)
+	case tickCheckOnly:
+		w.cycle(ctx, false)
+	case tickNone:
+	}
+
+	return false, 0
+}
+
+func (w *watcher) reload() error {
+	wsp, err := w.app.LoadWorkspace()
+	if err != nil {
+		return err
+	}
+
+	w.wsp = wsp
+
+	return nil
+}
+
+// sourceKey identifies the workspace content and each project's revision and dirty-tree digest.
 func (w *watcher) sourceKey(ctx context.Context) string {
 	var key strings.Builder
+
+	if sum, err := digest.OfFile(w.app.WorkspacePath); err == nil {
+		key.WriteString("workspace=" + sum + "\n")
+	}
 
 	isGenerated := conformance.GeneratedPathFilter(w.wsp)
 
 	for _, project := range w.wsp.Observation.Projects {
 		git := w.app.Git(w.wsp.AbsProjectRoot(&project))
 		revision, _ := git.Revision(ctx)
-		digest := ""
+		dirtyDigest := ""
 
 		if dirty, err := git.DirtyFiles(ctx); err == nil {
 			if w.wsp.PathPrefix(&project) == "" {
 				dirty = slices.DeleteFunc(slices.Clone(dirty), isGenerated)
 			}
 
-			digest, _ = workspace.DirtyTreeDigest(w.wsp.AbsProjectRoot(&project), dirty)
+			dirtyDigest, _ = workspace.DirtyTreeDigest(w.wsp.AbsProjectRoot(&project), dirty)
 		}
 
-		key.WriteString(project.Name + "=" + revision + ":" + digest + "\n")
+		key.WriteString(project.Name + "=" + revision + ":" + dirtyDigest + "\n")
 	}
 
 	return key.String()
@@ -374,9 +406,6 @@ func (w *watcher) cycle(ctx context.Context, withIndex bool) {
 		}
 	}
 
-	w.tick.lastKey = w.sourceKey(ctx)
-	w.tick.lastGeneration = w.generations()
-
 	options := &conformance.CheckOptions{Env: checkEnv(w.app), Deps: checkDeps(w.app)}
 	if w.opts.rules == watchRulesChanged {
 		options.Changed = refHead
@@ -392,8 +421,13 @@ func (w *watcher) cycle(ctx context.Context, withIndex bool) {
 	if w.opts.render {
 		if err = renderDSLFromRun(ctx, w.app, &renderOptions{}, run); err != nil {
 			w.fail(err)
+
+			return
 		}
 	}
+
+	w.tick.lastKey = w.sourceKey(ctx)
+	w.tick.lastGeneration = w.generations()
 
 	now := w.app.Now().UTC().Format(time.RFC3339)
 	list := transitions(w.prev, run)
@@ -407,7 +441,7 @@ func (w *watcher) cycle(ctx context.Context, withIndex bool) {
 
 func (w *watcher) print(t *transition) {
 	if !w.json {
-		w.app.Out(t.pretty() + "\n")
+		w.app.Out(redact.SanitizeLine(t.pretty()) + "\n")
 
 		return
 	}

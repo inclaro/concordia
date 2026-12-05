@@ -1,10 +1,19 @@
 package cli
 
 import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/inclaro/concordia/internal/conformance"
+	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/exceptions"
+	"github.com/inclaro/concordia/internal/observation"
+	"github.com/inclaro/concordia/internal/testutil"
+	"github.com/inclaro/concordia/internal/workspace"
 )
 
 func watchRun(code int, verdict conformance.RuleVerdict, fingerprints ...string) *conformance.Run {
@@ -86,6 +95,10 @@ func TestTickDecisionStableChangeStartsCycle(t *testing.T) {
 		if got := s.decide(st.key, gen); got != st.want {
 			t.Fatalf("step %d key %q: got %d want %d", i, st.key, got, st.want)
 		}
+
+		if st.want == tickIndexAndCheck {
+			s.lastKey = st.key // A successful cycle acknowledges the source state.
+		}
 	}
 }
 
@@ -108,5 +121,175 @@ func TestTickDecisionRevertedChangeAndGeneration(t *testing.T) {
 
 	if got := s.decide("a", gen); got != tickCheckOnly {
 		t.Fatalf("generation change: got %d", got)
+	}
+}
+
+func TestWatchTickOnceCancelled(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	// Any source read or cycle would dereference the deliberately absent dependencies.
+	done, code := (&watcher{}).tickOnce(ctx)
+	if !done || code != diag.Interrupted {
+		t.Fatalf("cancelled tick = %v, %d", done, code)
+	}
+}
+
+func TestWatchPrintSanitizesTerminalEscapes(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	w := &watcher{app: &Context{IO: IO{Stdout: &out}}}
+	w.print(&transition{Type: transitionNew, Message: "\x1b[31mx"})
+
+	if strings.ContainsRune(out.String(), '\x1b') || !strings.Contains(out.String(), "x") {
+		t.Fatalf("unsafe or missing message: %q", out.String())
+	}
+}
+
+const watchWorkspace = `apiVersion: concordia.io/v1alpha1
+kind: Workspace
+metadata: {name: watch}
+architecture: {source: architecture.json}
+observation:
+  projects:
+    - {name: demo, root: .}
+projection: {output: diagrams}
+`
+
+func newTestWatcher(t *testing.T) (monitor *watcher, stdout, stderr *bytes.Buffer) {
+	t.Helper()
+
+	root := t.TempDir()
+	testutil.WriteTree(t, root, map[string]string{
+		"concordia.yaml": watchWorkspace,
+		"architecture.json": `{"$schema":"https://calm.finos.org/release/1.2/meta/calm.json","nodes":[
+{"unique-id":"service","node-type":"service","name":"Service","description":"Service"}],"relationships":[]}`,
+	})
+
+	var out, errs bytes.Buffer
+
+	graph := testutil.NewFakeGraph("demo", nil, nil)
+	app := NewContext(&GlobalOptions{Workspace: "concordia.yaml"}, &IO{
+		Cwd: root, Stdout: &out, Stderr: &errs,
+	}, Deps{
+		NewGit: func(string) workspace.GitPort { return &workspace.FakeGit{Rev: "abc123"} },
+		NewClient: func(*workspace.Workspace, *Context) observation.Client {
+			return observation.NewFakeClient(func(tool string, args map[string]any) (any, error) {
+				if tool == "index_repository" {
+					return map[string]any{"project": "demo", "status": "indexed"}, nil
+				}
+
+				return graph.Handler(tool, args)
+			}, "")
+		},
+	}, BuildInfo{})
+	t.Cleanup(app.CloseClients)
+
+	wsp, err := app.LoadWorkspace()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return &watcher{app: app, wsp: wsp, opts: &watchOptions{}}, &out, &errs
+}
+
+func TestWatchReloadsChangedWorkspace(t *testing.T) {
+	t.Parallel()
+
+	w, _, errs := newTestWatcher(t)
+	w.cycle(t.Context(), true)
+
+	if w.prev == nil {
+		t.Fatalf("initial cycle failed: %s", errs)
+	}
+
+	old := w.sourceKey(t.Context())
+	testutil.WriteTree(t, w.wsp.Root, map[string]string{
+		"concordia.yaml": strings.Replace(watchWorkspace, "output: diagrams", "output: revised", 1),
+	})
+
+	if w.sourceKey(t.Context()) == old {
+		t.Fatal("workspace edit did not change the source key")
+	}
+
+	w.opts.render = true
+	w.tickOnce(t.Context())
+	w.tickOnce(t.Context())
+
+	if _, err := os.Stat(filepath.Join(w.wsp.Root, "revised", "workspace.dsl")); err != nil {
+		t.Fatalf("reloaded render output missing: %v; stderr: %s", err, errs)
+	}
+
+	if w.wsp.Projection.Output != "revised" {
+		t.Fatalf("watch retained old workspace: %s", w.wsp.Projection.Output)
+	}
+}
+
+func TestWatchRetriesFailedRender(t *testing.T) {
+	t.Parallel()
+
+	w, out, errs := newTestWatcher(t)
+	w.opts.render = true
+
+	blocked := filepath.Join(w.wsp.Root, "diagrams", "workspace.dsl")
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	w.cycle(t.Context(), true)
+
+	if !strings.Contains(errs.String(), "CO-REP-001") {
+		t.Fatalf("expected render failure: %s", errs)
+	}
+
+	if strings.Contains(out.String(), "SUMMARY") {
+		t.Fatalf("failed cycle was published: %s", out)
+	}
+
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+
+	w.tickOnce(t.Context())
+	w.tickOnce(t.Context())
+
+	if _, err := os.Stat(blocked); err != nil {
+		t.Fatalf("render was not retried: %v; stderr: %s", err, errs)
+	}
+
+	if !strings.Contains(out.String(), "SUMMARY") {
+		t.Fatalf("successful retry was not published: %s", out)
+	}
+}
+
+func TestWatchRetriesInvalidWorkspaceReload(t *testing.T) {
+	t.Parallel()
+
+	w, out, errs := newTestWatcher(t)
+	w.cycle(t.Context(), true)
+
+	if w.prev == nil {
+		t.Fatalf("initial cycle failed: %s", errs)
+	}
+
+	out.Reset()
+	testutil.WriteTree(t, w.wsp.Root, map[string]string{"concordia.yaml": "kind: ["})
+	w.tickOnce(t.Context())
+	w.tickOnce(t.Context())
+
+	if !strings.Contains(errs.String(), "CO-WRK-002") {
+		t.Fatalf("reload error not reported: %s", errs)
+	}
+
+	errs.Reset()
+	w.tickOnce(t.Context())
+	w.tickOnce(t.Context())
+
+	if !strings.Contains(errs.String(), "CO-WRK-002") || out.Len() != 0 {
+		t.Fatalf("failed reload was acknowledged: stdout %q, stderr %q", out, errs)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/diffs"
 	"github.com/inclaro/concordia/internal/intent"
+	"github.com/inclaro/concordia/internal/redact"
 )
 
 // Kinds of --kind and of the sections of the diff.
@@ -220,7 +221,12 @@ func prettyDiff(report *diffReport) string {
 		fmt.Fprintf(&out, "\nSkipped %s: %s\n", s.Kind, s.Reason)
 	}
 
-	return out.String()
+	lines := strings.Split(out.String(), "\n")
+	for i := range lines {
+		lines[i] = redact.SanitizeLine(lines[i])
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 // prettyChangesSection writes the added, removed and changed elements of a section; a nil diff writes nothing.
