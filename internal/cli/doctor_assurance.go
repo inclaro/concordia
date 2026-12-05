@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/inclaro/concordia/internal/assurance/claims"
-	"github.com/inclaro/concordia/internal/assurance/render"
 	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -71,20 +70,13 @@ func rendererPinMismatch(lock *workspace.Lockfile, states []rendererState) strin
 			continue
 		case state.err != nil:
 			return fmt.Sprintf("lock pins %s %s, which was not found", state.tool, pin.Version)
-		case !samePin(pin, state.found.Pin.Pin()):
+		case !pin.SameBuild(state.found.Pin.Pin()):
 			return fmt.Sprintf("lock has %s %s %s, found %s %s",
 				state.tool, pin.Version, firstHex(pin.SHA256), state.found.Pin.Version, firstHex(state.found.Pin.SHA256))
 		}
 	}
 
 	return ""
-}
-
-// samePin compares two renderer pins the way a render does: the version without a "v" prefix and build metadata, the
-// digest without its prefix and case.
-func samePin(a *workspace.LockRenderer, b workspace.LockRenderer) bool {
-	return render.NormalizeVersion(a.Version) == render.NormalizeVersion(b.Version) &&
-		strings.EqualFold(strings.TrimPrefix(a.SHA256, "sha256:"), strings.TrimPrefix(b.SHA256, "sha256:"))
 }
 
 // claimRegistryView is the `claims` object of the doctor JSON: the registry digest, the registered claims, and the

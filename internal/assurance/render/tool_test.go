@@ -10,22 +10,6 @@ import (
 	"github.com/inclaro/concordia/internal/diag"
 )
 
-func TestNormalizeVersion(t *testing.T) {
-	t.Parallel()
-
-	for in, want := range map[string]string{
-		"v4.3.0":          "4.3.0",
-		"4.3.0":           "4.3.0",
-		"v4.3.0+gbec5b06": "4.3.0",
-		"v5.6.0\n":        "5.6.0",
-		"v3.1.0-rc.1":     "3.1.0-rc.1",
-	} {
-		if got := render.NormalizeVersion(in); got != want {
-			t.Errorf("NormalizeVersion(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestResolveRendererWithMatchingPin(t *testing.T) {
 	t.Parallel()
 

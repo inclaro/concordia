@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 
@@ -96,6 +97,24 @@ type LockRenderer struct {
 	Version string `yaml:"version"`
 	// SHA256 is `sha256:<hex>` of the executable file.
 	SHA256 string `yaml:"sha256"`
+}
+
+// NormalizeRendererVersion gives a version for comparison without a leading `v` or build metadata.
+func NormalizeRendererVersion(version string) string {
+	version, _, _ = strings.Cut(strings.TrimSpace(version), "+")
+
+	return strings.TrimPrefix(version, "v")
+}
+
+// normalizeRendererDigest gives a digest for comparison: lower case, without the `sha256:` prefix.
+func normalizeRendererDigest(sum string) string {
+	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(sum)), digest.Prefix)
+}
+
+// SameBuild reports whether two pins have equivalent versions and executable digests.
+func (r LockRenderer) SameBuild(other LockRenderer) bool {
+	return NormalizeRendererVersion(r.Version) == NormalizeRendererVersion(other.Version) &&
+		normalizeRendererDigest(r.SHA256) == normalizeRendererDigest(other.SHA256)
 }
 
 // LockRenderers are the pins of the renderers that a declared source uses. A tool that no source uses has no pin.
@@ -514,7 +533,7 @@ func CheckRenderer(lock *Lockfile, found RendererPin) *diag.Error {
 		detail = found.Tool + " was not found"
 	case pin == nil:
 		detail = found.Tool + " is not pinned in " + LockFileName + "; run `concordia lock update`"
-	case *pin != found.Pin():
+	case !pin.SameBuild(found.Pin()):
 		detail = fmt.Sprintf("%s differs from its pin: lock has %s (%s), found %s (%s); if you trust the new build, run `concordia lock update`",
 			found.Tool, pin.Version, pin.SHA256, found.Version, found.SHA256)
 	default:

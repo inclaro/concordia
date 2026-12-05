@@ -14,6 +14,36 @@ var (
 	kustomizePin = workspace.RendererPin{Tool: workspace.RenderToolKustomize, Version: "v5.8.3", SHA256: "sha256:bb"}
 )
 
+func TestCheckRendererAcceptsEquivalentPins(t *testing.T) {
+	t.Parallel()
+
+	pinned := workspace.RendererPin{Tool: workspace.RenderToolHelm, Version: "4.3.0", SHA256: "sha256:ABCDEF"}
+	found := workspace.RendererPin{Tool: workspace.RenderToolHelm, Version: "v4.3.0+build", SHA256: "abcdef"}
+
+	lock := workspace.NewLock("1", "", pinned)
+	if err := workspace.CheckRenderer(lock, found); err != nil {
+		t.Fatalf("equivalent renderer pin: %v", err)
+	}
+
+	expectRendererVerification(t, lock, []workspace.RendererPin{found}, "")
+}
+
+func TestNormalizeRendererVersion(t *testing.T) {
+	t.Parallel()
+
+	for in, want := range map[string]string{
+		"v4.3.0":          "4.3.0",
+		"4.3.0":           "4.3.0",
+		"v4.3.0+gbec5b06": "4.3.0",
+		"v5.6.0\n":        "5.6.0",
+		"v3.1.0-rc.1":     "3.1.0-rc.1",
+	} {
+		if got := workspace.NormalizeRendererVersion(in); got != want {
+			t.Errorf("NormalizeRendererVersion(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func rendererFailure(t *testing.T, err error) *diag.Error {
 	t.Helper()
 

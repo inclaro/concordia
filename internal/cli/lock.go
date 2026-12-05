@@ -281,7 +281,7 @@ func pinRenderer(ctx context.Context, app *Context, lock *workspace.Lockfile, to
 	switch {
 	case before == nil:
 		app.Out(fmt.Sprintf("pinned %s %s %s\n", tool, pin.Version, firstHex(pin.SHA256)))
-	case *before == pin:
+	case before.SameBuild(pin):
 		app.Out(fmt.Sprintf("unchanged %s %s\n", tool, pin.Version))
 
 		return false, nil

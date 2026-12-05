@@ -6,29 +6,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/digest"
 	"github.com/inclaro/concordia/internal/procexec"
+	"github.com/inclaro/concordia/internal/workspace"
 )
 
 // defaultLocator finds a renderer as `lock update` does, and any other program (bubblewrap) on PATH.
 func defaultLocator(name string) (string, error) { return renderer.LocatorWith(os.Getenv)(name) }
-
-// NormalizeVersion gives a version for comparison: the semantic version without a leading `v` and without build
-// metadata (`v4.3.0+gbec5b06` is `4.3.0`).
-func NormalizeVersion(version string) string {
-	version, _, _ = strings.Cut(strings.TrimSpace(version), "+")
-
-	return strings.TrimPrefix(version, "v")
-}
-
-// normalizeDigest gives a digest for comparison: lower case, without the `sha256:` prefix.
-func normalizeDigest(sum string) string {
-	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(sum)), digest.Prefix)
-}
 
 // ResolveRenderer finds the renderer, reads its identity, and compares it with the lockfile pin. A renderer that is
 // missing, not pinned, or different from the pin gives a CO-PRV-003 error (exit 5) that names the expected and the
@@ -63,7 +50,8 @@ func ResolveRenderer(ctx context.Context, run renderer.Runner, locate renderer.L
 			"%s %s (%s) is not pinned in the lockfile; run `concordia lock update`", tool, ident.Version, ident.SHA256)))
 	}
 
-	if normalizeDigest(pin.SHA256) != normalizeDigest(sum) {
+	// Compare only the digest until it authorizes the version probe.
+	if !workspace.LockRenderer(pin).SameBuild(workspace.LockRenderer{Version: pin.Version, SHA256: sum}) {
 		return "", renderer.Identity{}, rendererMismatch(tool, pin, ident)
 	}
 
@@ -72,7 +60,7 @@ func ResolveRenderer(ctx context.Context, run renderer.Runner, locate renderer.L
 		return "", renderer.Identity{}, rendererError(ctx, tool, err)
 	}
 
-	if NormalizeVersion(pin.Version) != NormalizeVersion(ident.Version) {
+	if workspace.NormalizeRendererVersion(pin.Version) != workspace.NormalizeRendererVersion(ident.Version) {
 		return "", renderer.Identity{}, rendererMismatch(tool, pin, ident)
 	}
 
