@@ -55,7 +55,7 @@ type scenariosIn struct {
 // The errors are those of evidence.Load: *evidence.ConfigError (exit 2), a toolchain *diag.Error (exit 5), and the
 // context error of an interrupted run. A workspace without an `assurance` key gives an empty Evidence.
 func LoadAssurance(ctx context.Context, opts *CheckOptions, renderTwice bool) (*AssuranceLoad, error) {
-	chk := newChecker(opts)
+	chk := &inputLoader{runEnv: newRunEnv(opts)}
 
 	wspace, err := workspace.Load(opts.Env.WorkspacePath, opts.Env.Profile)
 	if err != nil {

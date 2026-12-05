@@ -200,7 +200,7 @@ func (env *runEnv) newGit(root string) workspace.GitPort {
 }
 
 //nolint:ireturn // a factory for the replaceable CBM client.
-func (c *checker) newClient(wspace *workspace.Workspace) observation.Client {
+func (c *runEnv) newClient(wspace *workspace.Workspace) observation.Client {
 	if c.opts.Deps.CreateClient != nil {
 		return c.opts.Deps.CreateClient(wspace, c.log)
 	}
@@ -211,7 +211,7 @@ func (c *checker) newClient(wspace *workspace.Workspace) observation.Client {
 }
 
 // closeClient ends the CBM process of the client that the run made itself.
-func (c *checker) closeClient() {
+func (c *runEnv) closeClient() {
 	if c.owned != nil {
 		_ = c.owned.Close()
 		c.owned = nil
@@ -219,7 +219,7 @@ func (c *checker) closeClient() {
 }
 
 // freezeSource fixes the git revision and the dirty tree of one project, whose `project` is set.
-func (c *checker) freezeSource(ctx context.Context, wspace *workspace.Workspace, proj *frozenProject, isGenerated func(string) bool) error {
+func (c *runEnv) freezeSource(ctx context.Context, wspace *workspace.Workspace, proj *frozenProject, isGenerated func(string) bool) error {
 	proj.prefix = wspace.PathPrefix(&proj.project)
 	proj.root = wspace.AbsProjectRoot(&proj.project)
 	proj.git = c.newGit(proj.root)
@@ -273,37 +273,38 @@ func freezeGraph(ctx context.Context, wspace *workspace.Workspace, state *frozen
 
 // freeze fixes the source revision and the graph generation of each selected
 // project before any query.
-func (c *checker) freeze(ctx context.Context, wspace *workspace.Workspace, selected []workspace.Project) (*frozen, error) {
+func freeze(ctx context.Context, env *runEnv, input freezeIn) (*frozen, []diag.Diagnostic, error) {
+	wspace, selected := input.workspace, input.projects
 	state := &frozen{projects: make([]frozenProject, len(selected))}
 	isGenerated := GeneratedPathFilter(wspace)
 
 	for i := range selected {
 		state.projects[i].project = selected[i]
 
-		if err := c.freezeSource(ctx, wspace, &state.projects[i], isGenerated); err != nil {
-			return nil, err
+		if err := env.freezeSource(ctx, wspace, &state.projects[i], isGenerated); err != nil {
+			return nil, nil, err
 		}
 	}
 
 	var err error
 
-	state.conn, err = observation.Connect(ctx, c.newClient(wspace), c.log)
+	state.conn, err = observation.Connect(ctx, env.newClient(wspace), env.log)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	c.diags = append(c.diags, state.conn.Diagnostics...)
+	diagnostics := slices.Clone(state.conn.Diagnostics)
 	state.caps = state.conn.Provider.Capabilities(ctx)
 
 	if err := freezeGraph(ctx, wspace, state); err != nil {
-		return nil, err
+		return nil, diagnostics, err
 	}
 
 	// Compare the profile with the frozen graph schemas (CO-OBS-017).
 	state.caps = state.conn.Provider.Capabilities(ctx)
-	c.diags = append(c.diags, state.caps.Diagnostics...)
+	diagnostics = append(diagnostics, state.caps.Diagnostics...)
 
 	state.generation = generationOf(state.projects)
 
-	return state, nil
+	return state, diagnostics, nil
 }

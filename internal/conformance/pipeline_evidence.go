@@ -38,16 +38,29 @@ type projectEvidence struct {
 	failures     []observation.ScopeFailure
 }
 
-// fetchEvidence reads the edges of the kinds that the plans need (plus DEFINES to get
-// all nodes) of each project, verifies the freeze, and resolves the bindings of the
-// observed nodes. Paths of other projects get the prefix @<name>/.
-func (c *checker) fetchEvidence(ctx context.Context, wspace *workspace.Workspace, state *frozen, inp *inputs) (*fetched, error) {
-	return c.fetchEvidenceOf(ctx, wspace, state, inp, requiredNativeKinds(wspace, inp.selected.Plans))
+type evidenceIn struct {
+	workspace   *workspace.Workspace
+	state       *frozen
+	inputs      *inputs
+	assurance   *assuranceRun
+	nativeKinds []string
 }
 
-// fetchEvidenceOf is fetchEvidence for an explicit list of native edge kinds. The review facts
-// (LoadReviewFacts) read it with the kinds that review dependencies need.
-func (c *checker) fetchEvidenceOf(ctx context.Context, wspace *workspace.Workspace, state *frozen, inp *inputs, nativeKinds []string) (*fetched, error) {
+// evidenceReader accumulates diagnostics only during one evidence query phase.
+type evidenceReader struct {
+	*runEnv
+	assurance *assuranceRun
+	diags     []diag.Diagnostic
+}
+
+func fetchEvidence(ctx context.Context, env *runEnv, input *evidenceIn) (*fetched, []diag.Diagnostic, error) {
+	reader := &evidenceReader{runEnv: env, assurance: input.assurance}
+	out, err := reader.fetchEvidenceOf(ctx, input.workspace, input.state, input.inputs, input.nativeKinds)
+
+	return out, reader.diags, err
+}
+
+func (c *evidenceReader) fetchEvidenceOf(ctx context.Context, wspace *workspace.Workspace, state *frozen, inp *inputs, nativeKinds []string) (*fetched, error) {
 	evidence, err := c.queryProjects(ctx, state, nativeKinds)
 	if err != nil {
 		return nil, err
@@ -199,7 +212,7 @@ func needsPlacement(plans []policy.RulePlan) bool {
 
 // queryProjects fetches the evidence of each project and merges it. A query-level failure in one project marks its
 // coverage `failed` and the run goes on; connection-level and process errors stop the run (exit 3 or 5).
-func (c *checker) queryProjects(ctx context.Context, state *frozen, nativeKinds []string) (*projectEvidence, error) {
+func (c *evidenceReader) queryProjects(ctx context.Context, state *frozen, nativeKinds []string) (*projectEvidence, error) {
 	evidence := &projectEvidence{filesByProj: make([][]string, len(state.projects))}
 	digests := make([]string, 0, len(state.projects))
 
@@ -276,7 +289,7 @@ func prefixEvidence(part *observation.EvidenceQueryResult, prefix string) {
 }
 
 // normalizeEvidence resolves cross-project edges and annotates the merged evidence with the environments and the profile.
-func (c *checker) normalizeEvidence(wspace *workspace.Workspace, state *frozen, result *observation.EvidenceQueryResult) {
+func (c *evidenceReader) normalizeEvidence(wspace *workspace.Workspace, state *frozen, result *observation.EvidenceQueryResult) {
 	if state.multi() {
 		c.resolveCrossProjectEdges(state, result)
 	}
@@ -294,7 +307,7 @@ func (c *checker) normalizeEvidence(wspace *workspace.Workspace, state *frozen, 
 }
 
 // resolveCrossProjectEdges resolves the edges between projects and records the dropped ones.
-func (c *checker) resolveCrossProjectEdges(state *frozen, result *observation.EvidenceQueryResult) {
+func (c *evidenceReader) resolveCrossProjectEdges(state *frozen, result *observation.EvidenceQueryResult) {
 	if dropped := observation.ResolveCrossProject(result, state.projectNames()); dropped > 0 {
 		c.diags = append(c.diags, diag.New(diag.OBS015, diag.Params{"count": dropped}))
 	}
@@ -384,7 +397,7 @@ func observedNodes(state *frozen, nodes map[string]observation.ObservedNode, fil
 }
 
 // addRuntimeTraces merges the runtime-trace evidence of observation.runtime into result.
-func (c *checker) addRuntimeTraces(wspace *workspace.Workspace, state *frozen, inp *inputs, result *observation.EvidenceQueryResult) error {
+func (c *evidenceReader) addRuntimeTraces(wspace *workspace.Workspace, state *frozen, inp *inputs, result *observation.EvidenceQueryResult) error {
 	runtimeCfg := wspace.Observation.Runtime
 	if runtimeCfg == nil {
 		return nil

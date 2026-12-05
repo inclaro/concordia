@@ -35,8 +35,8 @@ func reviewNativeKinds() []string {
 //
 //nolint:ireturn // the fact source is the interface that the review code reads.
 func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource, error) {
-	chk := newChecker(opts)
-	defer chk.closeClient()
+	env := newRunEnv(opts)
+	defer env.closeClient()
 
 	if err := validateFlags(opts); err != nil {
 		return nil, err
@@ -52,12 +52,12 @@ func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource
 		return nil, err
 	}
 
-	chk.environments, err = SelectEnvironments(wspace, opts.Environments)
+	environments, err := SelectEnvironments(wspace, opts.Environments)
 	if err != nil {
 		return nil, err
 	}
 
-	state, err := chk.freeze(ctx, wspace, selected)
+	state, _, err := freeze(ctx, env, freezeIn{workspace: wspace, projects: selected})
 	if err != nil {
 		return nil, err
 	}
@@ -68,12 +68,16 @@ func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource
 
 	caps := &policy.ProviderCaps{SupportedCanonicalKinds: state.caps.SupportedCanonicalKinds, Profile: state.caps.Profile, Families: state.caps.Families}
 
-	inp, err := chk.loadInputs(ctx, wspace, state, caps)
+	loaded, _, err := loadRunInputs(ctx, env, loadInputsIn{workspace: wspace, state: state, caps: caps})
 	if err != nil {
 		return nil, err
 	}
 
-	evidence, err := chk.fetchEvidenceOf(ctx, wspace, state, inp, reviewNativeKinds())
+	inp := loaded.inputs
+
+	evidence, _, err := fetchEvidence(ctx, env, &evidenceIn{
+		workspace: wspace, state: state, inputs: inp, assurance: loaded.assurance, nativeKinds: reviewNativeKinds(),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +87,10 @@ func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource
 		return nil, err
 	}
 
-	_, runCov := chk.runScopePhase(&coverageInput{wspace: wspace, state: state, evidence: evidence, bindings: &inp.bindings, workspaceFiles: workspaceFiles})
+	coverage, _ := buildScope(&coverageInput{
+		wspace: wspace, state: state, evidence: evidence, bindings: &inp.bindings,
+		workspaceFiles: workspaceFiles, selected: environments.Selected,
+	})
 
 	// The same helpers as `check`: the profile ID and the item digests go into approvals and the cache key.
 	profile := profileOf(&state.caps)
@@ -92,8 +99,8 @@ func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource
 	bindingSet := evidence.bindingSet
 
 	return NewReviewFacts(&ReviewFactsInput{
-		Evidence: &evidence.result, BindingSet: &bindingSet, Profile: profile, Model: inp.model, Git: chk.newGit(wspace.Root),
+		Evidence: &evidence.result, BindingSet: &bindingSet, Profile: profile, Model: inp.model, Git: env.newGit(wspace.Root),
 		Root: wspace.Root, ProviderVersion: state.caps.ExecutableVersion, AdapterSchema: state.caps.AdapterSchema,
-		Coverage: runCov.Predicates, Bindings: inp.bindings.Bindings, Environments: declared, Assurance: reviewAssurance(chk.assurance),
+		Coverage: coverage.runCov.Predicates, Bindings: inp.bindings.Bindings, Environments: declared, Assurance: reviewAssurance(loaded.assurance),
 	}), nil
 }

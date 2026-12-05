@@ -312,24 +312,9 @@ type obligationsEvalOut struct {
 	runCov    RunCoverage
 }
 
-// checker holds the orchestration state while the remaining phases are extracted.
-type checker struct {
-	runEnv
-	decisionsOut
-	anchorOut
-	reviewOut
-	viewsIn
-	viewsOut
-	assuranceOut
-	obligationsOut
-	trustOut
-	diags []diag.Diagnostic
-	obligationsIn
-}
-
-// newChecker gives the state of a run, or of a command that reads the inputs of a run.
-func newChecker(opts *CheckOptions) *checker {
-	chk := &checker{runEnv: runEnv{opts: opts, log: opts.Env.Logger, now: opts.Deps.Now, t0: time.Now()}}
+// newRunEnv creates the resources and clock shared by the orchestration phases.
+func newRunEnv(opts *CheckOptions) *runEnv {
+	chk := &runEnv{opts: opts, log: opts.Env.Logger, now: opts.Deps.Now, t0: time.Now()}
 	if chk.now == nil {
 		chk.now = clock.Now
 	}
@@ -339,13 +324,13 @@ func newChecker(opts *CheckOptions) *checker {
 	return chk
 }
 
-func (c *checker) phase(event string) {
+func (c *runEnv) phase(event string) {
 	if c.log != nil {
 		c.log.Trace(logger.TraceEvent{Phase: "check", Event: event, DurationMs: logger.Millis(time.Since(c.t0))})
 	}
 }
 
-func (c *checker) resolveCwd(p string) string {
+func (c *runEnv) resolveCwd(p string) string {
 	if filepath.IsAbs(p) {
 		return p
 	}
@@ -397,119 +382,164 @@ type evaluatedRun struct {
 // It gives a *diag.Error for input, adapter, toolchain and lock errors (exit codes 2,
 // 3, 5, 6). Rule verdicts are not errors: the caller takes Run.Summary.ExitCode.
 func RunCheck(ctx context.Context, opts *CheckOptions) (*Run, error) {
-	chk := newChecker(opts)
-	defer chk.closeClient()
+	env := newRunEnv(opts)
+	defer env.closeClient()
 
 	if err := validateFlags(opts); err != nil {
 		return nil, err
 	}
 
-	wspace, state, err := chk.freezeRun(ctx)
+	frozen, diagnostics, err := freezeRun(ctx, env)
 	if err != nil {
 		return nil, err
 	}
 
-	gathered, err := chk.gatherRun(ctx, wspace, state)
+	gathered, next, err := gatherRun(ctx, env, &frozen)
+	diagnostics = append(diagnostics, next...)
+
 	if err != nil {
 		return nil, err
 	}
 
-	evaluated, err := chk.evaluateRun(ctx, gathered)
+	obligations := obligationsIn{
+		knownCheckIDs: gathered.loaded.knownCheckIDs, environments: frozen.environments, enforcement: frozen.enforcement,
+	}
+	evaluated, next, err := evaluateRun(ctx, env, &evaluationIn{
+		state: gathered.state, obligations: &obligations,
+		assurance: gathered.loaded.assurance, anchor: gathered.loaded.anchor,
+	})
+	diagnostics = append(diagnostics, next...)
+
 	if err != nil {
 		return nil, err
 	}
 
-	chk.trustOut = deriveTrust(&trustInput{Model: gathered.inp.model, Vocab: trust.FromWorkspace(wspace), Bindings: gathered.inp.bindings.Bindings, Reconcile: &evaluated.reconcile})
+	derivedTrust := deriveTrust(&trustInput{
+		Model: gathered.state.inp.model, Vocab: trust.FromWorkspace(frozen.workspace),
+		Bindings: gathered.state.inp.bindings.Bindings, Reconcile: &evaluated.evaluated.reconcile,
+	})
 
-	chk.phase("evaluate")
+	env.phase("evaluate")
 
-	return chk.completeRun(ctx, gathered, evaluated)
+	return completeRun(ctx, &reportIn{
+		env: env, state: gathered.state, evaluated: evaluated.evaluated, obligations: &obligations,
+		metrics: obligationsOut{external: evaluated.external, cacheHits: gathered.loaded.cacheHits, conflicts: gathered.conflicts},
+		extras: reportExtras{
+			decisionsOut: evaluated.decisionsOut, reviewOut: evaluated.reviewOut, viewsOut: evaluated.viewsOut,
+			assuranceOut: gathered.loaded.assuranceOut, trustOut: derivedTrust,
+		},
+		viewInput: evaluated.viewInput, diagnostics: diagnostics,
+	})
 }
 
-// selectRun loads the workspace and selects the projects and the environments of the run.
-func (c *checker) selectRun() (*workspace.Workspace, []workspace.Project, error) {
-	wspace, err := workspace.Load(c.opts.Env.WorkspacePath, c.opts.Env.Profile)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	selected, err := SelectProjects(wspace, c.opts.Projects)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	envs, err := SelectEnvironments(wspace, c.opts.Environments)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	c.environments = envs
-
-	return wspace, selected, nil
+type freezeIn struct {
+	workspace *workspace.Workspace
+	projects  []workspace.Project
 }
 
-// freezeRun selects the scope of the run and freezes the source revision and graph generation.
-func (c *checker) freezeRun(ctx context.Context) (*workspace.Workspace, *frozen, error) {
-	wspace, selected, err := c.selectRun()
+type freezeOut struct {
+	workspace    *workspace.Workspace
+	state        *frozen
+	environments RunEnvironments
+	enforcement  EnforcementConfig
+}
+
+// freezeRun selects the run scope before freezing revisions and graph generations.
+func freezeRun(ctx context.Context, env *runEnv) (freezeOut, []diag.Diagnostic, error) {
+	out, projects, err := selectRun(env.opts)
 	if err != nil {
-		return nil, nil, err
+		return out, nil, err
 	}
 
-	// An expired rollback stops the run before any work (CO-WRK-018, exit 2).
-	c.enforcement, err = NewEnforcementConfig(wspace, c.startedAt)
+	out.enforcement, err = NewEnforcementConfig(out.workspace, env.startedAt)
 	if err != nil {
-		return nil, nil, err
+		return out, nil, err
 	}
 
-	state, err := c.freeze(ctx, wspace, selected)
+	state, diagnostics, err := freeze(ctx, env, freezeIn{workspace: out.workspace, projects: projects})
 	if err != nil {
-		return nil, nil, err
+		return out, diagnostics, err
 	}
 
-	c.phase("freeze")
+	env.phase("freeze")
 
-	if err := prepareFrozen(ctx, c.opts, wspace, state); err != nil {
-		return nil, nil, err
+	out.state = state
+
+	return out, diagnostics, prepareFrozen(ctx, env.opts, out.workspace, state)
+}
+
+func selectRun(opts *CheckOptions) (freezeOut, []workspace.Project, error) {
+	wspace, err := workspace.Load(opts.Env.WorkspacePath, opts.Env.Profile)
+	if err != nil {
+		return freezeOut{}, nil, err
 	}
 
-	return wspace, state, nil
+	selected, err := SelectProjects(wspace, opts.Projects)
+	if err != nil {
+		return freezeOut{}, nil, err
+	}
+
+	envs, err := SelectEnvironments(wspace, opts.Environments)
+
+	return freezeOut{workspace: wspace, environments: envs}, selected, err
+}
+
+type gatherOut struct {
+	state     *runState
+	loaded    loadInputsOut
+	conflicts int
 }
 
 // gatherRun loads the inputs of the run, stops on contradicting rules, and fetches the evidence.
-func (c *checker) gatherRun(ctx context.Context, wspace *workspace.Workspace, state *frozen) (*runState, error) {
-	// Workspace inputs, bindings, policies, controls, baseline and waivers.
-	inp, err := c.loadInputs(ctx, wspace, state, &policy.ProviderCaps{SupportedCanonicalKinds: state.caps.SupportedCanonicalKinds, Profile: state.caps.Profile, Families: state.caps.Families})
+func gatherRun(ctx context.Context, env *runEnv, input *freezeOut) (gatherOut, []diag.Diagnostic, error) {
+	wspace, state := input.workspace, input.state
+
+	loaded, diagnostics, err := loadRunInputs(ctx, env, loadInputsIn{
+		workspace: wspace, state: state,
+		caps: &policy.ProviderCaps{SupportedCanonicalKinds: state.caps.SupportedCanonicalKinds, Profile: state.caps.Profile, Families: state.caps.Families},
+	})
 	if err != nil {
-		return nil, err
+		return gatherOut{}, diagnostics, err
 	}
 
-	c.phase("inputs")
+	inp := loaded.inputs
 
-	if err := c.runViewValidation(ctx, viewsValidationIn{workspace: wspace, model: inp.model}); err != nil {
-		return nil, err
+	env.phase("inputs")
+	next, err := checkViewDiagnostics(ctx, env, viewsValidationIn{workspace: wspace, model: inp.model})
+	diagnostics = append(diagnostics, next...)
+
+	if err != nil {
+		return gatherOut{}, diagnostics, err
 	}
 
 	typed := TypedContext{
-		Workspace: wspace, Environments: &c.environments, Bindings: &inp.bindings, Families: state.caps.Families,
+		Workspace: wspace, Environments: &input.environments, Bindings: &inp.bindings, Families: state.caps.Families,
 		Regressions: capabilityRegressions(inp.lockProfile, &state.caps), Precedences: precedencesOf(inp.compiled.Packs),
 	}
 
 	// Rules that contradict each other stop the run before any evaluation (CO-POL-017, exit 2).
 	if _, err := CheckPolicyConflicts(inp.selected.Plans, inp.model, &typed); err != nil {
-		return nil, err
+		return gatherOut{}, diagnostics, err
 	}
 
-	evidence, err := c.fetchEvidence(ctx, wspace, state, inp)
+	evidence, next, err := fetchEvidence(ctx, env, &evidenceIn{
+		workspace: wspace, state: state, inputs: inp, assurance: loaded.assurance,
+		nativeKinds: requiredNativeKinds(wspace, inp.selected.Plans),
+	})
+	diagnostics = append(diagnostics, next...)
+
 	if err != nil {
-		return nil, err
+		return gatherOut{}, diagnostics, err
 	}
 
 	conflicts := identityConflicts(wspace, evidence)
-	c.conflicts = len(conflicts) + len(evidence.bindingSet.Ambiguous)
-	c.diags = append(c.diags, conflictDiagnostics(conflicts)...)
+	diagnostics = append(diagnostics, conflictDiagnostics(conflicts)...)
 	typed.Conflicts = conflicts
 
-	return &runState{wspace: wspace, frozen: state, inp: inp, evidence: evidence, typed: typed}, nil
+	return gatherOut{
+		state:  &runState{wspace: wspace, frozen: state, inp: inp, evidence: evidence, typed: typed},
+		loaded: loaded, conflicts: len(conflicts) + len(evidence.bindingSet.Ambiguous),
+	}, diagnostics, nil
 }
 
 // runFiles are the files that the coverage of a run is judged over.
@@ -529,40 +559,6 @@ func filesOfRun(ctx context.Context, state *frozen) (*runFiles, error) {
 	include, exclude := coverageGlobs(state)
 
 	return &runFiles{workspaceFiles: workspaceFiles, sizes: sizes, include: include, exclude: exclude}, nil
-}
-
-// evaluateRun evaluates the rules, then the views, the decisions, the review and the quality scenarios.
-func (c *checker) evaluateRun(ctx context.Context, state *runState) (*evaluatedRun, error) {
-	files, err := filesOfRun(ctx, state.frozen)
-	if err != nil {
-		return nil, err
-	}
-
-	// ADR governance needs the compiled policies, the evidence and the file coverage; an invalid register stops the
-	// run here, before any area is produced.
-	if err := c.runDecisionPhase(ctx, state, files); err != nil {
-		return nil, err
-	}
-
-	// Predicate coverage, index results, the manifest cross-check, failed scopes and limits.
-	scope, runCov := c.runScopePhase(&coverageInput{wspace: state.wspace, state: state.frozen, evidence: state.evidence, bindings: &state.inp.bindings, workspaceFiles: files.workspaceFiles})
-	out, diagnostics, err := evaluateObligations(&c.runEnv, &obligationsEvalIn{
-		state: state, files: files, obligations: &c.obligationsIn, external: c.external, scope: scope, runCov: runCov,
-	})
-	c.diags = append(c.diags, diagnostics...)
-
-	if err != nil {
-		return nil, err
-	}
-
-	evaluated := out.evaluated
-	c.runCov = out.runCov
-
-	if err := c.evaluateFollowUps(ctx, state, evaluated); err != nil {
-		return nil, err
-	}
-
-	return evaluated, nil
 }
 
 func evaluateObligations(env *runEnv, input *obligationsEvalIn) (obligationsEvalOut, []diag.Diagnostic, error) {
@@ -614,51 +610,6 @@ func (rs *runState) followUpInput(evaluated *evaluatedRun) *EvaluateInput {
 	return &EvaluateInput{Profile: rs.frozen.caps.Profile, ReconcileInput: evaluated.reconcile, Typed: rs.typed}
 }
 
-// evaluateFollowUps evaluates the views, the decisions, the review and the quality scenarios over the evaluation.
-func (c *checker) evaluateFollowUps(ctx context.Context, state *runState, evaluated *evaluatedRun) error {
-	if err := c.prepareFollowUpInputs(ctx, state, evaluated); err != nil {
-		return err
-	}
-
-	if err := c.runViewsPhase(ctx, state, evaluated); err != nil {
-		return err
-	}
-
-	c.mergeDecisionPhase(state, evaluated)
-
-	c.mergeReviewPhase(state, evaluated)
-
-	// Quality scenarios read the rule verdicts and the review currency of this run, so they come after both (D21). They
-	// get the run's enforcement, so `check.enforcement` and an active `check.rollback` apply to them as to other rules.
-	quality := state.followUpInput(evaluated)
-	quality.Enforcement = c.enforcement
-
-	return c.runQualityPhase(&qualityIn{
-		assurance: c.assurance, currency: currencyEvaluation(c.review), decisions: decisionSummary(c.decisions),
-		model: state.inp.model, evaluated: &evaluated.out, evaluation: quality,
-	})
-}
-
-// completeRun assembles the run from its evaluation, logs it, and writes its files.
-func (c *checker) completeRun(ctx context.Context, rs *runState, evaluated *evaluatedRun) (*Run, error) {
-	run, err := c.buildRun(rs.wspace, rs.inp, rs.frozen, &rs.evidence.result, &rs.evidence.bindingSet, &evaluated.out, c.startedAt)
-	if err != nil {
-		return nil, err
-	}
-
-	c.logFresh(run, rs.frozen.conn.Diagnostics)
-
-	run.ViewInput = c.viewInput
-
-	if err := c.finishRun(ctx, rs.wspace, run, &rs.evidence.result); err != nil {
-		return nil, err
-	}
-
-	c.phase("done")
-
-	return run, nil
-}
-
 // prepareFrozen applies the changed-files freeze and adds the runtime-trace edge kind to the capabilities.
 func prepareFrozen(ctx context.Context, opts *CheckOptions, wspace *workspace.Workspace, state *frozen) error {
 	if opts.Changed != "" {
@@ -686,7 +637,7 @@ func effectiveMinimumCoverage(wspace *workspace.Workspace, opts *CheckOptions) f
 }
 
 // finishRun keeps the evidence on request and writes the report files unless skipped.
-func (c *checker) finishRun(ctx context.Context, wspace *workspace.Workspace, run *Run, evidence *observation.EvidenceQueryResult) error {
+func (c *runEnv) finishRun(ctx context.Context, wspace *workspace.Workspace, run *Run, evidence *observation.EvidenceQueryResult) error {
 	if c.opts.KeepEvidence {
 		run.Evidence = evidence
 	}
@@ -699,7 +650,7 @@ func (c *checker) finishRun(ctx context.Context, wspace *workspace.Workspace, ru
 }
 
 // logFresh logs the diagnostics of the run. The version diagnostics were already written when the client was made.
-func (c *checker) logFresh(run *Run, already []diag.Diagnostic) {
+func (c *runEnv) logFresh(run *Run, already []diag.Diagnostic) {
 	if c.log == nil {
 		return
 	}

@@ -18,7 +18,42 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
-func (c *checker) architecturePath(ctx context.Context, res *remote.Resolver, wspace *workspace.Workspace) (string, []workspace.ResourceRef, error) {
+// inputLoader is confined to loading and validating workspace inputs. Its results
+// are handed to later phases; it never owns evaluation or reporting state.
+type inputLoader struct {
+	*runEnv
+	assuranceOut
+	anchorOut
+	knownCheckIDs []string
+	diags         []diag.Diagnostic
+	cacheHits     int
+}
+
+type loadInputsIn struct {
+	workspace *workspace.Workspace
+	state     *frozen
+	caps      *policy.ProviderCaps
+}
+
+type loadInputsOut struct {
+	inputs *inputs
+	assuranceOut
+	anchorOut
+	knownCheckIDs []string
+	cacheHits     int
+}
+
+func loadRunInputs(ctx context.Context, env *runEnv, input loadInputsIn) (loadInputsOut, []diag.Diagnostic, error) {
+	loader := &inputLoader{runEnv: env}
+	inp, err := loader.loadInputs(ctx, input.workspace, input.state, input.caps)
+
+	return loadInputsOut{
+		inputs: inp, assuranceOut: loader.assuranceOut, anchorOut: loader.anchorOut,
+		knownCheckIDs: loader.knownCheckIDs, cacheHits: loader.cacheHits,
+	}, loader.diags, err
+}
+
+func (c *inputLoader) architecturePath(ctx context.Context, res *remote.Resolver, wspace *workspace.Workspace) (string, []workspace.ResourceRef, error) {
 	switch {
 	case c.opts.Architecture != "":
 		return c.resolveCwd(c.opts.Architecture), nil, nil
@@ -64,7 +99,7 @@ func resolveArchitectureFiles(ctx context.Context, res *remote.Resolver, wspace 
 
 // loadModel reads the architecture, its patterns and decorators, into inp. It gives the remote and url-mapped
 // resources that the model came from, for the lock check.
-func (c *checker) loadModel(ctx context.Context, wspace *workspace.Workspace, inp *inputs) ([]workspace.ResourceRef, error) {
+func (c *inputLoader) loadModel(ctx context.Context, wspace *workspace.Workspace, inp *inputs) ([]workspace.ResourceRef, error) {
 	res := &remote.Resolver{Root: wspace.Root, LockPath: workspace.LockPathFor(wspace.Root), Client: c.opts.Deps.HTTPClient, Offline: c.opts.Env.Offline}
 
 	archPath, refs, err := c.architecturePath(ctx, res, wspace)
@@ -100,7 +135,7 @@ type modelFiles struct {
 
 // loadArchitectureModel loads the model from files. It fails on error diagnostics, keeps the others, and counts
 // the cache hits of res.
-func (c *checker) loadArchitectureModel(ctx context.Context, res *remote.Resolver, wspace *workspace.Workspace, files modelFiles) (intent.LoadResult, error) {
+func (c *inputLoader) loadArchitectureModel(ctx context.Context, res *remote.Resolver, wspace *workspace.Workspace, files modelFiles) (intent.LoadResult, error) {
 	urlMapping, err := intent.LoadURLMapping(wspace)
 	if err != nil {
 		return intent.LoadResult{}, fmt.Errorf("load url mapping: %w", err)
@@ -131,7 +166,7 @@ func (c *checker) loadArchitectureModel(ctx context.Context, res *remote.Resolve
 	return loaded, nil
 }
 
-func (c *checker) loadInputs(ctx context.Context, wspace *workspace.Workspace, state *frozen, caps *policy.ProviderCaps) (*inputs, error) {
+func (c *inputLoader) loadInputs(ctx context.Context, wspace *workspace.Workspace, state *frozen, caps *policy.ProviderCaps) (*inputs, error) {
 	inp := &inputs{}
 
 	resources, err := c.loadModel(ctx, wspace, inp)
@@ -168,7 +203,7 @@ func (c *checker) loadInputs(ctx context.Context, wspace *workspace.Workspace, s
 // verifyLock checks the lockfile against the toolchain, the url-mapped
 // resources and the policy packs of this run. The packs of `policies.packs`
 // are locked; with `--policy` there are none.
-func (c *checker) verifyLock(wspace *workspace.Workspace, inp *inputs, conn *observation.Connection, profile *observation.ProfileRef, resources []workspace.ResourceRef) error {
+func (c *inputLoader) verifyLock(wspace *workspace.Workspace, inp *inputs, conn *observation.Connection, profile *observation.ProfileRef, resources []workspace.ResourceRef) error {
 	lock, _, err := workspace.ReadLock(inp.lockPath)
 	if err != nil {
 		return err
@@ -214,7 +249,7 @@ func lockProfileOf(ref *observation.ProfileRef) *workspace.LockProfile {
 	return &workspace.LockProfile{ID: ref.ID, Digest: ref.Digest}
 }
 
-func (c *checker) loadBindings(wspace *workspace.Workspace, inp *inputs) error {
+func (c *inputLoader) loadBindings(wspace *workspace.Workspace, inp *inputs) error {
 	loaded, err := binding.Load(wspace, inp.model)
 	if err != nil {
 		return fmt.Errorf("load bindings: %w", err)
@@ -255,7 +290,7 @@ func addSourceRoots(rootsByNode map[string][]string, bnd *binding.Binding) {
 
 // loadPolicyFiles reads the policy files and resolves the packs. `--policy`
 // replaces both `policies.files` and `policies.packs`. This never uses the network.
-func (c *checker) loadPolicyFiles(wspace *workspace.Workspace) ([]policy.PolicyFile, error) {
+func (c *inputLoader) loadPolicyFiles(wspace *workspace.Workspace) ([]policy.PolicyFile, error) {
 	if len(c.opts.Policies) > 0 {
 		paths := make([]string, 0, len(c.opts.Policies))
 		for _, p := range c.opts.Policies {
@@ -277,7 +312,7 @@ func (c *checker) loadPolicyFiles(wspace *workspace.Workspace) ([]policy.PolicyF
 	return files, nil
 }
 
-func (c *checker) compilePolicies(wspace *workspace.Workspace, inp *inputs, caps *policy.ProviderCaps) error {
+func (c *inputLoader) compilePolicies(wspace *workspace.Workspace, inp *inputs, caps *policy.ProviderCaps) error {
 	opts := c.opts
 
 	files, err := c.loadPolicyFiles(wspace)
@@ -321,7 +356,7 @@ func (c *checker) compilePolicies(wspace *workspace.Workspace, inp *inputs, caps
 }
 
 // loadExceptions reads the baseline and the waiver file, each only when one applies.
-func (c *checker) loadExceptions(wspace *workspace.Workspace, inp *inputs) error {
+func (c *inputLoader) loadExceptions(wspace *workspace.Workspace, inp *inputs) error {
 	inp.baselinePath = c.pickExceptionPath(wspace, c.opts.UseBaseline, wspace.Exceptions.Baseline)
 	inp.waiversPath = c.pickExceptionPath(wspace, c.opts.Waivers, wspace.Exceptions.Waivers)
 
@@ -367,7 +402,7 @@ func readWaiversAt(path string, maxExpiryDays int, now time.Time) ([]exceptions.
 
 // pickExceptionPath gives the file of the flag (resolved against the working directory), else the configured
 // file when it exists in the workspace root, else "".
-func (c *checker) pickExceptionPath(wspace *workspace.Workspace, flag, configured string) string {
+func (c *inputLoader) pickExceptionPath(wspace *workspace.Workspace, flag, configured string) string {
 	if flag != "" {
 		return c.resolveCwd(flag)
 	}
