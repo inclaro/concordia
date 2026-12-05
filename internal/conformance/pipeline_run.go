@@ -20,6 +20,34 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
+// runDecisionPhase loads governance before rule evaluation. Its diagnostics are
+// merged after views, where they have always appeared in the run.
+func (c *checker) runDecisionPhase(ctx context.Context, state *runState, files *runFiles) error {
+	out, err := runDecisions(ctx, &c.runEnv, decisionsIn{
+		workspace: state.wspace, model: state.inp.model, policies: &state.inp.compiled,
+		state: state.frozen, plans: state.inp.selected.Plans,
+		files: &decisionFiles{
+			evidence: state.evidence, workspaceFiles: files.workspaceFiles,
+			sizes: files.sizes, include: files.include, exclude: files.exclude,
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	c.decisionsOut = out
+
+	return nil
+}
+
+func (c *checker) mergeDecisionPhase(state *runState, evaluated *evaluatedRun) {
+	diagnostics := mergeDecisions(&decisionsMergeIn{
+		decisions: c.decisions, evaluated: &evaluated.out, input: state.followUpInput(evaluated),
+		plans: state.inp.selected.Plans, enforcement: c.enforcement,
+	})
+	c.diags = append(c.diags, diagnostics...)
+}
+
 // disposed holds the result of the exception registers.
 type disposed struct {
 	orphaned []string

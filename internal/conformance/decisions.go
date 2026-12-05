@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
 	"github.com/inclaro/concordia/internal/workspace"
@@ -15,6 +16,29 @@ import (
 // summary and the inputs go to the run.
 type decisionRun struct {
 	evaluation *DecisionEvaluation
+}
+
+// decisionsIn contains only the loaded inputs used by ADR governance.
+type decisionsIn struct {
+	workspace *workspace.Workspace
+	model     *intent.ArchitectureModel
+	policies  *policy.CompileResult
+	state     *frozen
+	files     *decisionFiles
+	plans     []policy.RulePlan
+}
+
+type decisionsOut struct {
+	decisions *decisionRun
+}
+
+// decisionsMergeIn supplies the evaluation context available after the view checks.
+type decisionsMergeIn struct {
+	decisions   *decisionRun
+	evaluated   *EvaluateOutput
+	input       *EvaluateInput
+	plans       []policy.RulePlan
+	enforcement EnforcementConfig
 }
 
 // governanceActive says whether the run evaluates ADR governance: the workspace has a decision register
@@ -42,18 +66,18 @@ func decisionEvidenceKinds(wspace *workspace.Workspace, plans []policy.RulePlan)
 }
 
 // effectiveFailOn gives `check.failOn` of the run: the flag or environment, else the workspace.
-func (c *checker) effectiveFailOn(wspace *workspace.Workspace) diag.Severity {
-	if c.opts.Env.FailOn != "" {
-		return c.opts.Env.FailOn
+func (env *runEnv) effectiveFailOn(wspace *workspace.Workspace) diag.Severity {
+	if env.opts.Env.FailOn != "" {
+		return env.opts.Env.FailOn
 	}
 
 	return wspace.Check.FailOn
 }
 
 // effectiveUnknown gives `check.unknown` of the run after `--unknown`.
-func (c *checker) effectiveUnknown(wspace *workspace.Workspace) policy.UnknownDisposition {
-	if c.opts.Unknown != "" {
-		return c.opts.Unknown
+func (env *runEnv) effectiveUnknown(wspace *workspace.Workspace) policy.UnknownDisposition {
+	if env.opts.Unknown != "" {
+		return env.opts.Unknown
 	}
 
 	return policy.UnknownDisposition(wspace.Check.Unknown)
@@ -70,7 +94,7 @@ type decisionFiles struct {
 
 // decisionCoverage gives the file coverage of each selected project, parallel to the projects: the stale files
 // and the extraction completeness that ADR governance reads.
-func (c *checker) decisionCoverage(wspace *workspace.Workspace, state *frozen, files *decisionFiles) []observation.FileCoverage {
+func decisionCoverage(wspace *workspace.Workspace, state *frozen, files *decisionFiles) []observation.FileCoverage {
 	out := make([]observation.FileCoverage, len(state.projects))
 	dirty := dirtyFilesOf(state)
 
@@ -93,12 +117,13 @@ func (c *checker) decisionCoverage(wspace *workspace.Workspace, state *frozen, f
 // after the policy compilation and the evidence fetch, which it needs, and before any rule is evaluated: an
 // invalid register, link, lifecycle profile or trigger is a *diag.Error (exit 2) that stops the run before any
 // area is produced. With no hook, or with no register and no governance rule, it does nothing.
-func (c *checker) runDecisions(ctx context.Context, wspace *workspace.Workspace, inp *inputs, state *frozen, files *decisionFiles) error {
-	hook := c.opts.Deps.EvaluateDecisions
-	if hook == nil || !governanceActive(wspace, inp.selected.Plans) {
-		return nil
+func runDecisions(ctx context.Context, env *runEnv, input decisionsIn) (decisionsOut, error) {
+	hook := env.opts.Deps.EvaluateDecisions
+	if hook == nil || !governanceActive(input.workspace, input.plans) {
+		return decisionsOut{}, nil
 	}
 
+	state := input.state
 	projects := make([]DecisionProject, len(state.projects))
 
 	for i := range state.projects {
@@ -110,31 +135,32 @@ func (c *checker) runDecisions(ctx context.Context, wspace *workspace.Workspace,
 	}
 
 	out, err := hook(ctx, &DecisionEvalInput{
-		Workspace: wspace, Model: inp.model, Evidence: &files.evidence.result, Capabilities: state.caps,
-		Policies: &inp.compiled, Projects: projects, Changed: state.changed,
-		Coverage: c.decisionCoverage(wspace, state, files),
-		FailOn:   c.effectiveFailOn(wspace), OnUnknown: c.effectiveUnknown(wspace),
+		Workspace: input.workspace, Model: input.model, Evidence: &input.files.evidence.result, Capabilities: state.caps,
+		Policies: input.policies, Projects: projects, Changed: state.changed,
+		Coverage: decisionCoverage(input.workspace, state, input.files),
+		FailOn:   env.effectiveFailOn(input.workspace), OnUnknown: env.effectiveUnknown(input.workspace),
 	})
 	if err != nil {
-		return err
+		return decisionsOut{}, err
 	}
 
-	if out != nil {
-		c.decisions = &decisionRun{evaluation: out}
+	if out == nil {
+		return decisionsOut{}, nil
 	}
 
-	return nil
+	return decisionsOut{decisions: &decisionRun{evaluation: out}}, nil
 }
 
 // mergeDecisions appends the rule results and findings of the governance hook to the output of the evaluation, so
 // that dispositions, `check.failOn`, `check.unknown` and the exit code treat them as normal findings. The
 // diagnostics join the run.
-func (c *checker) mergeDecisions(inp *inputs, evaluated *EvaluateOutput, input *EvaluateInput) {
-	if c.decisions == nil {
-		return
+func mergeDecisions(input *decisionsMergeIn) []diag.Diagnostic {
+	if input.decisions == nil {
+		return nil
 	}
 
-	out := c.decisions.evaluation
+	out := input.decisions.evaluation
+	evaluated := input.evaluated
 
 	for i := range out.Rules {
 		rule := &out.Rules[i]
@@ -144,12 +170,12 @@ func (c *checker) mergeDecisions(inp *inputs, evaluated *EvaluateOutput, input *
 		}
 
 		if rule.Plan.RuleID == "" {
-			if at := slices.IndexFunc(inp.selected.Plans, func(p policy.RulePlan) bool { return p.RuleID == rule.RuleID }); at >= 0 {
-				rule.Plan = inp.selected.Plans[at]
+			if at := slices.IndexFunc(input.plans, func(p policy.RulePlan) bool { return p.RuleID == rule.RuleID }); at >= 0 {
+				rule.Plan = input.plans[at]
 			}
 		}
 
-		rule.Enforcement = c.enforcement.Resolve(&rule.Plan, "").Mode
+		rule.Enforcement = input.enforcement.Resolve(&rule.Plan, "").Mode
 	}
 
 	for i := range out.Findings {
@@ -160,7 +186,7 @@ func (c *checker) mergeDecisions(inp *inputs, evaluated *EvaluateOutput, input *
 		}
 	}
 
-	completeFindings(out.Findings, out.Rules, input, evaluated.Reconciliation)
+	completeFindings(out.Findings, out.Rules, input.input, evaluated.Reconciliation)
 
 	evaluated.RuleResults = append(evaluated.RuleResults, out.Rules...)
 	slices.SortStableFunc(evaluated.RuleResults, func(a, b RuleResult) int { return compareStrings(a.RuleID, b.RuleID) })
@@ -170,5 +196,5 @@ func (c *checker) mergeDecisions(inp *inputs, evaluated *EvaluateOutput, input *
 		return cmp.Or(compareStrings(a.RuleID, b.RuleID), compareStrings(a.Fingerprint, b.Fingerprint))
 	})
 
-	c.diags = append(c.diags, out.Diagnostics...)
+	return out.Diagnostics
 }

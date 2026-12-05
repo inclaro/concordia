@@ -276,19 +276,25 @@ func CanonicalJSON(run *Run) ([]byte, error) {
 	return canonjson.Marshal(run)
 }
 
-// checker holds the state of one RunCheck.
+// runEnv holds the dependencies, clock and owned resources shared by run phases.
+type runEnv struct {
+	opts      *CheckOptions
+	log       *logger.Logger
+	owned     *observation.ProcessClient
+	now       func() time.Time
+	startedAt time.Time
+	t0        time.Time
+}
+
+// checker holds the orchestration state while the remaining phases are extracted.
 type checker struct {
-	opts *CheckOptions
-	log  *logger.Logger
-	// owned is the CBM client that the run made itself (no Deps.CreateClient). closeClient ends its process.
-	owned *observation.ProcessClient
+	runEnv
+	decisionsOut
 	// viewInput is the state for the view checks, set with CheckOptions.KeepViewInput or when the run evaluates views.
 	viewInput *ViewInput
 	// views are the results of the view checks and structurizr is the CLI version that verified an export.
 	views       []ViewResult
 	structurizr string
-	// decisions is the result of the ADR governance hook; nil when the run did not evaluate governance.
-	decisions *decisionRun
 	// review is the result of the review-currency hook; nil when the run did not evaluate assessments.
 	review *reviewRun
 	// anchor is the trust anchor, read once per run (see reviewAnchor).
@@ -304,13 +310,9 @@ type checker struct {
 	// assurance is the assurance evidence and report of the run (see assurance.go); nil without an `assurance` key.
 	assurance *assuranceRun
 	// trust is the boundary-crossing section of the run; nil when no node, relationship, or binding declares trust.
-	trust *TrustResult
-	now   func() time.Time
-	// startedAt is the start of the run: the evaluation time of the assurance evidence and the start time of the run.
-	startedAt   time.Time
+	trust       *TrustResult
 	diags       []diag.Diagnostic
 	indexInputs []InputRef // the index result records that the run read
-	t0          time.Time
 	// environments is the environment selection of the run.
 	environments RunEnvironments
 	// enforcement is the enforcement setting of the run (`check.enforcement`, `check.rollback`).
@@ -323,7 +325,7 @@ type checker struct {
 
 // newChecker gives the state of a run, or of a command that reads the inputs of a run.
 func newChecker(opts *CheckOptions) *checker {
-	chk := &checker{opts: opts, log: opts.Env.Logger, now: opts.Deps.Now, t0: time.Now()}
+	chk := &checker{runEnv: runEnv{opts: opts, log: opts.Env.Logger, now: opts.Deps.Now, t0: time.Now()}}
 	if chk.now == nil {
 		chk.now = clock.Now
 	}
@@ -534,9 +536,7 @@ func (c *checker) evaluateRun(ctx context.Context, state *runState) (*evaluatedR
 
 	// ADR governance needs the compiled policies, the evidence and the file coverage; an invalid register stops the
 	// run here, before any area is produced.
-	if err := c.runDecisions(ctx, state.wspace, state.inp, state.frozen, &decisionFiles{
-		evidence: state.evidence, workspaceFiles: files.workspaceFiles, sizes: files.sizes, include: files.include, exclude: files.exclude,
-	}); err != nil {
+	if err := c.runDecisionPhase(ctx, state, files); err != nil {
 		return nil, err
 	}
 
@@ -611,7 +611,7 @@ func (c *checker) evaluateFollowUps(ctx context.Context, state *runState, evalua
 		return err
 	}
 
-	c.mergeDecisions(state.inp, &evaluated.out, state.followUpInput(evaluated))
+	c.mergeDecisionPhase(state, evaluated)
 
 	c.mergeReview(state.inp, &evaluated.out, state.followUpInput(evaluated))
 
