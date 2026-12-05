@@ -3,8 +3,10 @@ package conformance
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/inclaro/concordia/internal/canonjson"
+	"github.com/inclaro/concordia/internal/diag"
 )
 
 // Changed scopes of a rule result.
@@ -46,6 +48,33 @@ func freezeChanged(ctx context.Context, state *frozen, ref string) error {
 	state.changed = &RunChanged{Ref: ref, Base: base, Files: files}
 
 	return nil
+}
+
+// reduceToChangedFiles keeps the rules and findings of the changed files when the run is a `--changed` run, and
+// notes the rules of full scope and the empty change set. Without a change set it returns its input.
+func reduceToChangedFiles(state *frozen, ruleResults []RuleResult, findings []Finding) ([]RuleResult, []Finding, []diag.Diagnostic) {
+	if state.changed == nil {
+		return ruleResults, findings, nil
+	}
+
+	set := make(map[string]struct{}, len(state.changed.Files))
+	for _, f := range state.changed.Files {
+		set[f] = struct{}{}
+	}
+
+	ruleResults, findings = reduceToChanged(ruleResults, findings, set)
+
+	var diagnostics []diag.Diagnostic
+
+	if full := fullScopeRules(ruleResults); len(full) > 0 {
+		diagnostics = append(diagnostics, diag.New(diag.CON027, diag.Params{"rules": strings.Join(full, ", ")}))
+	}
+
+	if len(set) == 0 {
+		diagnostics = append(diagnostics, diag.New(diag.CON029, nil))
+	}
+
+	return ruleResults, findings, diagnostics
 }
 
 // reduceToChanged limits the rules with edge findings to the findings that touch the changed files.

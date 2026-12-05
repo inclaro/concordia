@@ -285,6 +285,33 @@ type runEnv struct {
 	t0        time.Time
 }
 
+type obligationsIn struct {
+	knownCheckIDs []string
+	indexInputs   []InputRef
+	environments  RunEnvironments
+	enforcement   EnforcementConfig
+	runCov        RunCoverage
+}
+
+type obligationsOut struct {
+	external             *ExternalEvaluation
+	cacheHits, conflicts int
+}
+
+type obligationsEvalIn struct {
+	state       *runState
+	files       *runFiles
+	obligations *obligationsIn
+	external    *ExternalEvaluation
+	scope       ScopeContext
+	runCov      RunCoverage
+}
+
+type obligationsEvalOut struct {
+	evaluated *evaluatedRun
+	runCov    RunCoverage
+}
+
 // checker holds the orchestration state while the remaining phases are extracted.
 type checker struct {
 	runEnv
@@ -294,26 +321,11 @@ type checker struct {
 	viewsIn
 	viewsOut
 	assuranceOut
-	// external is the assurance evidence of the run: the results of the rules of the families `effective-access`,
-	// `check-result`, and `assurance-claim`, and the verdicts of the checks of the controls (see external.go). nil: the
-	// workspace has no `assurance` key, so those rules are `unknown` and every check has no result.
-	external *ExternalEvaluation
-	// knownCheckIDs are the check identifiers that the result sources of the workspace define (the `check` of the
-	// check-result statements that `assurance.verification.results` matches). It is set before the policies are
-	// compiled: `require.checkResult` may name these and the `check-ids` of the controls, and no other check (CO-POL-005).
-	knownCheckIDs []string
+	obligationsOut
 	// trust is the boundary-crossing section of the run; nil when no node, relationship, or binding declares trust.
-	trust       *TrustResult
-	diags       []diag.Diagnostic
-	indexInputs []InputRef // the index result records that the run read
-	// environments is the environment selection of the run.
-	environments RunEnvironments
-	// enforcement is the enforcement setting of the run (`check.enforcement`, `check.rollback`).
-	enforcement EnforcementConfig
-	// runCov is the coverage section of the run, set before the rules are evaluated.
-	runCov RunCoverage
-	// cacheHits and conflicts are the counters that only the stage that sees them knows (see Observability).
-	cacheHits, conflicts int
+	trust *TrustResult
+	diags []diag.Diagnostic
+	obligationsIn
 }
 
 // newChecker gives the state of a run, or of a command that reads the inputs of a run.
@@ -534,28 +546,18 @@ func (c *checker) evaluateRun(ctx context.Context, state *runState) (*evaluatedR
 	}
 
 	// Predicate coverage, index results, the manifest cross-check, failed scopes and limits.
-	scope, runCov := c.buildScope(&coverageInput{wspace: state.wspace, state: state.frozen, evidence: state.evidence, bindings: &state.inp.bindings, workspaceFiles: files.workspaceFiles})
+	scope, runCov := c.runScopePhase(&coverageInput{wspace: state.wspace, state: state.frozen, evidence: state.evidence, bindings: &state.inp.bindings, workspaceFiles: files.workspaceFiles})
+	out, diagnostics, err := evaluateObligations(&c.runEnv, &obligationsEvalIn{
+		state: state, files: files, obligations: &c.obligationsIn, external: c.external, scope: scope, runCov: runCov,
+	})
+	c.diags = append(c.diags, diagnostics...)
 
-	if err := c.validateGuarantees(state, &scope); err != nil {
+	if err != nil {
 		return nil, err
 	}
 
-	reconcile := state.reconcileInput(files, effectiveMinimumCoverage(state.wspace, c.opts))
-	evaluated := &evaluatedRun{reconcile: reconcile}
-
-	evaluated.out = Evaluate(&EvaluateInput{
-		Plans:          state.inp.selected.Plans,
-		Snapshot:       Snapshot{Project: state.frozen.lead().ref.Project, GraphGeneration: state.frozen.generation},
-		Scope:          scope,
-		Typed:          state.typed,
-		Profile:        state.frozen.caps.Profile,
-		Enforcement:    c.enforcement,
-		ReconcileInput: reconcile,
-		External:       c.external,
-	})
-
-	c.finishCoverage(&runCov, &evaluated.out)
-	c.runCov = runCov
+	evaluated := out.evaluated
+	c.runCov = out.runCov
 
 	if err := c.evaluateFollowUps(ctx, state, evaluated); err != nil {
 		return nil, err
@@ -564,11 +566,30 @@ func (c *checker) evaluateRun(ctx context.Context, state *runState) (*evaluatedR
 	return evaluated, nil
 }
 
+func evaluateObligations(env *runEnv, input *obligationsEvalIn) (obligationsEvalOut, []diag.Diagnostic, error) {
+	state := input.state
+	if err := validateGuarantees(input.obligations, state, &input.scope); err != nil {
+		return obligationsEvalOut{}, nil, err
+	}
+
+	reconcile := state.reconcileInput(input.files, effectiveMinimumCoverage(state.wspace, env.opts))
+	evaluated := &evaluatedRun{reconcile: reconcile}
+	evaluated.out = Evaluate(&EvaluateInput{
+		Plans:    state.inp.selected.Plans,
+		Snapshot: Snapshot{Project: state.frozen.lead().ref.Project, GraphGeneration: state.frozen.generation},
+		Scope:    input.scope, Typed: state.typed, Profile: state.frozen.caps.Profile,
+		Enforcement: input.obligations.enforcement, ReconcileInput: reconcile, External: input.external,
+	})
+	diagnostics := finishCoverage(&input.runCov, &evaluated.out)
+
+	return obligationsEvalOut{evaluated: evaluated, runCov: input.runCov}, diagnostics, nil
+}
+
 // validateGuarantees checks that a mandatory rule has its guarantees; if one is absent the run gives no gate result
 // (CO-POL-018, exit 2).
-func (c *checker) validateGuarantees(rs *runState, scope *ScopeContext) error {
-	return c.enforcement.ValidateEnforcement(rs.inp.selected.Plans, &EnforcementGuarantees{
-		Environments: c.environments, Declared: declaredEnvironments(rs.wspace), Families: rs.frozen.caps.Families, Predicates: scope.Predicates,
+func validateGuarantees(input *obligationsIn, rs *runState, scope *ScopeContext) error {
+	return input.enforcement.ValidateEnforcement(rs.inp.selected.Plans, &EnforcementGuarantees{
+		Environments: input.environments, Declared: declaredEnvironments(rs.wspace), Families: rs.frozen.caps.Families, Predicates: scope.Predicates,
 		Authorities: authorityCount(rs.wspace), TrustAnchor: rs.wspace.Assessments != nil && rs.wspace.Assessments.TrustAnchor != nil,
 	})
 }

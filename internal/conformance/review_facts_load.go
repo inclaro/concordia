@@ -83,7 +83,7 @@ func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource
 		return nil, err
 	}
 
-	_, runCov := chk.buildScope(&coverageInput{wspace: wspace, state: state, evidence: evidence, bindings: &inp.bindings, workspaceFiles: workspaceFiles})
+	_, runCov := chk.runScopePhase(&coverageInput{wspace: wspace, state: state, evidence: evidence, bindings: &inp.bindings, workspaceFiles: workspaceFiles})
 
 	// The same helpers as `check`: the profile ID and the item digests go into approvals and the cache key.
 	profile := profileOf(&state.caps)

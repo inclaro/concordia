@@ -12,29 +12,29 @@ import (
 // lists the obligation results of its rules.
 const infrastructurePackID = "infrastructure"
 
+type traceIn struct {
+	workspace   *workspace.Workspace
+	model       *intent.ArchitectureModel
+	evidence    *observation.EvidenceQueryResult
+	bindingSet  *binding.Set
+	obligations *obligationsIn
+	bindings    []binding.Binding
+	rules       []RuleResult
+}
+
 // traceInput gathers what the deployment trace reads: the normalized evidence, the binding set, the model, the
 // declared and selected environments, the coverage records, and the obligation results of the `infrastructure` rules.
-func (c *checker) traceInput(
-	wspace *workspace.Workspace, inp *inputs, result *observation.EvidenceQueryResult, bindingSet *binding.Set, rules []RuleResult,
-) *deployment.Input {
+func traceInput(phase *traceIn) *deployment.Input {
+	wspace := phase.workspace
+
 	declared := make([]deployment.Environment, 0, len(wspace.Environments))
 	for i := range wspace.Environments {
 		declared = append(declared, deployment.Environment{ID: wspace.Environments[i].ID, Cluster: wspace.Environments[i].Cluster})
 	}
 
-	var model *intent.ArchitectureModel
-	if inp != nil {
-		model = inp.model
-	}
-
 	input := &deployment.Input{
-		Model: model, Evidence: result, BindingSet: bindingSet, Bindings: inp.bindings.Bindings, Declared: declared,
-		Selected: c.environments.Selected, Coverage: c.runCov.Predicates, Rules: ruleLinks(rules),
-	}
-
-	if c.assurance != nil {
-		input.Lineage = c.assurance.lineageStatus
-		input.Evaluated = c.assurance.evaluatedEnvironments(bindingSet)
+		Model: phase.model, Evidence: phase.evidence, BindingSet: phase.bindingSet, Bindings: phase.bindings, Declared: declared,
+		Selected: phase.obligations.environments.Selected, Coverage: phase.obligations.runCov.Predicates, Rules: ruleLinks(phase.rules),
 	}
 
 	return input

@@ -15,10 +15,9 @@ import (
 func TestFinishCoverageReportsMissingEndpointsWithADiagnostic(t *testing.T) {
 	t.Parallel()
 
-	c := &checker{}
 	cov := NewRunCoverage()
 
-	c.finishCoverage(&cov, &EvaluateOutput{Skipped: SkipCounts{EndpointMissing: 3, Unbound: 2}})
+	diagnostics := finishCoverage(&cov, &EvaluateOutput{Skipped: SkipCounts{EndpointMissing: 3, Unbound: 2}})
 
 	if cov.Skipped.EndpointMissing != 3 || cov.SkipReasons[SkipEndpointMissing] == "" {
 		t.Errorf("coverage = %+v", cov)
@@ -28,19 +27,18 @@ func TestFinishCoverageReportsMissingEndpointsWithADiagnostic(t *testing.T) {
 		t.Errorf("coverage = %+v", cov)
 	}
 
-	if len(c.diags) != 1 {
-		t.Fatalf("diagnostics = %+v", c.diags)
+	if len(diagnostics) != 1 {
+		t.Fatalf("diagnostics = %+v", diagnostics)
 	}
 
-	if c.diags[0].Code != diag.CON033 || c.diags[0].Message == "" {
-		t.Fatalf("diagnostics = %+v", c.diags)
+	if diagnostics[0].Code != diag.CON033 || diagnostics[0].Message == "" {
+		t.Fatalf("diagnostics = %+v", diagnostics)
 	}
 
-	clean := &checker{}
-	clean.finishCoverage(&cov, &EvaluateOutput{})
+	clean := finishCoverage(&cov, &EvaluateOutput{})
 
-	if len(clean.diags) != 0 {
-		t.Errorf("a run without missing endpoints has diagnostics: %+v", clean.diags)
+	if len(clean) != 0 {
+		t.Errorf("a run without missing endpoints has diagnostics: %+v", clean)
 	}
 }
 

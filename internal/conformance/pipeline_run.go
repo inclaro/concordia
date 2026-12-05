@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/inclaro/concordia/internal/assessment"
@@ -162,133 +161,13 @@ func (c *checker) runQualityPhase(input *qualityIn) error {
 	return err
 }
 
-// disposed holds the result of the exception registers.
-type disposed struct {
-	orphaned []string
-	resolved []string
-	applied  []AppliedWaiver
-	// scoped are the records of the scoped waivers. nil when the register has none.
-	scoped []ScopedWaiver
-}
+func (c *checker) runScopePhase(input *coverageInput) (ScopeContext, RunCoverage) {
+	input.selected = c.environments.Selected
+	out, diagnostics := buildScope(input)
+	c.indexInputs = append(c.indexInputs, out.indexInputs...)
+	c.diags = append(c.diags, diagnostics...)
 
-// applyDispositions sets the disposition of each finding. Only rules that gave a real
-// answer (pass or violation) can resolve a baseline entry or orphan a waiver.
-func (c *checker) applyDispositions(wspace *workspace.Workspace, inp *inputs, evaluated *EvaluateOutput, when time.Time) (*disposed, error) {
-	ran := ranRuleIDs(evaluated.RuleResults)
-	findings := evaluated.Findings
-	result := exceptions.ApplyDispositions(findingKeys(findings), inp.baseline, inp.scoped.applicable(inp.waivers), when, ran)
-
-	for i := range findings {
-		findings[i].Disposition = result.Assignments[i].Disposition
-
-		if ref := result.Assignments[i].Ref; ref != "" {
-			findings[i].DispositionRef = &ref
-		}
-	}
-
-	waiverByID := make(map[string]*exceptions.Waiver, len(inp.waivers))
-	for i := range inp.waivers {
-		waiverByID[inp.waivers[i].ID] = &inp.waivers[i]
-	}
-
-	orphaned := orphanedWaiverIDs(result.OrphanedWaivers, waiverByID, ran)
-
-	if err := c.noteExceptionDiagnostics(wspace, inp, &result, orphaned, waiverByID); err != nil {
-		return nil, err
-	}
-
-	return &disposed{
-		orphaned: orphaned, resolved: nonNilStrings(result.ResolvedBaselineEntries), applied: appliedWaivers(findings, waiverByID, when),
-		scoped: inp.scoped.records(inp.waivers, findings, when),
-	}, nil
-}
-
-// ranRuleIDs gives the IDs of the rules that gave a real answer.
-func ranRuleIDs(results []RuleResult) []string {
-	ran := []string{}
-
-	for i := range results {
-		if v := results[i].Verdict; v == VerdictPass || v == VerdictViolation {
-			ran = append(ran, results[i].RuleID)
-		}
-	}
-
-	return ran
-}
-
-func findingKeys(findings []Finding) []exceptions.Key {
-	keys := make([]exceptions.Key, len(findings))
-
-	for i := range findings {
-		keys[i] = exceptions.Key{
-			Fingerprint: findings[i].Fingerprint, RuleID: findings[i].RuleID,
-			Subject: findings[i].Subject, Environment: findings[i].Environment, ObligationID: findings[i].ObligationID,
-		}
-	}
-
-	return keys
-}
-
-// orphanedWaiverIDs keeps the orphaned waivers of the rules that ran.
-func orphanedWaiverIDs(ids []string, waiverByID map[string]*exceptions.Waiver, ran []string) []string {
-	orphaned := []string{}
-
-	for _, id := range ids {
-		if w := waiverByID[id]; w != nil && slices.Contains(ran, w.Rule) {
-			orphaned = append(orphaned, id)
-		}
-	}
-
-	return orphaned
-}
-
-func (c *checker) noteExceptionDiagnostics(
-	wspace *workspace.Workspace, inp *inputs, result *exceptions.Result, orphaned []string, waiverByID map[string]*exceptions.Waiver,
-) error {
-	waiversRel, err := waiversRelPath(wspace.Root, inp.waiversPath)
-	if err != nil {
-		return err
-	}
-
-	for _, d := range result.Diagnostics {
-		if d.Code != diag.EXC003 && d.Code != diag.EXC010 {
-			c.diags = append(c.diags, d)
-		}
-	}
-
-	c.diags = append(c.diags, orphanDiagnostics(orphaned, waiverByID, waiversRel)...)
-
-	return nil
-}
-
-// waiversRelPath gives the workspace-relative path of the waiver file, or "" when there is none.
-func waiversRelPath(root, waiversPath string) (string, error) {
-	if waiversPath == "" {
-		return "", nil
-	}
-
-	rel, err := fsutil.ToPosixRelative(root, waiversPath)
-	if err != nil {
-		return "", err
-	}
-
-	return rel, nil
-}
-
-// orphanDiagnostics gives one diagnostic per orphaned waiver, sourced at the waiver file when there is one.
-func orphanDiagnostics(orphaned []string, waiverByID map[string]*exceptions.Waiver, waiversRel string) []diag.Diagnostic {
-	out := make([]diag.Diagnostic, 0, len(orphaned))
-
-	for _, id := range orphaned {
-		d := exceptions.OrphanDiagnostic(waiverByID[id])
-		if waiversRel != "" {
-			d.Source = &diag.Source{URI: waiversRel}
-		}
-
-		out = append(out, d)
-	}
-
-	return out
+	return out.scope, out.runCov
 }
 
 // buildRun applies the dispositions and assembles the result.
@@ -297,14 +176,22 @@ func (c *checker) buildRun(
 ) (*Run, error) {
 	opts := c.opts
 
-	exc, err := c.applyDispositions(wspace, inp, evaluated, startedAt)
+	exc, diagnostics, err := applyDispositions(&dispositionsIn{
+		baseline: inp.baseline, scoped: inp.scoped, evaluated: evaluated, root: wspace.Root,
+		waiversPath: inp.waiversPath, waivers: inp.waivers, when: startedAt,
+	})
+	c.diags = append(c.diags, diagnostics...)
+
 	if err != nil {
 		return nil, err
 	}
 
-	ruleResults, findings := c.reduceToChangedFiles(state, evaluated.RuleResults, evaluated.Findings)
-	failOn := c.effectiveFailOn(wspace)
-	controls, summary := c.controlsAndSummary(inp.selected.Controls, ruleResults, findings, failOn, c.effectiveUnknown(wspace))
+	ruleResults, findings, diagnostics := reduceToChangedFiles(state, evaluated.RuleResults, evaluated.Findings)
+	c.diags = append(c.diags, diagnostics...)
+	controls, summary := controlsAndSummary(&controlsSummaryIn{
+		external: c.external, enforcement: &c.enforcement, controls: inp.selected.Controls, rules: ruleResults, findings: findings,
+		failOn: c.effectiveFailOn(wspace), unknownPolicy: c.effectiveUnknown(wspace), unknownOverride: c.opts.Unknown,
+	})
 
 	runInputs, err := c.runInputs(wspace, inp, result.QueryPlanDigest)
 	if err != nil {
@@ -353,7 +240,16 @@ func (c *checker) buildRun(
 		Observability:  observabilityOf(result, &c.runCov, c.conflicts+occurrenceConflicts(evaluated.RuleResults), c.cacheHits),
 	}
 
-	run.DeploymentTrace = *deployment.BuildTrace(c.traceInput(wspace, inp, result, bindingSet, evaluated.RuleResults))
+	trace := traceInput(&traceIn{
+		workspace: wspace, model: inp.model, evidence: result, bindingSet: bindingSet,
+		obligations: &c.obligationsIn, bindings: inp.bindings.Bindings, rules: evaluated.RuleResults,
+	})
+	if c.assurance != nil {
+		trace.Lineage = c.assurance.lineageStatus
+		trace.Evaluated = c.assurance.evaluatedEnvironments(bindingSet)
+	}
+
+	run.DeploymentTrace = *deployment.BuildTrace(trace)
 	run.Areas.DeploymentTrace = areaOfTrace(&run.DeploymentTrace)
 
 	c.attachRunExtras(run, wspace, findings)
@@ -366,31 +262,6 @@ func (c *checker) buildRun(
 	run.Summary.ResultDigest = sum
 
 	return run, nil
-}
-
-// reduceToChangedFiles keeps the rules and findings of the changed files when the run is a `--changed` run, and
-// notes the rules of full scope and the empty change set. Without a change set it returns its input.
-func (c *checker) reduceToChangedFiles(state *frozen, ruleResults []RuleResult, findings []Finding) ([]RuleResult, []Finding) {
-	if state.changed == nil {
-		return ruleResults, findings
-	}
-
-	set := make(map[string]struct{}, len(state.changed.Files))
-	for _, f := range state.changed.Files {
-		set[f] = struct{}{}
-	}
-
-	ruleResults, findings = reduceToChanged(ruleResults, findings, set)
-
-	if full := fullScopeRules(ruleResults); len(full) > 0 {
-		c.diags = append(c.diags, diag.New(diag.CON027, diag.Params{"rules": strings.Join(full, ", ")}))
-	}
-
-	if len(set) == 0 {
-		c.diags = append(c.diags, diag.New(diag.CON029, nil))
-	}
-
-	return ruleResults, findings
 }
 
 // attachRunExtras adds the views, the decisions, the trust, the assurance and the review to the run and settles
@@ -445,64 +316,12 @@ func runProjectsOf(state *frozen) []RunProject {
 	return projects
 }
 
-// summarize counts the rules and findings of the run and records the active rollback, if any.
-func (c *checker) summarize(rules []RuleResult, findings []Finding, failOn diag.Severity, unknownPolicy policy.UnknownDisposition) RunSummary {
-	summary := Summarize(rules, findings, failOn, unknownPolicy)
-	summary.Rollback = c.enforcement.Rollback
-
-	return summary
-}
-
 func nonNilDiagnostics(list []diag.Diagnostic) []diag.Diagnostic {
 	if list == nil {
 		return []diag.Diagnostic{}
 	}
 
 	return list
-}
-
-func appliedWaivers(findings []Finding, waiverByID map[string]*exceptions.Waiver, when time.Time) []AppliedWaiver {
-	ids := usedWaiverIDs(findings, waiverByID)
-	out := make([]AppliedWaiver, 0, len(ids))
-
-	for _, id := range ids {
-		w := waiverByID[id]
-		state := waiverStateExpired
-
-		if exceptions.IsWaiverActive(w, when) {
-			state = waiverStateActive
-		}
-
-		out = append(out, AppliedWaiver{
-			ID: w.ID, Rule: w.Rule, Finding: w.Finding, Owner: w.Owner, Reason: w.Reason,
-			Issue: w.Issue, Expires: w.Expires, State: state,
-		})
-	}
-
-	return out
-}
-
-// usedWaiverIDs gives the sorted IDs of the known waivers that the findings reference.
-func usedWaiverIDs(findings []Finding, waiverByID map[string]*exceptions.Waiver) []string {
-	used := map[string]struct{}{}
-
-	for i := range findings {
-		ref := findings[i].DispositionRef
-		if ref == nil || waiverByID[*ref] == nil {
-			continue
-		}
-
-		used[*ref] = struct{}{}
-	}
-
-	ids := make([]string, 0, len(used))
-	for id := range used {
-		ids = append(ids, id)
-	}
-
-	slices.SortFunc(ids, compareStrings)
-
-	return ids
 }
 
 func (c *checker) runInputs(wspace *workspace.Workspace, inp *inputs, queryPlanDigest string) (RunInputs, error) {
