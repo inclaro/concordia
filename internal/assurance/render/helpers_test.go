@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/digest"
 	"github.com/inclaro/concordia/internal/procexec"
@@ -90,7 +91,7 @@ func fakeRenderer(t *testing.T, body string) (string, render.Pin) {
 }
 
 // locator gives a Locator that finds the given programs and nothing else.
-func locator(found map[string]string) render.Locator {
+func locator(found map[string]string) renderer.Locator {
 	return func(name string) (string, error) {
 		if p, ok := found[name]; ok {
 			return p, nil
@@ -137,7 +138,7 @@ func (r *recorder) renders() [][]string {
 }
 
 // forbidden is a Runner that fails the test when it is called.
-func forbidden(t *testing.T) render.Runner {
+func forbidden(t *testing.T) renderer.Runner {
 	t.Helper()
 
 	return func(_ context.Context, name string, args []string, _ procexec.Options) (procexec.Result, error) {
@@ -194,7 +195,7 @@ func kustomizeSource(env, path string) *workspace.RenderSource {
 }
 
 // fakeOptions renders src with a fake renderer for its tool.
-func fakeOptions(t *testing.T, root string, src *workspace.RenderSource, body string, run render.Runner) *render.Options {
+func fakeOptions(t *testing.T, root string, src *workspace.RenderSource, body string, run renderer.Runner) *render.Options {
 	t.Helper()
 
 	exe, pin := fakeRenderer(t, body)

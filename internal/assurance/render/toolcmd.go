@@ -1,7 +1,6 @@
 package render
 
 import (
-	"os/exec"
 	"slices"
 
 	"github.com/inclaro/concordia/internal/canonjson"
@@ -10,8 +9,6 @@ import (
 
 // GapInvalidSource is a declared source whose values cannot be passed safely to the renderer.
 const GapInvalidSource = "invalid-source"
-
-func lookPath(name string) (string, error) { return exec.LookPath(name) }
 
 func sortStrings(list []string) { slices.SortFunc(list, canonjson.CompareUTF16) }
 

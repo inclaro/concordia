@@ -17,6 +17,7 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/plan"
 	"github.com/inclaro/concordia/internal/assurance/quality"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/assurance/statement"
 	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/canonjson"
@@ -35,7 +36,7 @@ type loader struct {
 	opts     *Options
 	cfg      *workspace.Assurance
 	getenv   func(string) string
-	run      render.Runner
+	run      renderer.Runner
 	verifier *statement.Verifier
 	// abs holds the resolved OS path of each statement file that was read, by workspace-relative path: cosign needs a
 	// file path.

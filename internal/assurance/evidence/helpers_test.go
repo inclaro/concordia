@@ -17,6 +17,7 @@ import (
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/evidence"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/assurance/statement"
 	"github.com/inclaro/concordia/internal/digest"
 	"github.com/inclaro/concordia/internal/procexec"
@@ -180,7 +181,7 @@ func options(root string, cfg *workspace.Assurance, cosignExe string) *evidence.
 }
 
 // forbiddenRun fails the test when a program starts.
-func forbiddenRun(t *testing.T) render.Runner {
+func forbiddenRun(t *testing.T) renderer.Runner {
 	t.Helper()
 
 	return func(_ context.Context, name string, _ []string, _ procexec.Options) (procexec.Result, error) {
@@ -201,7 +202,7 @@ func (c *countingRun) run(ctx context.Context, name string, args []string, opts 
 
 // fakeRenderer writes a renderer script. It answers `version` with v4.3.0 and prints body for any other call, and gives
 // the Options pin of the script and the locator that finds it as `helm`.
-func fakeRenderer(t *testing.T, body string) (render.Locator, render.Pins) {
+func fakeRenderer(t *testing.T, body string) (renderer.Locator, render.Pins) {
 	t.Helper()
 
 	if runtime.GOOS == "windows" {

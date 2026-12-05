@@ -34,6 +34,7 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/plan"
 	"github.com/inclaro/concordia/internal/assurance/quality"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/assurance/statement"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/cosign"
@@ -78,9 +79,9 @@ type Options struct {
 	Pins render.Pins
 	// Run starts programs for the renderers and the cosign version probe; the default is procexec.Run. cosign
 	// verification itself starts through internal/cosign.
-	Run render.Runner
+	Run renderer.Runner
 	// Locate finds the renderers and bubblewrap; the default is the lookup of `lock update` and `doctor`.
-	Locate render.Locator
+	Locate renderer.Locator
 	// Getenv reads COSIGN, the override of the cosign executable; the default is os.Getenv.
 	Getenv func(string) string
 	// Root is the absolute workspace root (an OS path). Every declared path is read below it.
@@ -216,7 +217,7 @@ type Toolchain struct {
 	// Cosign is the version of the cosign that verified at least one statement, "" when cosign never started.
 	Cosign string
 	// Renderers are the identities of the renderers that rendered a source, sorted by name.
-	Renderers []render.Identity
+	Renderers []renderer.Identity
 }
 
 // Evidence is everything the declared inputs say, loaded once. Every list is sorted with canonjson.CompareUTF16, so
@@ -321,7 +322,7 @@ func Load(ctx context.Context, opts *Options) (*Evidence, error) {
 		Observations: []Statement{}, CheckResults: []verdict.Admitted{}, CheckOutcomes: []CheckOutcome{},
 		CheckIDs: []string{}, Measurements: []quality.Measurement{}, Statements: []StatementSummary{},
 		Persisted: []statement.Persisted{}, Globs: []Glob{}, Diagnostics: []diag.Diagnostic{},
-		Toolchain:    Toolchain{Renderers: []render.Identity{}},
+		Toolchain:    Toolchain{Renderers: []renderer.Identity{}},
 		ClaimsDigest: claims.Default().Digest(),
 	}
 
@@ -379,7 +380,7 @@ func (l *loader) finish(ctx context.Context) {
 		return compareKeys([]string{a.Kind, a.Pattern}, []string{b.Kind, b.Pattern})
 	})
 
-	slices.SortFunc(out.Toolchain.Renderers, func(a, b render.Identity) int {
+	slices.SortFunc(out.Toolchain.Renderers, func(a, b renderer.Identity) int {
 		return compareKeys([]string{a.Name, a.Version, a.SHA256}, []string{b.Name, b.Version, b.SHA256})
 	})
 	out.Toolchain.Renderers = slices.Compact(out.Toolchain.Renderers)

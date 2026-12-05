@@ -1,4 +1,4 @@
-package render
+package renderer
 
 import (
 	"os"
@@ -6,11 +6,11 @@ import (
 	"runtime"
 )
 
-// childEnv is the whole environment of a renderer process (design D4 layer 3). It is built up from a short list
+// ChildEnv is the whole environment of a renderer process (design D4 layer 3). It is built up from a short list
 // and does not copy the environment of Concordia, so proxies, `KUBECONFIG`, `HELM_*`, `XDG_*`, cloud credentials,
 // and tokens cannot reach the renderer. HOME and the cache, config, data, and temporary directories point into
 // home, a directory that Concordia creates and removes.
-func childEnv(home string) []string {
+func ChildEnv(home string) []string {
 	env := []string{
 		"HOME=" + home,
 		"TMPDIR=" + filepath.Join(home, "tmp"),

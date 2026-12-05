@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/diag"
 )
 
@@ -41,7 +42,7 @@ func TestResolveRendererWithMatchingPin(t *testing.T) {
 	}
 
 	// The run manifest records name, version, and digest.
-	if want := (render.Identity{Name: "helm", Version: "v4.3.0", SHA256: pin.SHA256}); id != want {
+	if want := (renderer.Identity{Name: "helm", Version: "v4.3.0", SHA256: pin.SHA256}); id != want {
 		t.Errorf("identity = %+v, want %+v", id, want)
 	}
 
@@ -92,7 +93,7 @@ func TestResolveRendererToolchainErrors(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		locate render.Locator
+		locate renderer.Locator
 		pins   render.Pins
 		want   []string
 	}{
@@ -137,7 +138,7 @@ func TestIdentifyReadsRealToolVersion(t *testing.T) {
 		t.Skip("helm is not installed")
 	}
 
-	id, err := render.Identify(context.Background(), nil, "helm", exe)
+	id, err := renderer.Identify(context.Background(), nil, "helm", exe)
 	if err != nil {
 		t.Fatalf("Identify: %v", err)
 	}

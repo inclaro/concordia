@@ -9,7 +9,7 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/claims"
 	"github.com/inclaro/concordia/internal/assurance/evidence"
 	"github.com/inclaro/concordia/internal/assurance/quality"
-	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
@@ -125,7 +125,7 @@ func (c *checker) loadAssuranceEvidence(ctx context.Context, wspace *workspace.W
 
 	found, err := evidence.Load(ctx, &evidence.Options{
 		Assurance: cfg, Environments: environments, Pins: evidence.PinsFromLock(lock), Root: wspace.Root,
-		Context: loadCtx, DeferScenarios: true, RenderTwice: renderTwice, Getenv: getenv, Locate: render.LocatorWith(getenv),
+		Context: loadCtx, DeferScenarios: true, RenderTwice: renderTwice, Getenv: getenv, Locate: renderer.LocatorWith(getenv),
 	})
 	if err != nil {
 		return err //nolint:wrapcheck // a *evidence.ConfigError, a toolchain *diag.Error, or the context error of an interrupted run.

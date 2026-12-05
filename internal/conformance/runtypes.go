@@ -1,7 +1,7 @@
 package conformance
 
 import (
-	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/deployment"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/intent"
@@ -156,7 +156,7 @@ type AssuranceToolchain struct {
 	// declares no provenance.
 	TrustContractDigest string `json:"trustContractDigest,omitempty"`
 	// Renderers are the renderers that rendered a source, sorted by name.
-	Renderers []render.Identity `json:"renderers"`
+	Renderers []renderer.Identity `json:"renderers"`
 	// Evaluators are the effective-policy evaluators that an environment enables, with their contract digests.
 	Evaluators []EvaluatorIdentity `json:"evaluators"`
 }

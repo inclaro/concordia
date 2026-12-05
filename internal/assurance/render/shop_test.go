@@ -10,6 +10,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -274,7 +275,7 @@ func TestShopRealRenderers(t *testing.T) {
 func checkRealShop(t *testing.T, tc shopCase, exe string) {
 	t.Helper()
 
-	id, err := render.Identify(context.Background(), nil, tc.src.Tool, exe)
+	id, err := renderer.Identify(context.Background(), nil, tc.src.Tool, exe)
 	if err != nil {
 		t.Fatalf("%s: Identify: %v", tc.name, err)
 	}

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/inclaro/concordia/internal/assurance"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/procexec"
 	"github.com/inclaro/concordia/internal/workspace"
@@ -21,9 +22,9 @@ type Options struct {
 	// Pins are the renderer pins of the lockfile.
 	Pins Pins
 	// Run starts programs; the default is procexec.Run.
-	Run Runner
+	Run renderer.Runner
 	// Locate finds programs; the default is exec.LookPath.
-	Locate Locator
+	Locate renderer.Locator
 	// Root is the workspace root (an OS path). Every declared path is read below it.
 	Root string
 	// Cluster is the cluster or context declared for the environment, empty when none is declared.
@@ -244,7 +245,7 @@ func renderTool(ctx context.Context, opts *Options, res *Result, bld *builder) e
 	maxBuffer := int(min(opts.Limits.MaxOutputBytes, int64(^uint(0)>>1)))
 
 	out, runErr := opts.Run(ctx, runName, runArgs, procexec.Options{
-		Dir: work.in, Env: childEnv(work.home), Timeout: opts.Limits.Timeout, MaxBuffer: maxBuffer,
+		Dir: work.in, Env: renderer.ChildEnv(work.home), Timeout: opts.Limits.Timeout, MaxBuffer: maxBuffer,
 	})
 
 	switch {

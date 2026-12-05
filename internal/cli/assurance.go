@@ -12,7 +12,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/evidence"
-	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/diag"
@@ -105,7 +105,7 @@ type validateDocument struct {
 	SchemaVersion string                `json:"schemaVersion"`
 	Inputs        []validateInput       `json:"inputs"`
 	Environments  []validateEnvironment `json:"environments"`
-	Renderers     []render.Identity     `json:"renderers"`
+	Renderers     []renderer.Identity   `json:"renderers"`
 	// Candidates are the test associations of the last check run: candidates for a check, never evidence.
 	Candidates []conformance.TestCandidate `json:"candidates"`
 	// CandidatesFrom is the workspace-relative results file the candidates were read from; empty when there are none.
@@ -178,9 +178,9 @@ func newValidateDocument(loaded *evidence.Evidence) validateDocument {
 		return canonjson.CompareUTF16(a.Environment+"\x00"+a.Path, b.Environment+"\x00"+b.Path)
 	})
 
-	renderers := slices.CompactFunc(slices.Clone(loaded.Toolchain.Renderers), func(a, b render.Identity) bool { return a == b })
+	renderers := slices.CompactFunc(slices.Clone(loaded.Toolchain.Renderers), func(a, b renderer.Identity) bool { return a == b })
 	if renderers == nil {
-		renderers = []render.Identity{}
+		renderers = []renderer.Identity{}
 	}
 
 	return validateDocument{

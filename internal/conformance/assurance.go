@@ -7,7 +7,7 @@ import (
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/claims"
 	"github.com/inclaro/concordia/internal/assurance/evidence"
-	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/policy"
@@ -119,7 +119,7 @@ func renderedEntries(ev *evidence.Evidence) []RenderedEntry {
 		}
 
 		if res.Renderer != nil {
-			// render.Identity carries the digest in the repository form `sha256:<hex>` (digest.OfFile).
+			// renderer.Identity carries the digest in the repository form `sha256:<hex>` (digest.OfFile).
 			entry.ToolVersion, entry.RendererDigest = res.Renderer.Version, res.Renderer.SHA256
 		}
 
@@ -220,13 +220,13 @@ func (c *checker) applyAssurance(run *Run) {
 
 	// The loader keeps one identity per rendered source; the toolchain lists each renderer once, sorted by name.
 	renderers := slices.Clone(state.ev.Toolchain.Renderers)
-	slices.SortFunc(renderers, func(a, b render.Identity) int {
+	slices.SortFunc(renderers, func(a, b renderer.Identity) int {
 		return cmp.Or(canonjson.CompareUTF16(a.Name, b.Name), canonjson.CompareUTF16(a.Version, b.Version), canonjson.CompareUTF16(a.SHA256, b.SHA256))
 	})
 
 	renderers = slices.Compact(renderers)
 	if renderers == nil {
-		renderers = []render.Identity{}
+		renderers = []renderer.Identity{}
 	}
 
 	run.Toolchain.Assurance = &AssuranceToolchain{

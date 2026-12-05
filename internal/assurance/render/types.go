@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/inclaro/concordia/internal/assurance"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/redact"
@@ -26,14 +27,6 @@ const (
 	ToolHelm      = "helm"
 	ToolKustomize = "kustomize"
 )
-
-// Identity is the identity of a renderer executable: the run manifest and the lockfile pin record it.
-type Identity struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	// SHA256 is the digest of the executable in the repository form `sha256:<hex>` (digest.OfFile).
-	SHA256 string `json:"sha256"`
-}
 
 // Pin is the lockfile pin of one renderer (`resolved.renderers.<tool>`): version and executable digest.
 type Pin struct {
@@ -404,8 +397,8 @@ type Result struct {
 	// Level is the evidence level: always `rendered-or-evaluated`.
 	Level string `json:"level"`
 	// Renderer is nil for plain manifests.
-	Renderer    *Identity `json:"renderer,omitempty"`
-	Confinement string    `json:"confinement"`
+	Renderer    *renderer.Identity `json:"renderer,omitempty"`
+	Confinement string             `json:"confinement"`
 	// InputDigest is the digest of the declared inputs that were read and the source settings.
 	InputDigest string `json:"inputDigest,omitempty"`
 	// OutputDigest is the digest of the redacted canonical resource set. Empty when the coverage is failed.

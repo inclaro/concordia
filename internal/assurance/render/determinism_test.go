@@ -8,6 +8,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -112,7 +113,7 @@ func TestRealRandomTemplate(t *testing.T) {
 		t.Skip("helm is not installed")
 	}
 
-	id, err := render.Identify(context.Background(), nil, "helm", exe)
+	id, err := renderer.Identify(context.Background(), nil, "helm", exe)
 	if err != nil {
 		t.Fatal(err)
 	}

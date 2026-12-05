@@ -9,7 +9,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/evidence"
-	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -86,7 +86,7 @@ func TestCanceledContextReturnsTheContextError(t *testing.T) {
 }
 
 // renderIdentities lists the renderers of the toolchain as name@version.
-func renderIdentities(renderers []render.Identity) []string {
+func renderIdentities(renderers []renderer.Identity) []string {
 	out := make([]string, 0, len(renderers))
 	for _, r := range renderers {
 		out = append(out, r.Name+"@"+r.Version)

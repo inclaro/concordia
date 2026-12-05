@@ -11,6 +11,7 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/evaluate/netpol"
 	"github.com/inclaro/concordia/internal/assurance/evidence"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/policy"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -293,7 +294,7 @@ func TestCheckOutcomesLeaveOutExcludedEnvironments(t *testing.T) {
 	}
 }
 
-// The renderer digest of `assurance.rendered` keeps the one `sha256:` prefix that render.Identity carries, so the
+// The renderer digest of `assurance.rendered` keeps the one `sha256:` prefix that renderer.Identity carries, so the
 // entry matches the `rendererDigest` schema pattern.
 func TestRenderedEntryKeepsTheRendererDigest(t *testing.T) {
 	t.Parallel()
@@ -302,7 +303,7 @@ func TestRenderedEntryKeepsTheRendererDigest(t *testing.T) {
 
 	ev := &evidence.Evidence{Renders: []*render.Result{{
 		Environment: "production", Tool: "helm", Path: "deploy/chart", Coverage: assurance.CoverageComplete,
-		Renderer: &render.Identity{Name: "helm", Version: "v4.3.1", SHA256: sum},
+		Renderer: &renderer.Identity{Name: "helm", Version: "v4.3.1", SHA256: sum},
 	}}}
 
 	entries := renderedEntries(ev)
@@ -315,17 +316,17 @@ func TestRenderedEntryKeepsTheRendererDigest(t *testing.T) {
 func TestToolchainListsEachRendererOnce(t *testing.T) {
 	t.Parallel()
 
-	helm := render.Identity{Name: "helm", Version: "v4.3.1", SHA256: "sha256:" + strings.Repeat("1", 64)}
-	kustomize := render.Identity{Name: "kustomize", Version: "v5.8.3", SHA256: "sha256:" + strings.Repeat("2", 64)}
+	helm := renderer.Identity{Name: "helm", Version: "v4.3.1", SHA256: "sha256:" + strings.Repeat("1", 64)}
+	kustomize := renderer.Identity{Name: "kustomize", Version: "v5.8.3", SHA256: "sha256:" + strings.Repeat("2", 64)}
 
 	ev := &evidence.Evidence{}
-	ev.Toolchain.Renderers = []render.Identity{kustomize, helm, helm}
+	ev.Toolchain.Renderers = []renderer.Identity{kustomize, helm, helm}
 
 	c := &checker{assurance: &assuranceRun{cfg: &workspace.Assurance{}, ev: ev, report: newAssuranceReport()}}
 	run := &Run{}
 	c.applyAssurance(run)
 
-	if got := run.Toolchain.Assurance.Renderers; !slices.Equal(got, []render.Identity{helm, kustomize}) {
+	if got := run.Toolchain.Assurance.Renderers; !slices.Equal(got, []renderer.Identity{helm, kustomize}) {
 		t.Errorf("renderers = %+v, want helm then kustomize, once each", got)
 	}
 }

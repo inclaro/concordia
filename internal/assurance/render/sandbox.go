@@ -3,7 +3,9 @@ package render
 import (
 	"context"
 	"runtime"
+	"time"
 
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/procexec"
 )
@@ -26,11 +28,13 @@ type sandboxSpec struct {
 var systemBinds = []string{usrDir, binDir, "/sbin", libDir, lib64Dir}
 
 const (
-	binDir    = "/bin"
-	usrDir    = "/usr"
-	libDir    = "/lib"
-	lib64Dir  = "/lib64"
-	roBindTry = "--ro-bind-try"
+	binDir                = "/bin"
+	usrDir                = "/usr"
+	libDir                = "/lib"
+	lib64Dir              = "/lib64"
+	roBindTry             = "--ro-bind-try"
+	sandboxProbeTimeout   = 30 * time.Second
+	sandboxProbeMaxBuffer = 1 << 20
 )
 
 // bwrapArgs builds the bubblewrap arguments that run command in the sandbox (design D4 layer 7): a new network
@@ -61,7 +65,7 @@ func bwrapArgs(spec sandboxSpec, command []string) []string {
 
 // findSandbox says whether the OS sandbox can be used: Linux, bubblewrap found, and a trial run with the same
 // namespaces succeeds (user namespaces may be disabled). It gives the bubblewrap path.
-func findSandbox(ctx context.Context, run Runner, locate Locator) (string, bool) {
+func findSandbox(ctx context.Context, run renderer.Runner, locate renderer.Locator) (string, bool) {
 	if runtime.GOOS != "linux" {
 		return "", false
 	}
@@ -75,7 +79,7 @@ func findSandbox(ctx context.Context, run Runner, locate Locator) (string, bool)
 		"--unshare-net", "--unshare-pid", roBindTry, usrDir, usrDir, roBindTry, binDir, binDir,
 		roBindTry, libDir, libDir, roBindTry, lib64Dir, lib64Dir, "--proc", "/proc", "--dev", "/dev", "--",
 		binDir + "/sh", "-c", "exit 0",
-	}, procexec.Options{Timeout: probeTimeout, MaxBuffer: probeMaxBuffer, Env: []string{"PATH=/usr/bin:" + binDir}})
+	}, procexec.Options{Timeout: sandboxProbeTimeout, MaxBuffer: sandboxProbeMaxBuffer, Env: []string{"PATH=/usr/bin:" + binDir}})
 	if err != nil || res.Code != 0 || res.TimedOut {
 		return "", false
 	}

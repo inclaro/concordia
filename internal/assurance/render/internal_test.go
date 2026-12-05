@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -238,7 +239,7 @@ func TestChildEnvHasNoAmbientVariables(t *testing.T) {
 		t.Setenv(name, "ambient-"+name)
 	}
 
-	for _, entry := range childEnv("/tmp/home") {
+	for _, entry := range renderer.ChildEnv("/tmp/home") {
 		if strings.Contains(entry, "ambient-") {
 			t.Errorf("the ambient environment reached the child: %s", entry)
 		}
