@@ -87,6 +87,8 @@ type FreshnessInput struct {
 	Inputs *Inputs
 	Git    workspace.GitPort
 	Tools  *Tools
+	// Snapshot is the state already computed for this view and inputs; nil computes it on demand.
+	Snapshot *Snapshot
 	// ToolVersion is the Concordia version. It is provenance: it is not compared with the manifest.
 	ToolVersion string
 }
@@ -169,7 +171,15 @@ func (r *freshnessRun) check(ctx context.Context) FreshnessResult {
 
 	r.revision = revision
 
-	generated, err := Generate(r.in.Inputs, view)
+	snap := r.in.Snapshot
+	if snap == nil {
+		snap, err = SnapshotOf(r.in.Inputs, view)
+		if err != nil {
+			return r.finish(StatusError, ReasonGeneratorFailed+": "+err.Error())
+		}
+	}
+
+	generated, err := Generate(r.in.Inputs, view, snap)
 	if err != nil {
 		return r.finish(StatusError, ReasonGeneratorFailed+": "+err.Error())
 	}

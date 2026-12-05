@@ -45,7 +45,12 @@ func testInputs(t *testing.T, protocol string, defs ...views.Definition) *views.
 func generate(t *testing.T, in *views.Inputs, view *views.Definition) *views.Generated {
 	t.Helper()
 
-	g, err := views.Generate(in, view)
+	snap, err := views.SnapshotOf(in, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := views.Generate(in, view, snap)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,14 +359,14 @@ func TestParseManifestIsStrict(t *testing.T) {
 	}
 }
 
-func TestGenerateNeedsObservedEvidenceForAnObservedComparison(t *testing.T) {
+func TestSnapshotNeedsObservedEvidenceForAnObservedComparison(t *testing.T) {
 	t.Parallel()
 
 	view := containerView("payments-container")
 	in := testInputs(t, "HTTPS", view)
 	in.Observed = nil
 
-	if _, err := views.Generate(in, &in.Workspace.Views[0]); err == nil {
+	if _, err := views.SnapshotOf(in, &in.Workspace.Views[0]); err == nil {
 		t.Fatal("a view that compares against the observed graph was generated with no evidence")
 	}
 
@@ -369,9 +374,7 @@ func TestGenerateNeedsObservedEvidenceForAnObservedComparison(t *testing.T) {
 	declared.Comparison = &views.Comparison{Against: []string{workspace.CompareDeclared}}
 	in.Workspace.Views = []views.Definition{declared}
 
-	if _, err := views.Generate(in, &in.Workspace.Views[0]); err != nil {
-		t.Fatalf("a declared-only view needs no evidence: %v", err)
-	}
+	generate(t, in, &in.Workspace.Views[0])
 }
 
 // The path of the manifest of a view and the files that Concordia writes for it.

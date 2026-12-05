@@ -239,7 +239,12 @@ func (r *vcRepo) generated(t *testing.T, id string) (generated *views.Generated,
 
 	view := r.view(t, id)
 
-	g, err := views.Generate(r.inputs, view)
+	snap, err := views.SnapshotOf(r.inputs, view)
+	if err != nil {
+		t.Fatalf("snapshot %s: %v", id, err)
+	}
+
+	g, err := views.Generate(r.inputs, view, snap)
 	if err != nil {
 		t.Fatalf("generate %s: %v", id, err)
 	}

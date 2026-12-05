@@ -17,10 +17,10 @@ type Snapshot struct {
 	Model    *Projection
 	Observed *Projection
 	Digests  Digests
-	// Placements and Coverage are the placement records and the predicate coverage of the run that a deployment
-	// view reads. They are empty when the inputs have no observed evidence.
+	// Placements are the placement records for a deployment view, empty for other kinds or no observed evidence.
 	Placements deployment.PlacementSet
-	Coverage   []observation.PredicateCoverage
+	// Coverage is the predicate coverage of the run, empty when the inputs have no observed evidence.
+	Coverage []observation.PredicateCoverage
 }
 
 // SnapshotOf builds the projections and the digests of a view from the inputs of a run. It runs no tool and
@@ -34,8 +34,10 @@ func SnapshotOf(inputs *Inputs, view *Definition) (*Snapshot, error) {
 	out := &Snapshot{}
 
 	if inputs.Observed != nil {
-		out.Placements = deployment.Placements(inputs.Observed.Evidence, &inputs.Observed.Reconcile.BindingSet, inputs.Bindings, environmentsOf(inputs.Workspace), inputs.Model)
 		out.Coverage = inputs.Observed.Coverage
+		if view.Kind == KindDeployment {
+			out.Placements = deployment.Placements(inputs.Observed.Evidence, &inputs.Observed.Reconcile.BindingSet, inputs.Bindings, environmentsOf(inputs.Workspace), inputs.Model)
+		}
 	}
 
 	modelInput := &ModelInput{Model: inputs.Model, Bindings: inputs.Bindings}

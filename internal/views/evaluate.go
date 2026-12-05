@@ -42,7 +42,7 @@ func Evaluate(ctx context.Context, input *conformance.ViewEvalInput) (*conforman
 
 		res := outcome{View: view}
 		res.Presence = CheckPresence(ctx, &PresenceInput{View: view, Git: input.Git, Root: wsp.Root, IndexedPaths: indexed})
-		res.Freshness = CheckFreshness(ctx, &FreshnessInput{View: view, Inputs: inputs, Git: input.Git, Tools: tools, ToolVersion: input.ToolVersion})
+		res.Freshness = CheckFreshness(ctx, &FreshnessInput{View: view, Inputs: inputs, Snapshot: snap, Git: input.Git, Tools: tools, ToolVersion: input.ToolVersion})
 		res.Correspondence = Correspond(&CorrespondenceInput{
 			View: view, Declared: snap.Model, Observed: snap.Observed, Evidence: evidence, Model: inputs.Model,
 			ImageDigest: committedImageDigest(ctx, input.Git, view), Freshness: res.Freshness.Status, Bindings: inputs.Bindings,

@@ -80,16 +80,12 @@ type Generated struct {
 // DSLDigest is the digest of the DSL bytes.
 func (g *Generated) DSLDigest() string { return digest.OfBytes(g.DSL) }
 
-// Generate builds a generated view in memory: the projections, the digests and the DSL. It does not run the
-// Structurizr CLI (see RenderExports) and writes nothing.
-func Generate(inputs *Inputs, view *Definition) (*Generated, error) {
+// Generate builds a generated view in memory from its snapshot and inputs: the projections, the digests and the DSL.
+// The snapshot must come from SnapshotOf for these inputs and view. It does not run the Structurizr CLI
+// (see RenderExports) and writes nothing.
+func Generate(inputs *Inputs, view *Definition, snap *Snapshot) (*Generated, error) {
 	if view.Origin != OriginGenerated || view.Output == nil {
 		return nil, fmt.Errorf("view %s is not a generated view", view.ID)
-	}
-
-	snap, err := SnapshotOf(inputs, view)
-	if err != nil {
-		return nil, err
 	}
 
 	out := &Generated{View: view, Model: snap.Model, Observed: snap.Observed, Digests: snap.Digests}

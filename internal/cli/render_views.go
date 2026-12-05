@@ -223,10 +223,20 @@ type viewBuilder struct {
 	provenance views.Provenance
 }
 
+// generateView snapshots the inputs once before generating the committed view.
+func generateView(inputs *views.Inputs, view *views.Definition) (*views.Generated, error) {
+	snap, err := views.SnapshotOf(inputs, view)
+	if err != nil {
+		return nil, err
+	}
+
+	return views.Generate(inputs, view, snap)
+}
+
 // build gives the files of the view: the DSL, the exports and the manifest. It gives errCLIMissing when the exports
 // need the Structurizr CLI and it is not available.
 func (b *viewBuilder) build(ctx context.Context, inputs *views.Inputs, view *views.Definition) ([]viewFile, error) {
-	generated, err := views.Generate(inputs, view)
+	generated, err := generateView(inputs, view)
 	if err != nil {
 		return nil, fmt.Errorf("render view %s: %w", view.ID, err)
 	}
