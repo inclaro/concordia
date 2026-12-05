@@ -328,7 +328,7 @@ func (c *checker) loadExceptions(wspace *workspace.Workspace, inp *inputs) error
 		return err
 	}
 
-	if inp.waivers, err = readWaiversAt(inp.waiversPath, wspace.Exceptions.MaxExpiryDays, c.now()); err != nil {
+	if inp.waivers, err = readWaiversAt(inp.waiversPath, wspace.Exceptions.MaxExpiryDays, c.startedAt); err != nil {
 		return err
 	}
 

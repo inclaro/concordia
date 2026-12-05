@@ -150,13 +150,28 @@ func Stream(ctx context.Context, client *http.Client, uri string, dst io.Writer,
 		return fmt.Errorf("HTTP status %d", resp.StatusCode)
 	}
 
-	n, err := io.Copy(dst, io.LimitReader(resp.Body, limits.MaxBytes+1))
+	_, err = io.Copy(dst, io.LimitReader(resp.Body, limits.MaxBytes))
 	if err != nil {
 		return requestError(ctx, err)
 	}
 
-	if n > limits.MaxBytes {
-		return fmt.Errorf("the body is larger than %d MiB", limits.MaxBytes>>20) //nolint:mnd // MiB shift.
+	return checkBodyEnd(ctx, resp.Body, limits.MaxBytes)
+}
+
+func checkBodyEnd(ctx context.Context, body io.Reader, maxBytes int64) error {
+	var extra [1]byte
+
+	n, err := io.ReadFull(body, extra[:])
+	if n > 0 {
+		if maxBytes < 1<<20 {
+			return fmt.Errorf("the body is larger than %d bytes", maxBytes)
+		}
+
+		return fmt.Errorf("the body is larger than %d MiB", maxBytes>>20) //nolint:mnd // MiB shift.
+	}
+
+	if err != nil && !errors.Is(err, io.EOF) {
+		return requestError(ctx, err)
 	}
 
 	return nil

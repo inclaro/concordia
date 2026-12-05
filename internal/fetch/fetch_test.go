@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -64,6 +65,7 @@ func TestStreamBodyLimit(t *testing.T) {
 	}{
 		{"exact limit", 5},
 		{"over limit", 4},
+		{"maximum", math.MaxInt64},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var body bytes.Buffer
@@ -79,6 +81,40 @@ func TestStreamBodyLimit(t *testing.T) {
 
 			if err != nil || body.String() != "12345" {
 				t.Fatalf("Stream = %q, %v", body.String(), err)
+			}
+		})
+	}
+}
+
+func TestStreamLargeAndSmallByteLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		body      string
+		wantError string
+		limit     int64
+	}{
+		{"small overflow", "12345678901", "larger than 10 bytes", 10},
+		{"empty limit", "x", "larger than 0 bytes", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+
+			var body bytes.Buffer
+
+			err := fetch.Stream(t.Context(), server.Client(), server.URL, &body, fetch.Limits{MaxBytes: tc.limit})
+			if err == nil {
+				t.Fatal("overflow was accepted")
+			}
+
+			if !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("error=%v; want %q", err, tc.wantError)
+			}
+
+			if int64(body.Len()) > tc.limit {
+				t.Fatalf("wrote %d bytes past limit %d", body.Len(), tc.limit)
 			}
 		})
 	}

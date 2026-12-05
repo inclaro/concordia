@@ -172,10 +172,14 @@ func sortReport(report *ConflictReport) {
 			canonjson.CompareUTF16(x.Subject, y.Subject), canonjson.CompareUTF16(x.Environment, y.Environment),
 			canonjson.CompareUTF16(x.Affirmative, y.Affirmative), canonjson.CompareUTF16(x.Negative, y.Negative),
 			canonjson.CompareUTF16(x.Relation, y.Relation),
+			canonjson.CompareUTF16(x.AffirmativeObligation, y.AffirmativeObligation),
+			canonjson.CompareUTF16(x.NegativeObligation, y.NegativeObligation),
 		)
 	})
 	slices.SortFunc(report.Losses, func(x, y Loss) int {
-		return cmp.Or(canonjson.CompareUTF16(x.ObligationID, y.ObligationID), canonjson.CompareUTF16(x.By.RuleID, y.By.RuleID))
+		return cmp.Or(canonjson.CompareUTF16(x.ObligationID, y.ObligationID),
+			canonjson.CompareUTF16(x.By.RuleID, y.By.RuleID),
+			canonjson.CompareUTF16(x.By.PrecedenceID, y.By.PrecedenceID))
 	})
 }
 

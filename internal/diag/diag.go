@@ -106,6 +106,7 @@ func WithSource(s Source) Option {
 
 // WithCause sets the cause list. An empty list sets nothing.
 func WithCause(c []Diagnostic) Option {
+	c = slices.Clone(c)
 	return func(o *options) { o.cause = c }
 }
 
@@ -208,8 +209,11 @@ func scrub(text string) string {
 
 // New makes a diagnostic from the catalog. It panics when the code is not in the catalog.
 func New(code string, params Params, opts ...Option) Diagnostic {
-	entry := mustLookup(code)
 	settings := apply(opts)
+	return diagnosticOf(code, params, mustLookup(code), &settings)
+}
+
+func diagnosticOf(code string, params Params, entry Entry, settings *options) Diagnostic {
 	result := Diagnostic{
 		Code:     code,
 		Severity: entry.Severity,
@@ -252,7 +256,7 @@ func Fail(code string, params Params, opts ...Option) *Error {
 		exit = Internal
 	}
 
-	return &Error{Diagnostic: New(code, params, opts...), ExitCode: exit}
+	return &Error{Diagnostic: diagnosticOf(code, params, entry, &settings), ExitCode: exit}
 }
 
 // Sort gives a copy of the list in a fixed order for stable output: by code,

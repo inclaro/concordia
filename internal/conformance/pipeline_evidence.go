@@ -403,7 +403,7 @@ func (c *checker) addRuntimeTraces(wspace *workspace.Workspace, state *frozen, i
 
 	evidence, err := observation.LoadRuntimeTraces(&observation.RuntimeInput{
 		Root: wspace.Root, Files: files, Environment: runtimeCfg.Environment,
-		MaxAge: time.Duration(runtimeCfg.MaxAgeDays) * 24 * time.Hour, Now: c.now(), GraphGeneration: state.generation,
+		MaxAge: time.Duration(runtimeCfg.MaxAgeDays) * 24 * time.Hour, Now: c.startedAt, GraphGeneration: state.generation,
 	})
 	if err != nil {
 		return err

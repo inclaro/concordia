@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/renderer"
@@ -293,7 +294,16 @@ func lastChars(s string, n int) string {
 		return s
 	}
 
-	return "..." + s[len(s)-n:]
+	return "..." + trimPartialRune(s[len(s)-n:])
+}
+
+// trimPartialRune discards the partial UTF-8 rune at a byte-truncated boundary.
+func trimPartialRune(tail string) string {
+	for tail != "" && !utf8.RuneStart(tail[0]) {
+		tail = tail[1:]
+	}
+
+	return tail
 }
 
 // helmRelease is the release name: the declared one, else the name of the chart directory.

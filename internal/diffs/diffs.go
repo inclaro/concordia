@@ -150,10 +150,14 @@ func declarations(model *intent.ArchitectureModel) (nodes, rels, controls map[st
 	for i := range model.Controls {
 		c := model.Controls[i]
 		c.Pointer = ""
-		controls[string(c.Scope.Level)+":"+c.Scope.ID+":"+c.ControlID] = c
+		controls[controlKey(string(c.Scope.Level), c.Scope.ID, c.ControlID)] = c
 	}
 
 	return nodes, rels, controls
+}
+
+func controlKey(level, id, controlID string) string {
+	return level + "\x00" + id + "\x00" + controlID
 }
 
 // Intent compares two architecture models. A nil model is an empty model.
@@ -406,7 +410,7 @@ func Waivers(from, to *conformance.Run) WaiverDiff {
 		switch {
 		case !ok:
 			out.Added = append(out.Added, id)
-		case old == "active" && state == "expired":
+		case old != "expired" && state == "expired":
 			out.Expired = append(out.Expired, id)
 		}
 	}

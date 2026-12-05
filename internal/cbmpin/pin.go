@@ -32,7 +32,7 @@ var (
 	// fileNamePattern limits an archive or binary name to one path element.
 	fileNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	versionPattern  = regexp.MustCompile(`^v\d[A-Za-z0-9._-]*$`)
-	repoPattern     = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+	repoPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
 )
 
 // Asset is the pinned release archive of one platform and the binary inside it.

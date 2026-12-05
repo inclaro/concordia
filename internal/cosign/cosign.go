@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/procexec"
@@ -224,11 +225,16 @@ func runVerify(ctx context.Context, cosign, bundle string, args []string) error 
 	return nil
 }
 
-func lastChars(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if len(s) > n {
-		return s[len(s)-n:]
+func lastChars(text string, n int) string {
+	text = strings.TrimSpace(text)
+	if len(text) > n {
+		tail := text[len(text)-n:]
+		for tail != "" && !utf8.RuneStart(tail[0]) {
+			tail = tail[1:]
+		}
+
+		return tail
 	}
 
-	return s
+	return text
 }

@@ -174,7 +174,7 @@ func Diff(baseline, current []Entry, dispositions []Disposition) DiffResult {
 }
 
 // findDisposition gives the verified, valid disposition for a removed item. Several matches give
-// the one that sorts first by type, then by moved-to identity, so the choice is stable.
+// the one that sorts first by kind, then type, then moved-to identity, so the choice is stable.
 func findDisposition(all []Disposition, removed *Change) (Disposition, bool) {
 	var matches []Disposition
 
@@ -189,6 +189,10 @@ func findDisposition(all []Disposition, removed *Change) (Disposition, bool) {
 	}
 
 	slices.SortFunc(matches, func(a, b Disposition) int {
+		if c := canonjson.CompareUTF16(string(a.Kind), string(b.Kind)); c != 0 {
+			return c
+		}
+
 		if c := canonjson.CompareUTF16(string(a.Type), string(b.Type)); c != 0 {
 			return c
 		}

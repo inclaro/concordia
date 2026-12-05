@@ -103,6 +103,19 @@ func TestParseReadsRowsCommentsAndWindowsLineEndings(t *testing.T) {
 	}
 }
 
+func TestRepositoryRefusesTraversal(t *testing.T) {
+	for _, name := range []string{"../..", "owner/..", "owner/repo.v2"} {
+		t.Run(name, func(t *testing.T) {
+			text := strings.Replace(pinText(validRows()...), "acme/cbm", name, 1)
+
+			_, err := cbmpin.Parse([]byte(text))
+			if (err == nil) != (name == "owner/repo.v2") {
+				t.Fatalf("repository %q: %v", name, err)
+			}
+		})
+	}
+}
+
 // withHead gives a pin file text with a valid version and repository row, and the rows.
 func withHead(rows ...string) string {
 	return pinText(append([]string{row("version", "v1.2.3"), row("repository", "acme/cbm")}, rows...)...)

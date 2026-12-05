@@ -118,20 +118,28 @@ func Summarize(rules []RuleResult, findings []Finding, failOn diag.Severity, unk
 		}
 	}
 
-	byDisposition := func(d exceptions.Disposition) int {
-		return len(slices.DeleteFunc(slices.Clone(findings), func(f Finding) bool { return f.Disposition != d }))
-	}
-
 	return RunSummary{
 		Verdict:       WorstVerdict(verdicts),
 		ExitCode:      ComputeExitCode(rules, findings, failOn),
 		FailOn:        failOn,
 		UnknownPolicy: unknownPolicy,
-		Active:        byDisposition(exceptions.DispositionActive),
-		Baselined:     byDisposition(exceptions.DispositionBaselined),
-		Waived:        byDisposition(exceptions.DispositionWaived),
-		ExpiredWaiver: byDisposition(exceptions.DispositionExpiredWaiver),
+		Active:        countDisposition(findings, exceptions.DispositionActive),
+		Baselined:     countDisposition(findings, exceptions.DispositionBaselined),
+		Waived:        countDisposition(findings, exceptions.DispositionWaived),
+		ExpiredWaiver: countDisposition(findings, exceptions.DispositionExpiredWaiver),
 		UnknownRules:  counts.Unknown,
 		Rules:         counts,
 	}
+}
+
+func countDisposition(findings []Finding, disposition exceptions.Disposition) int {
+	count := 0
+
+	for i := range findings {
+		if findings[i].Disposition == disposition {
+			count++
+		}
+	}
+
+	return count
 }
