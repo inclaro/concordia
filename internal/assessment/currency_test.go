@@ -225,6 +225,37 @@ func TestNoApprovalBeatsUnknownItems(t *testing.T) {
 	}
 }
 
+func TestAnUnjudgedEarlierVersionDoesNotEraseARejection(t *testing.T) {
+	t.Parallel()
+
+	files := edgeFiles()
+	files["assessments/ASM-EDGE/v2.yaml"] = strings.Replace(securityAssessment, "version: 1", "version: 2", 1)
+	in := edgeInputOf(t, newFacts(entryPoint("k8s:ingress/api", "api.example.com")), files)
+	earlier := approve(t, in, "ASM-EDGE-v1-0001", atDecision)
+	rejected := approvalFor(in.Set.Assessment("ASM-EDGE", 2), "ASM-EDGE-v2-0001", atDecision)
+	rejected.Decision = assessment.DecisionRejected
+	in.Set.Approvals = append(in.Set.Approvals, rejected)
+	in.Verifier = verifiedAll{unavailable: map[string]bool{earlier.ID: true}}
+
+	ev := evaluate(t, in)
+	for i := range ev.Assessments {
+		res := &ev.Assessments[i]
+		if res.ID != "ASM-EDGE" || res.Version != 2 {
+			continue
+		}
+
+		wantState(t, &res.Currency, assessment.CurrencyReviewRequired, assessment.DetailApprovalRejected)
+
+		if len(res.Currency.NotApplied) != 0 {
+			t.Errorf("v2 includes another version's unapplied records: %+v", res.Currency.NotApplied)
+		}
+
+		return
+	}
+
+	t.Fatal("no result for ASM-EDGE v2")
+}
+
 func TestWithoutAFactSourceAnApprovedAssessmentIsUnknown(t *testing.T) {
 	t.Parallel()
 

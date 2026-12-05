@@ -403,14 +403,14 @@ func (e *evaluator) choose(doc *Assessment) *choice {
 		}
 	}
 
-	picked.unknown = e.unjudged(doc.ID)
+	picked.unknown = e.unjudged(doc.ID, doc.Version)
 
 	return picked
 }
 
-// unjudged lists the causes of the records of the assessment id that verification could not judge.
-func (e *evaluator) unjudged(id string) []UnknownCause {
-	ids := e.recordIDsOf(id)
+// unjudged lists the causes of records of this assessment version that verification could not judge.
+func (e *evaluator) unjudged(id string, version int) []UnknownCause {
+	ids := e.recordIDsOf(id, version)
 
 	var out []UnknownCause
 
@@ -428,12 +428,12 @@ func (e *evaluator) unjudged(id string) []UnknownCause {
 	return out
 }
 
-// recordIDsOf gives the ids of the approvals of the assessment id and of the revocations of those approvals.
-func (e *evaluator) recordIDsOf(id string) map[string]bool {
+// recordIDsOf gives the ids of approvals of this assessment version and their revocations.
+func (e *evaluator) recordIDsOf(id string, version int) map[string]bool {
 	ids := map[string]bool{}
 
 	for _, ap := range e.set.Approvals {
-		if ap.Assessment.ID == id {
+		if ap.Assessment.ID == id && ap.Assessment.Version == version {
 			ids[ap.ID] = true
 		}
 	}

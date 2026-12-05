@@ -47,7 +47,7 @@ func (e *evaluator) currency(doc *Assessment) Currency {
 // initialCurrency starts the currency of a version with the approval that applies or was rejected.
 func (e *evaluator) initialCurrency(doc *Assessment, subj *subject, pick *choice) Currency {
 	cur := Currency{
-		Reasons: []string{}, Details: []string{}, Causes: []UnknownCause{}, NotApplied: e.notApplied(doc.ID),
+		Reasons: []string{}, Details: []string{}, Causes: []UnknownCause{}, NotApplied: e.notApplied(doc.ID, doc.Version),
 		Triggers: []impact.ReviewTrigger{}, Undisposed: []impact.Change{}, Disposed: []impact.Disposed{},
 		Regressions: e.regressions(doc, subj, pick),
 	}
@@ -225,8 +225,8 @@ func (info *ApprovalInfo) addExpiry(expiry *Expiry) {
 }
 
 // notApplied lists the decision records of an assessment that did not verify.
-func (e *evaluator) notApplied(id string) []NotApplied {
-	ids := e.decisionRecordIDs(id)
+func (e *evaluator) notApplied(id string, version int) []NotApplied {
+	ids := e.decisionRecordIDs(id, version)
 	out := []NotApplied{}
 
 	for _, v := range e.verified.Results {
@@ -240,12 +240,12 @@ func (e *evaluator) notApplied(id string) []NotApplied {
 	return out
 }
 
-// decisionRecordIDs names the approvals of an assessment and the revocations of those approvals.
-func (e *evaluator) decisionRecordIDs(id string) map[string]bool {
+// decisionRecordIDs names the approvals of an assessment version and their revocations.
+func (e *evaluator) decisionRecordIDs(id string, version int) map[string]bool {
 	ids := map[string]bool{}
 
 	for _, ap := range e.set.Approvals {
-		if ap.Assessment.ID == id {
+		if ap.Assessment.ID == id && ap.Assessment.Version == version {
 			ids[ap.ID] = true
 		}
 	}
