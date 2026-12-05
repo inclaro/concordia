@@ -25,9 +25,11 @@ const (
 	// statusPathStart is the index of the path in a porcelain entry: "XY " comes first.
 	statusPathStart = 3
 	deletedMarker   = "deleted"
+	directoryMarker = "directory"
 	revParse        = "rev-parse"
 	gitHead         = "HEAD"
 	gitNulFlag      = "-z"
+	gitEndOptions   = "--"
 	// maxFileBuffer is the output limit of git for file contents.
 	maxFileBuffer = 64 << 20
 )
@@ -264,11 +266,16 @@ func parseStatus(out, prefix string) []string {
 			continue
 		}
 
-		if isRenameOrCopy(entry) {
-			i++ // the next entry is the origin path
+		if path, found := relativeToPrefix(entry[statusPathStart:], prefix); found {
+			seen[path] = struct{}{}
 		}
 
-		if path, found := relativeToPrefix(entry[statusPathStart:], prefix); found {
+		if !isRenameOrCopy(entry) {
+			continue
+		}
+
+		i++ // the next entry is the origin path
+		if path, found := relativeToPrefix(parts[i], prefix); found {
 			seen[path] = struct{}{}
 		}
 	}
@@ -381,7 +388,7 @@ func (g *CliGit) ChangedFiles(ctx context.Context, ref string) (ChangeSet, error
 	seen := make(map[string]struct{})
 
 	for _, args := range [][]string{
-		{"diff", "--name-only", gitNulFlag, "--no-renames", "--relative", base},
+		{"diff", "--name-only", gitNulFlag, "--no-renames", "--relative", base, gitEndOptions},
 		{"ls-files", "--others", "--exclude-standard", gitNulFlag},
 	} {
 		res, runErr := g.git(ctx, args...)
@@ -423,7 +430,12 @@ func (g *CliGit) changeBase(ctx context.Context, ref string) (string, error) {
 
 	switch res.Code {
 	case 0:
-		return strings.TrimSpace(res.Stdout), nil
+		base := strings.TrimSpace(res.Stdout)
+		if !shaPattern.MatchString(base) {
+			return "", gitFailed(args, res)
+		}
+
+		return base, nil
 	case 1:
 		return "", diag.Fail(diag.WRK015, diag.Detail("no merge base for '"+ref+"' and HEAD"))
 	default:
@@ -433,18 +445,22 @@ func (g *CliGit) changeBase(ctx context.Context, ref string) (string, error) {
 
 // ShowFile implements GitPort.
 func (g *CliGit) ShowFile(ctx context.Context, rev, path string) (content []byte, found bool, err error) {
+	if !fs.ValidPath(path) {
+		return nil, false, diag.Fail(diag.WRK012, diag.Detail("invalid path in revision: "+path))
+	}
+
 	if refErr := g.refCheck(ctx, rev); refErr != nil {
 		return nil, false, refErr
 	}
 
 	spec := rev + ":./" + path
 
-	res, err := g.git(ctx, "cat-file", "-e", spec)
+	res, err := g.git(ctx, "cat-file", "-t", spec)
 	if err != nil {
 		return nil, false, err
 	}
 
-	if res.Code != 0 {
+	if res.Code != 0 || strings.TrimSpace(res.Stdout) != "blob" {
 		return nil, false, nil
 	}
 
@@ -468,7 +484,7 @@ func (g *CliGit) ListFilesAt(ctx context.Context, rev string) ([]string, error) 
 		return nil, err
 	}
 
-	args := []string{"ls-tree", "-r", "--name-only", gitNulFlag, rev, "--", "."}
+	args := []string{"ls-tree", "-r", "--name-only", gitNulFlag, rev, gitEndOptions, "."}
 
 	res, err := g.git(ctx, args...)
 	if err != nil {
@@ -550,7 +566,7 @@ func (g *CliGit) IsIgnored(ctx context.Context, paths []string) (map[string]bool
 
 // isPathIgnored asks git whether one path is ignored. The exit code (0 ignored, 1 not ignored) is exact.
 func (g *CliGit) isPathIgnored(ctx context.Context, p string) (bool, error) {
-	args := []string{"check-ignore", "-q", "--", p}
+	args := []string{"check-ignore", "-q", gitEndOptions, p}
 
 	res, err := g.git(ctx, args...)
 	if err != nil {
@@ -719,13 +735,13 @@ func walkDir(root, rel string, out *[]string) error {
 }
 
 // DirtyTreeDigest gives the sha256 of the canonical JSON of the sorted pairs
-// [path, fileDigest | "deleted"]. root is an OS path, dirty are "/" paths.
+// [path, fileDigest | "deleted" | "directory"]. root is an OS path, dirty are "/" paths.
 func DirtyTreeDigest(root string, dirty []string) (string, error) {
 	sorted := sortedCopy(dirty)
 	pairs := make([][2]string, 0, len(sorted))
 
 	for _, p := range sorted {
-		d, err := digest.OfFile(filepath.Join(root, filepath.FromSlash(p)))
+		d, err := dirtyContent(filepath.Join(root, filepath.FromSlash(p)))
 		if errors.Is(err, fs.ErrNotExist) {
 			d = deletedMarker
 		} else if err != nil {
@@ -741,4 +757,17 @@ func DirtyTreeDigest(root string, dirty []string) (string, error) {
 	}
 
 	return digest.OfBytes(text), nil
+}
+
+func dirtyContent(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+
+	if info.IsDir() {
+		return directoryMarker, nil
+	}
+
+	return digest.OfFile(path)
 }
