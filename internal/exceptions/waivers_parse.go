@@ -205,21 +205,35 @@ func parseWaiverList(list *yaml.Node, cur waiverCursor) ([]Waiver, error) {
 	return out, nil
 }
 
+// waiverTexts validates the required text fields and the file-safe waiver ID.
+func waiverTexts(node *yaml.Node, cur waiverCursor) (map[string]string, error) {
+	values := make(map[string]string, len(requiredWaiverKeys))
+
+	for _, key := range requiredWaiverKeys {
+		text, err := requiredText(node, key, cur)
+		if err != nil {
+			return nil, err
+		}
+
+		values[key] = text
+	}
+
+	if !idPattern.MatchString(values[idKey]) || strings.Contains(values[idKey], "..") {
+		return nil, cur.fail("the waiver id must start with a letter or digit and hold only letters, digits, '.', '_', and '-'", node.Line)
+	}
+
+	return values, nil
+}
+
 // parseWaiver validates one waiver node at the cursor.
 func parseWaiver(node *yaml.Node, cur waiverCursor) (Waiver, error) {
 	if node.Kind != yaml.MappingNode {
 		return Waiver{}, cur.fail("not an object", node.Line)
 	}
 
-	values := make(map[string]string, len(requiredWaiverKeys))
-
-	for _, key := range requiredWaiverKeys {
-		text, err := requiredText(node, key, cur)
-		if err != nil {
-			return Waiver{}, err
-		}
-
-		values[key] = text
+	values, err := waiverTexts(node, cur)
+	if err != nil {
+		return Waiver{}, err
 	}
 
 	finding, hasFinding := mapValue(node, findingKey)
@@ -241,7 +255,6 @@ func parseWaiver(node *yaml.Node, cur waiverCursor) (Waiver, error) {
 		Expires: values[expiresKey],
 	}
 
-	var err error
 	if hasFinding {
 		entry.Finding, err = parseFinding(node, finding, cur)
 	} else {
