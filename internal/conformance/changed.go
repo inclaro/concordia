@@ -74,7 +74,9 @@ func reduceToChanged(rules []RuleResult, findings []Finding, changed map[string]
 		}
 
 		kept = append(kept, *f)
-		counts[f.RuleID]++
+		if f.Kind != KindBindingGap {
+			counts[f.RuleID]++
+		}
 	}
 
 	for i := range out {

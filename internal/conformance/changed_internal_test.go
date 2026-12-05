@@ -50,6 +50,33 @@ func TestReduceToChangedKeepsFullScopeRules(t *testing.T) {
 	}
 }
 
+func TestReduceToChangedDoesNotCountBindingGapsAsViolations(t *testing.T) {
+	t.Parallel()
+
+	rules := []RuleResult{{
+		RuleID: "R1", Family: policy.FamilyBoundary, Verdict: VerdictViolation,
+		FindingCount: 1, Reasons: []Reason{{Code: "CO-CON-021"}},
+	}}
+	findings := []Finding{
+		{RuleID: "R1", Location: &Location{Path: "unchanged.go"}},
+		{RuleID: "R1", Kind: KindBindingGap, Location: &Location{Path: "changed.go"}},
+	}
+
+	out, kept := reduceToChanged(rules, findings, map[string]struct{}{"changed.go": {}})
+
+	if len(kept) != 1 {
+		t.Fatalf("kept %+v, want only the changed binding gap", kept)
+	}
+
+	if kept[0].Kind != KindBindingGap || kept[0].Location.Path != "changed.go" {
+		t.Errorf("kept %+v, want the changed binding gap", kept[0])
+	}
+
+	if out[0].Verdict != VerdictUnknown || out[0].FindingCount != 0 {
+		t.Errorf("rule %+v, want unknown with no violation findings", out[0])
+	}
+}
+
 func TestReduceToChangedMatchesEvidenceAndRelated(t *testing.T) {
 	t.Parallel()
 
