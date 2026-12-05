@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 
 	"github.com/inclaro/concordia/internal/canonjson"
@@ -191,16 +193,24 @@ func (m *Manifest) Marshal() ([]byte, error) {
 // ParseManifest reads a manifest. The manifest is untrusted input: an unknown key or a value of another type is
 // an error, and nothing in it is used as truth.
 func ParseManifest(data []byte) (*Manifest, error) {
-	var m Manifest
+	var manifest *Manifest
 
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 
-	if err := dec.Decode(&m); err != nil {
+	if err := dec.Decode(&manifest); err != nil {
 		return nil, fmt.Errorf("read the view manifest: %w", err)
 	}
 
-	return &m, nil
+	if manifest == nil {
+		return nil, errors.New("read the view manifest: the document is null")
+	}
+
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("read the view manifest: trailing data after the document")
+	}
+
+	return manifest, nil
 }
 
 // Output gives the output of the manifest with the given path.

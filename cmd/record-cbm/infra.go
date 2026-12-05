@@ -2,22 +2,14 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"time"
 
-	"github.com/inclaro/concordia/internal/canonjson"
-	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/observation/cbmprobe"
-	"github.com/inclaro/concordia/internal/workspace"
 )
 
 const (
-	// infraRepoDirName is the directory (below the temporary directory) of the recorded infrastructure repository.
-	infraRepoDirName = "concordia-record-infra"
 	// infraFixtureDir is relative to the module root.
 	infraFixtureDir = "test/fixtures/infra"
 	// infraProject is the CBM project name of both infrastructure recordings.
@@ -73,68 +65,10 @@ func recordInfra(ctx context.Context, root string) error {
 // adapter (freeze, file list, all edges) and the whole-graph probe on it.
 // Their queries are the ones that the replay tests and the normalization use.
 func recordInfraVariant(ctx context.Context, root string, variant infraVariant) error {
-	repoDir := filepath.Join(os.TempDir(), infraRepoDirName)
-
-	fixture := filepath.Join(root, filepath.FromSlash(infraFixtureDir))
-	if err := prepareRepo(ctx, fixture, repoDir, variant.message, variant.extra); err != nil {
-		return err
-	}
-
-	defer func() { _ = os.RemoveAll(repoDir) }()
-
-	headSHA, err := workspace.NewCliGit(repoDir).Revision(ctx)
-	if err != nil {
-		return fmt.Errorf("git revision: %w", err)
-	}
-
-	if headSHA == "" {
-		return errors.New("no git revision after the commit")
-	}
-
-	raw := observation.NewProcessClient(observation.ProcessOptions{
-		Executable:   cbmExecutable,
-		Timeout:      cbmTimeout,
-		IndexTimeout: cbmIndexTimeout,
-		Retries:      cbmRetries,
+	return recordFixture(ctx, root, &fixtureSpec{
+		fixture: infraFixtureDir, project: infraProject, message: variant.message,
+		extra: variant.extra, output: variant.output, record: recordAdapter,
 	})
-
-	defer closeClient(raw)
-
-	// A project left by an earlier run must not change the first index call.
-	deleteProject(ctx, raw, infraProject)
-
-	defer func() {
-		// The cleanup runs after an interrupt too.
-		deleteProject(context.WithoutCancel(ctx), raw, infraProject)
-	}()
-
-	sink := observation.NewMemorySink(headSHA)
-	client := observation.NewRecordingClient(raw, sink)
-
-	version, err := client.Version(ctx)
-	if err != nil {
-		return fmt.Errorf("cbm version: %w", err)
-	}
-
-	if err := recordSession(ctx, client, &sessionRepo{dir: repoDir, project: infraProject, headSHA: headSHA}, version); err != nil {
-		return err
-	}
-
-	recording := sink.ToRecording()
-
-	data, err := canonjson.Marshal(recording)
-	if err != nil {
-		return fmt.Errorf("encode the recording: %w", err)
-	}
-
-	output := filepath.Join(root, filepath.FromSlash(variant.output))
-	if err = fsutil.WriteFileAtomic(output, data); err != nil {
-		return fmt.Errorf("write the recording: %w", err)
-	}
-
-	_, _ = fmt.Fprintf(os.Stdout, "recorded %d call(s) at %s -> %s\n", len(recording.Calls), headSHA, output)
-
-	return nil
 }
 
 // sessionRepo is the indexed repository of one recorded session.

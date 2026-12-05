@@ -359,6 +359,18 @@ func checkSessionRetries(t *testing.T) {
 	attrRequireEqual(t, "processes started", lines(t, fake.starts), 5)
 }
 
+func TestRPCErrorIsNotRetried(t *testing.T) {
+	calls := 0
+	fake := newFakeCBM(t, "server", observation.ProcessOptions{
+		Retries: 3,
+		OnCall:  func(string) { calls++ },
+	})
+	_, err := fake.call(t.Context(), "query_graph", "rpc-error")
+	de := diagOf(t, err, "CO-OBS-001", diag.AdapterFailure)
+	requireMessageContains(t, de, "invalid params")
+	attrRequireEqual(t, "calls", calls, 1)
+}
+
 func checkSessionTimeout(t *testing.T) {
 	t.Helper()
 

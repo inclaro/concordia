@@ -68,6 +68,10 @@ type RecordOptions struct {
 // imports the upstream fixtures as cases, and records the upstream outcome of
 // each run of each case.
 func Record(ctx context.Context, opts *RecordOptions) error {
+	if opts.Log == nil {
+		opts.Log = io.Discard
+	}
+
 	pin, err := readPin(opts.Cases)
 	if err != nil {
 		return err

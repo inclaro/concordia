@@ -33,7 +33,9 @@ func (l *loader) nodeDetails() {
 			continue
 		}
 
-		if read, seen := l.visited[ref]; seen && read {
+		key := detailReferenceKey(ref)
+
+		if read, seen := l.visited[key]; seen && read {
 			continue
 		}
 
@@ -43,21 +45,21 @@ func (l *loader) nodeDetails() {
 		// directory: the workspace root.
 		file, ok := l.rootFile(ref, pointer)
 		if !ok {
-			l.visited[ref] = false
+			l.visited[key] = false
 
 			continue
 		}
 
 		data, sub, err := readObjectFile(file)
 		if err != nil {
-			l.visited[ref] = false
+			l.visited[key] = false
 			l.add(diag.INT014, diag.Detail(fmt.Sprintf("Could not load detailed-architecture '%s': %s", ref, err)), pointer,
 				diag.WithRule(ruleNodeDetails))
 
 			continue
 		}
 
-		l.visited[ref] = true
+		l.visited[key] = true
 
 		child := &loader{
 			ctx: l.ctx, abs: file, uri: l.uri, doc: sub, set: l.set, remote: l.remote,
@@ -74,6 +76,14 @@ func (l *loader) nodeDetails() {
 		child.calmRules(data, version, patterns, pattern != nil)
 		l.diagnostics = append(l.diagnostics, child.diagnostics...)
 	}
+}
+
+func detailReferenceKey(ref string) string {
+	if httpURL.MatchString(ref) || filepath.IsAbs(ref) {
+		return ref
+	}
+
+	return path.Clean(ref)
 }
 
 // detailPattern finds the pattern of a detailed architecture: the

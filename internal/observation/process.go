@@ -188,7 +188,7 @@ func (c *ProcessClient) callOnce(ctx context.Context, tool string, args map[stri
 
 	var refusal *rpcError
 	if errors.As(err, &refusal) {
-		return nil, diag.Fail(diag.OBS001, diag.Detail(tool+": "+refusal.Error()))
+		return nil, &finalError{err: diag.Fail(diag.OBS001, diag.Detail(tool+": "+refusal.Error()))}
 	}
 
 	if err != nil {

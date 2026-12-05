@@ -81,7 +81,7 @@ func ObserveProjection(view *Definition, in *ObserveInput) *Projection {
 		}
 	}
 
-	sortLost(lost)
+	lost = sortLost(lost)
 
 	rows := make([]ProjectionRelationship, 0, len(run.rows))
 	for _, row := range run.rows {
@@ -150,7 +150,7 @@ func minimumConfidence(view *Definition, fallback observation.Confidence) observ
 	return DefaultMinimumConfidence
 }
 
-func sortLost(lost []LostCoverage) {
+func sortLost(lost []LostCoverage) []LostCoverage {
 	slices.SortFunc(lost, func(a, b LostCoverage) int {
 		if c := strings.Compare(a.Kind, b.Kind); c != 0 {
 			return c
@@ -158,6 +158,8 @@ func sortLost(lost []LostCoverage) {
 
 		return strings.Compare(a.Subject, b.Subject)
 	})
+
+	return slices.Compact(lost)
 }
 
 // observedRun is the state of one ObserveProjection call.

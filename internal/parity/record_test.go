@@ -95,6 +95,7 @@ func TestRewritePathWithIDsUsesTheUniqueIDOfArrayItems(t *testing.T) {
 	}}
 
 	tests := map[string]string{
+		"nodes/0/name":               "/nodes/a/name",
 		"/nodes/0/unique-id":         "/nodes/a/unique-id",
 		"/nodes/0/interfaces/0/host": "/nodes/a/interfaces/0/host",
 		"/nodes/5/unique-id":         "/nodes/5/unique-id",
@@ -106,6 +107,15 @@ func TestRewritePathWithIDsUsesTheUniqueIDOfArrayItems(t *testing.T) {
 		if got := parity.RewritePathWithIDs(in, doc); got != want {
 			t.Errorf("RewritePathWithIDs(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestRecordWithoutLogReportsMissingPin(t *testing.T) {
+	t.Parallel()
+
+	err := parity.Record(t.Context(), &parity.RecordOptions{Cases: t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), parity.PinFile) {
+		t.Fatalf("missing pin error = %v", err)
 	}
 }
 

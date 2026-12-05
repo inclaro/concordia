@@ -346,6 +346,12 @@ func TestParseManifestIsStrict(t *testing.T) {
 	if _, err := views.ParseManifest([]byte(`not json`)); err == nil {
 		t.Error("text is accepted")
 	}
+
+	for _, data := range [][]byte{[]byte("null"), bytes.Repeat(data, 2)} {
+		if _, err := views.ParseManifest(data); err == nil {
+			t.Errorf("accepted invalid manifest %s", data)
+		}
+	}
 }
 
 func TestGenerateNeedsObservedEvidenceForAnObservedComparison(t *testing.T) {

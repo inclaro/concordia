@@ -112,10 +112,9 @@ func TestScopedIDEscapesSeparators(t *testing.T) {
 		t.Errorf("round trip: %+v, %v", back, err)
 	}
 
-	// A part that is exactly `~` must not read as unresolved.
-	literal := observation.ScopedID{Environment: "~", Cluster: "c", APIGroup: "g", Kind: "K", Namespace: "n", Name: "x"}
-	if observation.NewScopedID("prod", "c", observation.ObjKey{Group: "g", Kind: "K", Namespace: "n", Name: "~"}).String() == literal.String() {
-		t.Error("a name `~` collides with an unresolved part")
+	literal := observation.ScopedID{Environment: "prod", Cluster: "c", APIGroup: "g", Kind: "K", Namespace: "n", Name: "~"}
+	if back, err := observation.ParseScopedID(literal.String()); err != nil || back != literal {
+		t.Errorf("literal name round trip: %+v, %v", back, err)
 	}
 
 	for _, bad := range []string{"", "x:a/b", "k8s:a/b/c", "k8s:a/b/c/d/e/f/g"} {

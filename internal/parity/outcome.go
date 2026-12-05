@@ -227,7 +227,7 @@ func RewritePathWithIDs(p string, doc any) string {
 		return p
 	}
 
-	tokens := strings.Split(p, "/")[1:]
+	tokens := strings.Split(strings.TrimPrefix(p, "/"), "/")
 	rewritten := make([]string, 0, len(tokens))
 	cursor := doc
 

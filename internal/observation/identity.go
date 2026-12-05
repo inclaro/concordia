@@ -206,9 +206,9 @@ func (id *ScopedID) Resolved() bool {
 }
 
 // String gives the canonical form
-// `k8s:<env>/<cluster>/<group>/<Kind>/<ns>/<name>`. An unknown part is `~` and
-// the namespace of a cluster-scoped kind is empty. A `/` or `%` inside a part
-// is written as %2F or %25, and a part that is exactly `~` as %7E.
+// `k8s:<env>/<cluster>/<group>/<Kind>/<ns>/<name>`. A full `~` value of Environment,
+// Cluster, or Namespace is the unresolved marker; a cluster-scoped namespace is
+// empty. A `/` or `%` inside a part is written as %2F or %25.
 func (id ScopedID) String() string {
 	return scopedIDPrefix + strings.Join([]string{
 		escapeIDPart(id.Environment), escapeIDPart(id.Cluster), escapeIDPart(id.APIGroup),
@@ -245,12 +245,7 @@ func escapeIDPart(s string) string {
 		return s
 	}
 
-	s = idPartEscaper.Replace(s)
-	if s == UnresolvedPart {
-		return "%7E"
-	}
-
-	return s
+	return idPartEscaper.Replace(s)
 }
 
 var idPartUnescaper = strings.NewReplacer("%2F", "/", "%25", "%")

@@ -144,12 +144,14 @@ type traceScan struct {
 
 // readFile scans one trace file line by line.
 func (s *traceScan) readFile(input *RuntimeInput, file string) error {
-	data, err := os.ReadFile(filepath.Join(input.Root, filepath.FromSlash(file)))
+	stream, err := os.Open(filepath.Join(input.Root, filepath.FromSlash(file)))
 	if err != nil {
 		return diag.Fail(diag.OBS012, diag.Detail(file+": "+err.Error()))
 	}
 
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	defer func() { _ = stream.Close() }()
+
+	scanner := bufio.NewScanner(stream)
 	scanner.Buffer(make([]byte, 0, traceScanInitialBuffer), traceScanMaxLine)
 
 	for line := 1; scanner.Scan(); line++ {
