@@ -206,10 +206,12 @@ func (r *planRun) requireEdge() []candidate {
 		kinds[i] = string(k)
 	}
 
+	reached := r.reachedSubjects()
+
 	var out []candidate
 
 	for _, subject := range r.plan.Subjects {
-		if r.hasEdgeTo(subject) {
+		if hasKey(reached, subject) {
 			continue
 		}
 
@@ -225,15 +227,23 @@ func (r *planRun) requireEdge() []candidate {
 	return out
 }
 
-// hasEdgeTo says whether a bound edge at or above the minimum confidence leads from subject to a target.
-func (r *planRun) hasEdgeTo(subject string) bool {
-	return slices.ContainsFunc(r.bound, func(bound *BoundEdge) bool {
+// reachedSubjects indexes sources with a qualifying edge to a target.
+func (r *planRun) reachedSubjects() map[string]struct{} {
+	reached := make(map[string]struct{})
+
+	for _, bound := range r.bound {
 		if bound.Edge.Confidence.Rank() < r.rankFor(bound.Edge.Kind) {
-			return false
+			continue
 		}
 
-		return slices.ContainsFunc(edgePairs(bound), func(p [2]string) bool { return p[0] == subject && hasKey(r.targets, p[1]) })
-	})
+		for _, pair := range edgePairs(bound) {
+			if hasKey(r.targets, pair[1]) {
+				reached[pair[0]] = struct{}{}
+			}
+		}
+	}
+
+	return reached
 }
 
 // requireEntity gives a finding for each subject without an observed node of a label (and name).
@@ -249,10 +259,12 @@ func (r *planRun) requireEntity() ([]candidate, error) {
 		return nil, nil
 	}
 
+	matched := r.entitySubjects(nameMatches)
+
 	var out []candidate
 
 	for _, subject := range r.plan.Subjects {
-		if r.hasEntityFor(subject, nameMatches) {
+		if hasKey(matched, subject) {
 			continue
 		}
 
@@ -282,18 +294,22 @@ func nameMatcher(source string) (func(string) bool, error) {
 	return pattern.MatchString, nil
 }
 
-// hasEntityFor says whether an observed node of one of the entity labels (and a name that the matcher accepts) is bound to the subject.
-func (r *planRun) hasEntityFor(subject string, nameMatches func(string) bool) bool {
+// entitySubjects indexes subjects bound to an observed node with a matching label and name.
+func (r *planRun) entitySubjects(nameMatches func(string) bool) map[string]struct{} {
+	matched := make(map[string]struct{})
 	labels := r.plan.Predicate.EntityLabels
-	nodes := r.input.Evidence.Nodes
 
-	for id := range nodes {
-		if matchesEntity(nodes[id].Label, nodes[id].QualifiedName, labels, nameMatches) && slices.Contains(r.input.BindingSet.ByObserved[id], subject) {
-			return true
+	for id := range r.input.Evidence.Nodes {
+		if !matchesEntity(r.input.Evidence.Nodes[id].Label, r.input.Evidence.Nodes[id].QualifiedName, labels, nameMatches) {
+			continue
+		}
+
+		for _, subject := range r.input.BindingSet.ByObserved[id] {
+			matched[subject] = struct{}{}
 		}
 	}
 
-	return false
+	return matched
 }
 
 // matchesEntity says whether a node has one of the labels and a name that the matcher accepts.

@@ -239,6 +239,8 @@ type SelectorExpr struct {
 	Match     map[string][]string `json:"match,omitempty"`
 	// Operands are set on allOf, anyOf (one or more) and not (exactly one).
 	Operands []*SelectorExpr `json:"operands,omitempty"`
+	// sortedNames avoids sorting the immutable leaf's properties on every evaluation.
+	sortedNames []string
 }
 
 // Match makes a leaf for a dimension with one value: it matches when the
@@ -255,7 +257,10 @@ func MatchProperties(dimension Dimension, accepted map[string][]string) *Selecto
 		match[name] = nonNil(slices.Clone(values))
 	}
 
-	return &SelectorExpr{Op: OpMatch, Dimension: dimension, Match: match}
+	return &SelectorExpr{
+		Op: OpMatch, Dimension: dimension, Match: match,
+		sortedNames: slices.Sorted(maps.Keys(match)),
+	}
 }
 
 // AllOf makes a conjunction.
@@ -363,12 +368,10 @@ func (e *SelectorExpr) evalOperands(ctx EvalContext) (Tri, []Property) {
 }
 
 func (e *SelectorExpr) evalLeaf(ctx EvalContext) (Tri, []Property) {
-	names := make([]string, 0, len(e.Match))
-	for name := range e.Match {
-		names = append(names, name)
+	names := e.sortedNames
+	if names == nil && len(e.Match) > 0 {
+		names = slices.Sorted(maps.Keys(e.Match))
 	}
-
-	slices.Sort(names)
 
 	result := TriTrue
 

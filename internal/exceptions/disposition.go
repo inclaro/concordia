@@ -62,9 +62,9 @@ func ApplyDispositions(findings []Key, baseline *Baseline, waivers []Waiver, now
 	active, expired := baselineFingerprints(baseline, now)
 
 	run := dispositionRun{
-		waivers:     waivers,
+		waivers:     prepareWaivers(waivers, now),
+		byRule:      waiverRules(waivers),
 		baselineSet: active,
-		now:         now,
 		used:        make(map[string]struct{}),
 		diagnostics: make([]diag.Diagnostic, 0),
 	}
@@ -90,9 +90,9 @@ func ApplyDispositions(findings []Key, baseline *Baseline, waivers []Waiver, now
 
 // dispositionRun holds the registers and the state that ApplyDispositions builds while it walks the findings.
 type dispositionRun struct {
-	waivers     []Waiver
+	waivers     []waiverCandidate
+	byRule      map[string][]int
 	baselineSet map[string]struct{}
-	now         time.Time
 	// used has the ID of each waiver that matched a finding.
 	used map[string]struct{}
 	// diagnostics holds expired baseline and waiver warnings.
@@ -101,7 +101,7 @@ type dispositionRun struct {
 
 // assign gives the disposition of one finding and records the waivers that it used.
 func (r *dispositionRun) assign(found *Key) Assignment {
-	matched, matchedActive := selectWaiver(r.waivers, found, r.now, r.used)
+	matched, matchedActive := r.selectWaiver(found)
 
 	switch {
 	case matched != nil && matchedActive:
@@ -193,23 +193,20 @@ func (w *Waiver) Covers(found *Key) bool {
 
 // betterWaiver says whether candidate beats best: active first, then the later
 // end (an invalid date is the earliest), then the smaller ID.
-func betterWaiver(candidate *Waiver, candidateActive bool, best *Waiver, bestActive bool) bool {
-	if candidateActive != bestActive {
-		return candidateActive
+func betterWaiver(candidate, best *waiverCandidate) bool {
+	if candidate.active != best.active {
+		return candidate.active
 	}
 
-	candidateEnd, candidateOK := waiverEnd(candidate)
-	bestEnd, bestOK := waiverEnd(best)
-
-	if candidateOK != bestOK {
-		return candidateOK
+	if candidate.valid != best.valid {
+		return candidate.valid
 	}
 
-	if candidateOK && !candidateEnd.Equal(bestEnd) {
-		return candidateEnd.After(bestEnd)
+	if candidate.valid && !candidate.end.Equal(best.end) {
+		return candidate.end.After(best.end)
 	}
 
-	return canonjson.CompareUTF16(candidate.ID, best.ID) < 0
+	return canonjson.CompareUTF16(candidate.waiver.ID, best.waiver.ID) < 0
 }
 
 // resolvedEntries gives the sorted fingerprints of baseline entries that no
@@ -285,25 +282,52 @@ func orphanedWaivers(waivers []Waiver, used map[string]struct{}) []string {
 
 // selectWaiver gives the best waiver for a finding (see betterWaiver) and whether it is
 // active. It adds every matching waiver to used. It gives nil when none matches.
-func selectWaiver(waivers []Waiver, found *Key, now time.Time, used map[string]struct{}) (*Waiver, bool) {
-	var (
-		matched       *Waiver
-		matchedActive bool
-	)
+func (r *dispositionRun) selectWaiver(found *Key) (*Waiver, bool) {
+	var matched *waiverCandidate
 
-	for i := range waivers {
-		w := &waivers[i]
-		if !w.Covers(found) {
+	for _, i := range r.byRule[found.RuleID] {
+		candidate := &r.waivers[i]
+		if !candidate.waiver.Covers(found) {
 			continue
 		}
 
-		used[w.ID] = struct{}{}
-		active := IsWaiverActive(w, now)
-
-		if matched == nil || betterWaiver(w, active, matched, matchedActive) {
-			matched, matchedActive = w, active
+		r.used[candidate.waiver.ID] = struct{}{}
+		if matched == nil || betterWaiver(candidate, matched) {
+			matched = candidate
 		}
 	}
 
-	return matched, matchedActive
+	if matched == nil {
+		return nil, false
+	}
+
+	return matched.waiver, matched.active
+}
+
+type waiverCandidate struct {
+	end    time.Time
+	waiver *Waiver
+	valid  bool
+	active bool
+}
+
+func prepareWaivers(waivers []Waiver, now time.Time) []waiverCandidate {
+	out := make([]waiverCandidate, len(waivers))
+	for i := range waivers {
+		end, valid := waiverEnd(&waivers[i])
+		out[i] = waiverCandidate{waiver: &waivers[i], end: end, valid: valid, active: valid && now.Before(end)}
+	}
+
+	return out
+}
+
+func waiverRules(waivers []Waiver) map[string][]int {
+	byRule := make(map[string][]int)
+
+	for i := range waivers {
+		rule := waivers[i].Rule
+		byRule[rule] = append(byRule[rule], i)
+	}
+
+	return byRule
 }

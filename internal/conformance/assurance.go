@@ -27,6 +27,8 @@ type assuranceRun struct {
 	bindings []binding.Binding
 	ev       *evidence.Evidence
 	report   *AssuranceReport
+	// warned records evaluator gap kinds already reported during this run.
+	warned map[string]struct{}
 	// lineage caches the lineage evaluation of the run (assurance_claims_state.go).
 	lineage lineageCache
 	// candidates are the TESTS and TESTS_FILE edges of the code graph that name a CALM element: candidates for a

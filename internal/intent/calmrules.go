@@ -158,9 +158,10 @@ func checkInterfaces(res *findings, root match) {
 	}
 
 	nodes := selectPath(root, keyNodes, "*")
+	lookup := indexInterfaceNodes(nodes)
 
 	for _, end := range ends {
-		interfaceOnNode(res, ruleInterfacesOnNode, nodes, end)
+		interfaceOnNode(res, ruleInterfacesOnNode, lookup, end)
 	}
 }
 
@@ -213,8 +214,44 @@ func nodeHasUniqueID(node match, nodeID string) bool {
 	return has && looseEqualsString(uid, nodeID)
 }
 
+type interfaceNodes struct {
+	byID map[string]*match
+	all  []match
+}
+
+func indexInterfaceNodes(nodes []match) interfaceNodes {
+	index := interfaceNodes{all: nodes, byID: make(map[string]*match, len(nodes))}
+	for i := range nodes {
+		id, found := prop(nodes[i], "unique-id")
+		if !found {
+			continue
+		}
+
+		text, ok := id.value.(string)
+		if !ok {
+			// Non-string IDs participate in loose equality, including against strings.
+			index.byID = nil
+			return index
+		}
+
+		if _, exists := index.byID[text]; !exists {
+			index.byID[text] = &nodes[i]
+		}
+	}
+
+	return index
+}
+
+func (n interfaceNodes) find(id any) *match {
+	if text, ok := id.(string); ok && n.byID != nil {
+		return n.byID[text]
+	}
+
+	return findNodeByUniqueID(n.all, jsString(id))
+}
+
 // interfaceOnNode ports interface-id-exists-on-node.ts for one connects end.
-func interfaceOnNode(res *findings, rule string, nodes []match, end match) {
+func interfaceOnNode(res *findings, rule string, nodes interfaceNodes, end match) {
 	input, isObj := end.value.(obj)
 	if !isObj {
 		return
@@ -233,7 +270,7 @@ func interfaceOnNode(res *findings, rule string, nodes []match, end match) {
 
 	nodeID := jsString(input["node"])
 
-	node := findNodeByUniqueID(nodes, nodeID)
+	node := nodes.find(input["node"])
 	if node == nil {
 		return
 	}

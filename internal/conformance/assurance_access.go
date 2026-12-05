@@ -227,10 +227,12 @@ func (c *checker) warnEvaluatorGaps(run *assuranceRun) {
 		for _, gap := range entry.Gaps {
 			key := fmt.Sprintf("environment %s, evaluator %s: %s: ", entry.Environment, entry.Kind, gap.Kind)
 
-			seen := slices.ContainsFunc(c.diags, func(d diag.Diagnostic) bool {
-				return d.Code == diag.PRV013 && strings.Contains(d.Message, key)
-			})
-			if !seen {
+			if run.warned == nil {
+				run.warned = make(map[string]struct{})
+			}
+
+			if _, seen := run.warned[key]; !seen {
+				run.warned[key] = struct{}{}
 				c.diags = append(c.diags, diag.New(diag.PRV013, diag.Detail(key+gap.Detail)))
 			}
 		}

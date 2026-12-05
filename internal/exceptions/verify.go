@@ -67,6 +67,7 @@ type Verification struct {
 // that stops the run (a missing cosign), not a failed waiver.
 func VerifyApprovers(ctx context.Context, verifier assessment.Verifier, register string, waivers []Waiver) ([]Verification, error) {
 	out := make([]Verification, 0, len(waivers))
+	run := approverRun{verifier: verifier, register: register, parsed: make(map[string]parsedWaivers)}
 
 	for i := range waivers {
 		entry := &waivers[i]
@@ -74,7 +75,7 @@ func VerifyApprovers(ctx context.Context, verifier assessment.Verifier, register
 			continue
 		}
 
-		one, err := verifyApprover(ctx, verifier, register, entry)
+		one, err := run.verifyApprover(ctx, entry)
 		if err != nil {
 			return nil, err
 		}
@@ -85,8 +86,42 @@ func VerifyApprovers(ctx context.Context, verifier assessment.Verifier, register
 	return out, nil
 }
 
+type parsedWaivers struct {
+	err  error
+	list []Waiver
+}
+
+type approverRun struct {
+	verifier assessment.Verifier
+	parsed   map[string]parsedWaivers
+	register string
+}
+
+func (r *approverRun) parse(content []byte) ([]Waiver, error) {
+	key := digest.OfBytes(content)
+	if cached, ok := r.parsed[key]; ok {
+		return cached.list, cached.err
+	}
+
+	list, err := ParseWaivers(string(content), r.register)
+	r.parsed[key] = parsedWaivers{list: list, err: err}
+
+	return list, err
+}
+
+func (r *approverRun) anchored(content []byte, waiverID string, missing *bool) (assessment.Anchored, error) {
+	list, err := r.parse(content)
+	if err != nil {
+		return assessment.Anchored{}, err
+	}
+
+	return anchoredWaiver(list, waiverID, missing)
+}
+
 // verifyApprover verifies one scoped waiver.
-func verifyApprover(ctx context.Context, verifier assessment.Verifier, register string, entry *Waiver) (Verification, error) {
+func (r *approverRun) verifyApprover(ctx context.Context, entry *Waiver) (Verification, error) {
+	register := r.register
+
 	canonical, err := entry.CanonicalJSON()
 	if err != nil {
 		return Verification{}, err
@@ -104,11 +139,11 @@ func verifyApprover(ctx context.Context, verifier assessment.Verifier, register 
 		Role:     RoleOf(entry),
 		Bundle:   path.Join(path.Dir(register), signaturesDir, entry.ID+signatureSuffix),
 		ParseAt: func(content []byte) (assessment.Anchored, error) {
-			return anchoredWaiver(content, register, entry.ID, &missing)
+			return r.anchored(content, entry.ID, &missing)
 		},
 	}
 
-	res, err := verifier.Verify(ctx, rec)
+	res, err := r.verifier.Verify(ctx, rec)
 	if err != nil {
 		return Verification{}, fmt.Errorf("verify the approver of waiver %s: %w", entry.ID, err)
 	}
@@ -150,14 +185,9 @@ func RoleOf(w *Waiver) string {
 	return workspace.RoleException
 }
 
-// anchoredWaiver reads the copy of waiver waiverID from the register as it is at the trust anchor. missing is set when
-// the register there does not hold a scoped waiver with the waiverID.
-func anchoredWaiver(content []byte, register, waiverID string, missing *bool) (assessment.Anchored, error) {
-	list, err := ParseWaivers(string(content), register)
-	if err != nil {
-		return assessment.Anchored{}, err
-	}
-
+// anchoredWaiver finds waiverID in the parsed anchor register. missing is set when
+// the register does not hold a scoped waiver with waiverID.
+func anchoredWaiver(list []Waiver, waiverID string, missing *bool) (assessment.Anchored, error) {
 	for i := range list {
 		found := &list[i]
 		if found.ID != waiverID {

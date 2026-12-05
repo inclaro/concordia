@@ -135,15 +135,17 @@ func selectPath(m match, steps ...string) []match {
 
 // descendants gives every value below m (not m itself): the JSONPath `..*` selection.
 func descendants(m match) []match {
-	kids := children(m)
-	out := make([]match, 0, len(kids))
-
-	for _, c := range kids {
-		out = append(out, c)
-		out = append(out, descendants(c)...)
-	}
+	out := []match{}
+	appendDescendants(&out, m)
 
 	return out
+}
+
+func appendDescendants(out *[]match, m match) {
+	for _, child := range children(m) {
+		*out = append(*out, child)
+		appendDescendants(out, child)
+	}
 }
 
 // lintTarget is getLintTargets of spectral-core for a `field`: the member of an

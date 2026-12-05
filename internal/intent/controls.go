@@ -46,17 +46,12 @@ func calmCoreParses(doc obj) bool {
 // calmReleaseSchema gives the parsed calm.json of a CALM release (the pattern of
 // a document whose `$schema` names the release).
 func calmReleaseSchema(version string) any {
-	data, err := schemaFS.ReadFile("schemas/calm-" + version + "/calm.json")
+	docs, err := baseDocs()
 	if err != nil {
 		return nil
 	}
 
-	var tree any
-	if json.Unmarshal(data, &tree) != nil {
-		return nil
-	}
-
-	return tree
+	return docs.calm[CalmSchemaID(version)]
 }
 
 // controlLocation is one control of the architecture (control-iteration.ts).

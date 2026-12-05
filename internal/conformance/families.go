@@ -239,13 +239,9 @@ func (r *planRun) declaredOnlyCandidate(rels []*intent.RelationshipDeclaration, 
 }
 
 // observedQualifies says whether an observed edge satisfies a required relationship toward target.
-func observedQualifies(everything []*BoundEdge, rel *intent.RelationshipDeclaration, target string, allowed map[observation.CanonicalEdgeKind]struct{}, minimum int) bool {
-	return slices.ContainsFunc(everything, func(bound *BoundEdge) bool {
-		if !hasKind(allowed, bound.Edge.Kind) || bound.Edge.Confidence.Rank() < minimum {
-			return false
-		}
-
-		return slices.ContainsFunc(edgePairs(bound), func(p [2]string) bool { return p[0] == rel.Source && p[1] == target })
+func observedQualifies(byPair map[[2]string][]*BoundEdge, rel *intent.RelationshipDeclaration, target string, allowed map[observation.CanonicalEdgeKind]struct{}, minimum int) bool {
+	return slices.ContainsFunc(byPair[[2]string{rel.Source, target}], func(bound *BoundEdge) bool {
+		return hasKind(allowed, bound.Edge.Kind) && bound.Edge.Confidence.Rank() >= minimum
 	})
 }
 
@@ -255,8 +251,22 @@ func hasKind(set map[observation.CanonicalEdgeKind]struct{}, kind observation.Ca
 	return ok
 }
 
+// observedEdgesByPair indexes the scan once for all required relationships.
+func observedEdgesByPair(edges []*BoundEdge) map[[2]string][]*BoundEdge {
+	byPair := make(map[[2]string][]*BoundEdge)
+
+	for _, bound := range edges {
+		for _, pair := range edgePairs(bound) {
+			byPair[pair] = append(byPair[pair], bound)
+		}
+	}
+
+	return byPair
+}
+
 func (r *planRun) observedRequired() []candidate {
-	everything := scanEdges(&r.input.ReconcileInput, nil).Bound
+	byPair := observedEdgesByPair(scanEdges(&r.input.ReconcileInput, nil).Bound)
+
 	defaultKinds := r.defaultObservedKinds()
 
 	var out []candidate
@@ -267,7 +277,7 @@ func (r *planRun) observedRequired() []candidate {
 			continue
 		}
 
-		out = append(out, r.unobservedTargets(everything, rel, defaultKinds)...)
+		out = append(out, r.unobservedTargets(byPair, rel, defaultKinds)...)
 	}
 
 	return out
@@ -301,7 +311,7 @@ func (r *planRun) requiresObservation(rel *intent.RelationshipDeclaration) bool 
 }
 
 // unobservedTargets gives a candidate for each subject target of rel that no observed edge reaches.
-func (r *planRun) unobservedTargets(everything []*BoundEdge, rel *intent.RelationshipDeclaration, defaultKinds []observation.CanonicalEdgeKind) []candidate {
+func (r *planRun) unobservedTargets(byPair map[[2]string][]*BoundEdge, rel *intent.RelationshipDeclaration, defaultKinds []observation.CanonicalEdgeKind) []candidate {
 	if !r.coverageOK {
 		return nil
 	}
@@ -311,7 +321,7 @@ func (r *planRun) unobservedTargets(everything []*BoundEdge, rel *intent.Relatio
 	var out []candidate
 
 	for _, target := range rel.Targets {
-		if !hasKey(r.subjects, target) || observedQualifies(everything, rel, target, allowed, minConfidence.Rank()) {
+		if !hasKey(r.subjects, target) || observedQualifies(byPair, rel, target, allowed, minConfidence.Rank()) {
 			continue
 		}
 

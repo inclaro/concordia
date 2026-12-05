@@ -257,30 +257,23 @@ func unsupportedReleaseURL(url string) (string, bool) {
 	return url, true
 }
 
-// newRegistry makes a registry with the CALM schemas and the extension schema.
+// newRegistry shares immutable documents, but never compiler state.
 func newRegistry() (*jsonschema.Registry, error) {
-	reg := jsonschema.NewRegistry()
-	for _, v := range workspace.CalmSchemaVersions {
-		if err := reg.AddFS(schemaFS, "schemas/calm-"+v); err != nil {
-			return nil, fmt.Errorf("load CALM %s schemas: %w", v, err)
-		}
-
-		// A pattern may use calm.json as its `$schema`; the metaschema requires the
-		// CALM core vocabulary, which the CALM CLI (AJV) does not assert either.
-		reg.AllowVocabulary(calmReleasePrefix + v + "/meta/core.json")
-	}
-
-	if err := reg.AddFS(schemaFS, standardsDir); err != nil {
-		return nil, fmt.Errorf("load decorator standards: %w", err)
-	}
-
-	doc, err := schemaFS.ReadFile(extFile)
+	docs, err := baseDocs()
 	if err != nil {
-		return nil, fmt.Errorf("read extension schema: %w", err)
+		return nil, err
 	}
 
-	if _, err := reg.Add(doc); err != nil {
-		return nil, fmt.Errorf("load extension schema: %w", err)
+	reg := jsonschema.NewRegistry()
+	for _, doc := range docs.documents {
+		if err := reg.AddParsed(doc.id, doc.tree); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, v := range workspace.CalmSchemaVersions {
+		// CALM CLI (AJV) does not assert this vocabulary either.
+		reg.AllowVocabulary(calmReleasePrefix + v + "/meta/core.json")
 	}
 
 	return reg, nil
