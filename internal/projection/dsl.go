@@ -170,7 +170,12 @@ func elementStatus(id string, run *RunView) string {
 			continue
 		}
 
-		if idx := slices.Index(verdictOrder, rule.Verdict); worst == -1 || idx < worst {
+		idx := slices.Index(verdictOrder, rule.Verdict)
+		if idx < 0 {
+			continue
+		}
+
+		if worst == -1 || idx < worst {
 			worst = idx
 		}
 	}

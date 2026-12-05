@@ -425,6 +425,33 @@ func projectionTestDSLRunStatus(t *testing.T) {
 	}
 }
 
+func TestDSLStatusIgnoresUnrecognizedVerdicts(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		verdicts []conformance.RuleVerdict
+	}{
+		{name: "violation then bogus", verdicts: []conformance.RuleVerdict{conformance.VerdictViolation, "bogus"}},
+		{name: "bogus then violation", verdicts: []conformance.RuleVerdict{"bogus", conformance.VerdictViolation}},
+		{name: "bogus between known verdicts", verdicts: []conformance.RuleVerdict{conformance.VerdictViolation, "bogus", conformance.VerdictPass}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			run := &projection.RunView{}
+			for _, verdict := range tt.verdicts {
+				run.Rules = append(run.Rules, conformance.RuleResult{Subjects: []string{"a"}, Verdict: verdict})
+			}
+
+			dsl := projectionTestDSL(t, dslModel(), run, &projection.DSLOptions{})
+			projectionTestExpectContains(t, dsl, `"concordia.status" "violation"`)
+			projectionTestExpectAbsent(t, dsl, `"concordia.status" "bogus"`, `"concordia.status" "pass"`)
+		})
+	}
+}
+
 func projectionTestDSLViewAndFocus(t *testing.T) {
 	t.Parallel()
 
