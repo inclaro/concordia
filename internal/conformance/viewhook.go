@@ -37,6 +37,30 @@ type ViewInput struct {
 	Reconciliation []ReconciliationEntry
 }
 
+type viewsIn struct {
+	viewInput *ViewInput
+}
+
+type viewsOut struct {
+	// structurizr is produced by the export verifier, not known before evaluation.
+	structurizr string
+	views       []ViewResult
+}
+
+type viewsValidationIn struct {
+	workspace *workspace.Workspace
+	model     *intent.ArchitectureModel
+}
+
+type viewsEvalIn struct {
+	workspace   *workspace.Workspace
+	viewInput   *ViewInput
+	evaluated   *EvaluateOutput
+	evaluation  *EvaluateInput
+	currency    *assessment.Evaluation
+	enforcement *EnforcementConfig
+}
+
 // ViewDiagnosticsFunc checks the view definitions of the workspace against the loaded model
 // and gives the suggested default views. An error-severity diagnostic stops the run with its
 // exit code; the other diagnostics are part of the run result. `internal/views` implements
@@ -44,15 +68,15 @@ type ViewInput struct {
 type ViewDiagnosticsFunc func(ctx context.Context, wspace *workspace.Workspace, model *intent.ArchitectureModel, git workspace.GitPort) ([]diag.Diagnostic, error)
 
 // checkViewDiagnostics runs Deps.ViewDiagnostics. With no hook it does nothing.
-func (c *checker) checkViewDiagnostics(ctx context.Context, wspace *workspace.Workspace, model *intent.ArchitectureModel) error {
-	hook := c.opts.Deps.ViewDiagnostics
+func checkViewDiagnostics(ctx context.Context, env *runEnv, input viewsValidationIn) ([]diag.Diagnostic, error) {
+	hook := env.opts.Deps.ViewDiagnostics
 	if hook == nil {
-		return nil
+		return nil, nil
 	}
 
-	found, err := hook(ctx, wspace, model, c.newGit(wspace.Root))
+	found, err := hook(ctx, input.workspace, input.model, env.newGit(input.workspace.Root))
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	failures := slices.DeleteFunc(slices.Clone(found), func(d diag.Diagnostic) bool { return d.Severity != diag.SeverityError })
@@ -65,12 +89,10 @@ func (c *checker) checkViewDiagnostics(ctx context.Context, wspace *workspace.Wo
 		first := failures[0]
 		first.Cause = append(slices.Clone(first.Cause), failures[1:]...)
 
-		return &diag.Error{Diagnostic: first, ExitCode: exit}
+		return nil, &diag.Error{Diagnostic: first, ExitCode: exit}
 	}
 
-	c.diags = append(c.diags, found...)
-
-	return nil
+	return found, nil
 }
 
 // ViewEvalInput is the input of Deps.EvaluateViews: the state of the run that the checks read, the Git port of the
@@ -110,35 +132,37 @@ type ViewEvaluation struct {
 type EvaluateViewsFunc func(ctx context.Context, in *ViewEvalInput) (*ViewEvaluation, error)
 
 // needsViewInput says whether the run keeps the state that the view checks read.
-func (c *checker) needsViewInput(wspace *workspace.Workspace) bool {
-	return c.opts.KeepViewInput || (len(wspace.Views) > 0 && c.opts.Deps.EvaluateViews != nil)
+func needsViewInput(env *runEnv, wspace *workspace.Workspace) bool {
+	return env.opts.KeepViewInput || (len(wspace.Views) > 0 && env.opts.Deps.EvaluateViews != nil)
 }
 
 // evaluateViews runs Deps.EvaluateViews after Evaluate and appends the rule results and findings to the output of
 // the evaluation, so that dispositions and the exit code treat them as normal findings. With no hook, or no
 // declared view, it does nothing.
-func (c *checker) evaluateViews(ctx context.Context, wspace *workspace.Workspace, evaluated *EvaluateOutput, input *EvaluateInput) error {
-	hook := c.opts.Deps.EvaluateViews
-	if hook == nil || len(wspace.Views) == 0 || c.viewInput == nil {
-		return nil
+func evaluateViews(ctx context.Context, env *runEnv, input *viewsEvalIn) (viewsOut, error) {
+	hook := env.opts.Deps.EvaluateViews
+
+	wspace := input.workspace
+	if hook == nil || len(wspace.Views) == 0 || input.viewInput == nil {
+		return viewsOut{}, nil
 	}
 
 	onUnknown := policy.UnknownDisposition(wspace.Check.Unknown)
-	if c.opts.Unknown != "" {
-		onUnknown = c.opts.Unknown
+	if env.opts.Unknown != "" {
+		onUnknown = env.opts.Unknown
 	}
 
 	out, err := hook(ctx, &ViewEvalInput{
-		State: c.viewInput, Git: c.newGit(wspace.Root), Getenv: c.opts.Deps.Getenv,
-		ToolVersion: c.opts.Env.ToolVersion, OnUnknown: onUnknown, Currency: currencyEvaluation(c.review),
+		State: input.viewInput, Git: env.newGit(wspace.Root), Getenv: env.opts.Deps.Getenv,
+		ToolVersion: env.opts.Env.ToolVersion, OnUnknown: onUnknown, Currency: input.currency,
 	})
 	if err != nil {
-		return err
+		return viewsOut{}, err
 	}
 
 	for i := range out.Rules {
 		rule := &out.Rules[i]
-		rule.Enforcement = c.enforcement.Resolve(&rule.Plan, "").Mode
+		rule.Enforcement = input.enforcement.Resolve(&rule.Plan, "").Mode
 	}
 
 	for i := range out.Findings {
@@ -149,7 +173,8 @@ func (c *checker) evaluateViews(ctx context.Context, wspace *workspace.Workspace
 		}
 	}
 
-	completeFindings(out.Findings, out.Rules, input, evaluated.Reconciliation)
+	evaluated := input.evaluated
+	completeFindings(out.Findings, out.Rules, input.evaluation, evaluated.Reconciliation)
 
 	evaluated.RuleResults = append(evaluated.RuleResults, out.Rules...)
 	slices.SortStableFunc(evaluated.RuleResults, func(a, b RuleResult) int { return compareStrings(a.RuleID, b.RuleID) })
@@ -159,12 +184,9 @@ func (c *checker) evaluateViews(ctx context.Context, wspace *workspace.Workspace
 		return cmp.Or(compareStrings(a.RuleID, b.RuleID), compareStrings(a.Fingerprint, b.Fingerprint))
 	})
 
-	c.views = out.Views
-	c.structurizr = out.StructurizrVersion
+	SortViews(out.Views)
 
-	SortViews(c.views)
-
-	return nil
+	return viewsOut{views: out.Views, structurizr: out.StructurizrVersion}, nil
 }
 
 // viewEvidenceKinds gives the canonical edge kinds that the checks of the declared views read: the code kinds

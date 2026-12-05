@@ -96,6 +96,28 @@ func (c *checker) runReviewPhase(ctx context.Context, input *reviewIn) error {
 	return err
 }
 
+func (c *checker) runViewValidation(ctx context.Context, input viewsValidationIn) error {
+	diagnostics, err := checkViewDiagnostics(ctx, &c.runEnv, input)
+	c.diags = append(c.diags, diagnostics...)
+
+	return err
+}
+
+func (c *checker) runViewsPhase(ctx context.Context, state *runState, evaluated *evaluatedRun) error {
+	out, err := evaluateViews(ctx, &c.runEnv, &viewsEvalIn{
+		workspace: state.wspace, viewInput: c.viewInput, evaluated: &evaluated.out,
+		evaluation: state.followUpInput(evaluated), currency: currencyEvaluation(c.review),
+		enforcement: &c.enforcement,
+	})
+	if err != nil {
+		return err
+	}
+
+	c.viewsOut = out
+
+	return nil
+}
+
 // disposed holds the result of the exception registers.
 type disposed struct {
 	orphaned []string
@@ -601,27 +623,27 @@ func coverageGlobs(state *frozen) (include, exclude []string) {
 	return include, exclude
 }
 
-// prepareViews evaluates the assessment currency and keeps the state that the view checks read. The currency is
+// prepareFollowUpInputs evaluates the assessment currency and keeps the state that the view checks read. The currency is
 // evaluated once per run, over the full evidence: `--changed` reduces the findings of edge rules only and never the
 // currency (A44). The views read the evaluation.
-func (c *checker) prepareViews(ctx context.Context, wspace *workspace.Workspace, inp *inputs, state *frozen, evidence *fetched, evaluated *EvaluateOutput, reconcile *ReconcileInput) error {
+func (c *checker) prepareFollowUpInputs(ctx context.Context, state *runState, evaluated *evaluatedRun) error {
 	if err := c.runReviewPhase(ctx, &reviewIn{
-		workspace: wspace, anchor: c.anchor, plans: inp.selected.Plans, policyFiles: inp.policyFiles,
+		workspace: state.wspace, anchor: c.anchor, plans: state.inp.selected.Plans, policyFiles: state.inp.policyFiles,
 		facts: &ReviewFactsInput{
-			Evidence: &evidence.result, BindingSet: &evidence.bindingSet, Profile: profileOf(&state.caps), Model: inp.model,
-			Root: wspace.Root, ProviderVersion: state.caps.ExecutableVersion, AdapterSchema: state.caps.AdapterSchema,
-			Coverage: c.runCov.Predicates, Bindings: inp.bindings.Bindings,
-			Environments: environmentsOfWorkspace(wspace), Assurance: reviewAssurance(c.assurance),
+			Evidence: &state.evidence.result, BindingSet: &state.evidence.bindingSet, Profile: profileOf(&state.frozen.caps), Model: state.inp.model,
+			Root: state.wspace.Root, ProviderVersion: state.frozen.caps.ExecutableVersion, AdapterSchema: state.frozen.caps.AdapterSchema,
+			Coverage: c.runCov.Predicates, Bindings: state.inp.bindings.Bindings,
+			Environments: environmentsOfWorkspace(state.wspace), Assurance: reviewAssurance(c.assurance),
 		},
 	}); err != nil {
 		return err
 	}
 
-	if c.needsViewInput(wspace) {
-		c.viewInput = &ViewInput{
-			Workspace: wspace, Reconcile: reconcile, Evidence: &evidence.result, Bindings: inp.bindings.Bindings,
-			Policies: inp.selected.Plans, Coverage: c.runCov.Predicates, Reconciliation: evaluated.Reconciliation,
-		}
+	if needsViewInput(&c.runEnv, state.wspace) {
+		c.viewsIn = viewsIn{viewInput: &ViewInput{
+			Workspace: state.wspace, Reconcile: &evaluated.reconcile, Evidence: &state.evidence.result, Bindings: state.inp.bindings.Bindings,
+			Policies: state.inp.selected.Plans, Coverage: c.runCov.Predicates, Reconciliation: evaluated.out.Reconciliation,
+		}}
 	}
 
 	return nil

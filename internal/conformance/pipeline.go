@@ -291,11 +291,8 @@ type checker struct {
 	decisionsOut
 	anchorOut
 	reviewOut
-	// viewInput is the state for the view checks, set with CheckOptions.KeepViewInput or when the run evaluates views.
-	viewInput *ViewInput
-	// views are the results of the view checks and structurizr is the CLI version that verified an export.
-	views       []ViewResult
-	structurizr string
+	viewsIn
+	viewsOut
 	// external is the assurance evidence of the run: the results of the rules of the families `effective-access`,
 	// `check-result`, and `assurance-claim`, and the verdicts of the checks of the controls (see external.go). nil: the
 	// workspace has no `assurance` key, so those rules are `unknown` and every check has no result.
@@ -478,7 +475,7 @@ func (c *checker) gatherRun(ctx context.Context, wspace *workspace.Workspace, st
 
 	c.phase("inputs")
 
-	if err := c.checkViewDiagnostics(ctx, wspace, inp.model); err != nil {
+	if err := c.runViewValidation(ctx, viewsValidationIn{workspace: wspace, model: inp.model}); err != nil {
 		return nil, err
 	}
 
@@ -600,11 +597,11 @@ func (rs *runState) followUpInput(evaluated *evaluatedRun) *EvaluateInput {
 
 // evaluateFollowUps evaluates the views, the decisions, the review and the quality scenarios over the evaluation.
 func (c *checker) evaluateFollowUps(ctx context.Context, state *runState, evaluated *evaluatedRun) error {
-	if err := c.prepareViews(ctx, state.wspace, state.inp, state.frozen, state.evidence, &evaluated.out, &evaluated.reconcile); err != nil {
+	if err := c.prepareFollowUpInputs(ctx, state, evaluated); err != nil {
 		return err
 	}
 
-	if err := c.evaluateViews(ctx, state.wspace, &evaluated.out, state.followUpInput(evaluated)); err != nil {
+	if err := c.runViewsPhase(ctx, state, evaluated); err != nil {
 		return err
 	}
 
