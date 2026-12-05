@@ -566,6 +566,10 @@ func controlFacets(control *intent.ControlAttachment) impact.Facets {
 		for _, id := range cfg.RuleIDs {
 			config = append(config, "rule="+id)
 		}
+
+		for _, id := range cfg.CheckIDs {
+			config = append(config, "check="+id)
+		}
 	}
 
 	return impact.Facets{

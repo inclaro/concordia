@@ -200,6 +200,60 @@ func TestSemanticDigestControlAndBindingSlices(t *testing.T) {
 	mustEqual(t, "the binding digest after an unrelated binding and a moved declaration", base.digests(t).Binding, other.digests(t).Binding)
 }
 
+func TestControlDigestCheckIDs(t *testing.T) {
+	t.Parallel()
+
+	control := intent.ControlAttachment{
+		ControlID: "authorization", Scope: intent.ControlScope{Level: intent.ScopeArchitecture},
+		Config: &intent.ControlConfig{},
+	}
+	sum := func(ids []string) string {
+		t.Helper()
+
+		control.Config.CheckIDs = ids
+
+		got, err := views.ControlDigest([]intent.ControlAttachment{control}, views.Subject{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return got
+	}
+
+	mustDiffer(t, "checks covered by the control", sum([]string{"a"}), sum([]string{"b"}))
+	mustEqual(t, "check order", sum([]string{"b", "a"}), sum([]string{"a", "b"}))
+	mustEqual(t, "empty checks", sum(nil), sum([]string{}))
+}
+
+func TestDefinitionDigestDepictsOrder(t *testing.T) {
+	t.Parallel()
+
+	view := containerView("payments-container")
+	view.Mapping = &views.Mapping{Depicts: &views.Depicts{
+		Digest: "image", Elements: []string{"y", "x"}, Relationships: []string{"b", "a"},
+	}}
+
+	before, err := views.DefinitionDigest(&view)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(view.Mapping.Depicts.Elements, []string{"y", "x"}) ||
+		!slices.Equal(view.Mapping.Depicts.Relationships, []string{"b", "a"}) {
+		t.Fatal("digest mutated the mapping")
+	}
+
+	view.Mapping.Depicts.Elements = []string{"x", "y"}
+	view.Mapping.Depicts.Relationships = []string{"a", "b"}
+
+	after, err := views.DefinitionDigest(&view)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mustEqual(t, "depicted set order", before, after)
+}
+
 func TestSemanticDigestOwnerAndSeverityAreNotArchitecture(t *testing.T) {
 	t.Parallel()
 
