@@ -2,6 +2,7 @@ package assessment_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,49 @@ import (
 	"github.com/inclaro/concordia/internal/diag"
 	ws "github.com/inclaro/concordia/internal/workspace"
 )
+
+func TestSignedPropagatesCancellationAndCleansTemporaryFiles(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	c := newSignedCase(t, "        - { publicKey: keys/review.pub }\n", true,
+		map[string]string{"keys/review.pub": "trusted-key"})
+	v := c.verifier(t, fakeCosign(t, "", "wrong-key"), false)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := v.Verify(ctx, c.rec)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Verify error = %v, want context.Canceled", err)
+	}
+
+	files, err := filepath.Glob(filepath.Join(tmp, "concordia-*"))
+	if err != nil || len(files) != 0 {
+		t.Fatalf("temporary signing files remain: %v (%v)", files, err)
+	}
+}
+
+type canceledKeyGit struct {
+	ws.GitPort
+}
+
+func (g canceledKeyGit) ShowFile(ctx context.Context, _, _ string) (content []byte, found bool, err error) {
+	return nil, false, ctx.Err()
+}
+
+func TestSignedPropagatesAnchorKeyCancellation(t *testing.T) {
+	t.Parallel()
+
+	c := newSignedCase(t, "        - { publicKey: keys/review.pub }\n", true, nil)
+	v := c.verifier(t, fakeCosign(t, "", ""), false)
+	v.Git = canceledKeyGit{GitPort: v.Git}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := v.Verify(ctx, c.rec)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Verify error = %v, want context.Canceled", err)
+	}
+}
 
 // signedCheckCosignArguments checks the arguments that the fake cosign recorded for a keyless verification.
 func signedCheckCosignArguments(t *testing.T, cosign, root string) {

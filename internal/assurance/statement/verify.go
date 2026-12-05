@@ -135,12 +135,14 @@ func (v *Verifier) Verify(ctx context.Context, input *VerifyInput) (Verification
 		return Verification{}, err
 	}
 
-	out.verifyProducers(ctx, exe, input)
+	if err := out.verifyProducers(ctx, exe, input); err != nil {
+		return Verification{}, err
+	}
 
 	return out, nil
 }
 
-func (out *Verification) verifyProducers(ctx context.Context, exe string, input *VerifyInput) {
+func (out *Verification) verifyProducers(ctx context.Context, exe string, input *VerifyInput) error {
 	predicateType := input.Loaded.Statement.PredicateType
 	kind := ClaimKind(predicateType)
 
@@ -153,16 +155,17 @@ func (out *Verification) verifyProducers(ctx context.Context, exe string, input 
 			continue
 		}
 
-		opts, err := signer(&ordered[i], input)
-		if err == nil {
-			err = cosign.VerifyBlobAttestation(ctx, exe, input.Path, predicateType, opts)
+		err := verifyProducer(ctx, exe, &ordered[i], input)
+
+		if err != nil && ctx.Err() != nil {
+			return ctx.Err()
 		}
 
 		if err == nil {
 			out.Signature = SignatureVerified
 			out.ProducerID = ordered[i].ID
 
-			return
+			return nil
 		}
 
 		if failure == "" {
@@ -172,6 +175,17 @@ func (out *Verification) verifyProducers(ctx context.Context, exe string, input 
 
 	out.Signature = SignatureFailed
 	out.Failure = failure
+
+	return nil
+}
+
+func verifyProducer(ctx context.Context, exe string, producer *workspace.Producer, input *VerifyInput) error {
+	opts, err := signer(producer, input)
+	if err != nil {
+		return err
+	}
+
+	return cosign.VerifyBlobAttestation(ctx, exe, input.Path, input.Loaded.Statement.PredicateType, opts)
 }
 
 // path gives the cosign executable, looked up once.

@@ -19,6 +19,22 @@ import (
 
 var now = time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
 
+func TestVerifyPropagatesCancellation(t *testing.T) {
+	t.Parallel()
+
+	loaded, path := checkResultBundle(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := verifier(fakeCosign(t, "exit 1")).Verify(ctx, &statement.VerifyInput{
+		Loaded: loaded, Path: path,
+		Producers: []workspace.Producer{producer("ci", "env://CI_KEY", workspace.ProducerClaimCheckResult)},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Verify error = %v, want context.Canceled", err)
+	}
+}
+
 // producer is a declared producer with a signing key and the claim kinds it may attest.
 func producer(id, key string, claims ...string) workspace.Producer {
 	return workspace.Producer{

@@ -215,13 +215,11 @@ func renderTool(ctx context.Context, opts *Options, res *Result, bld *builder) e
 	}
 
 	// The toolchain checks come after the pre-scan: a source that is refused starts no program at all.
-	bwrap, haveSandbox := findSandbox(ctx, opts.Run, opts.Locate)
-	if opts.RequireOsSandbox {
-		if err := requireSandbox(haveSandbox); err != nil {
-			bld.fail(res, "", "")
+	bwrap, haveSandbox, err := resolveSandbox(ctx, opts)
+	if err != nil {
+		bld.fail(res, "", "")
 
-			return err
-		}
+		return err
 	}
 
 	exe, id, err := ResolveRenderer(ctx, opts.Run, opts.Locate, src.Tool, opts.Pins)

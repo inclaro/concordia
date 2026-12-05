@@ -3,14 +3,50 @@ package render_test
 import (
 	"context"
 	"errors"
+	"runtime"
 	"testing"
 
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/render"
 	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/procexec"
 	"github.com/inclaro/concordia/internal/workspace"
 )
+
+func TestSandboxCancellationIsNotAToolchainFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"already-canceled", "during-probe"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if name == "during-probe" && runtime.GOOS != "linux" {
+				t.Skip("sandbox probing requires Linux")
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			opts := fakeOptions(t, fixtures(t), kustomizeSource("production", "kustomize-shop/overlays/staging"), minimalManifest, nil)
+			opts.RequireOsSandbox = true
+			opts.Locate = locator(map[string]string{"bwrap": "/fake/bwrap"})
+			opts.Run = func(context.Context, string, []string, procexec.Options) (procexec.Result, error) {
+				cancel()
+				return procexec.Result{}, context.Canceled
+			}
+
+			if name == "already-canceled" {
+				cancel()
+			}
+
+			_, err := render.Render(ctx, opts)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Render error = %v, want context.Canceled", err)
+			}
+		})
+	}
+}
 
 func TestRequireOsSandboxWithoutBubblewrapIsAToolchainError(t *testing.T) {
 	t.Parallel()

@@ -79,29 +79,19 @@ func (s *Signed) Verify(ctx context.Context, rec Record) (VerifyResult, error) {
 
 	var failures []string
 
-	for _, signer := range signers {
-		opts, label, cleanKey, err := s.optionsOf(ctx, &signer)
-		if err != nil {
-			failures = append(failures, label+": "+err.Error())
+	input := signedInput{exe: exe, blob: blob, bundle: bundlePath, reviewer: rec.Reviewer.Identity}
 
-			continue
+	for _, signer := range signers {
+		label, err := s.verifySigner(ctx, &signer, &input)
+		if err != nil && ctx.Err() != nil {
+			return VerifyResult{}, ctx.Err()
 		}
 
-		verr := cosign.VerifyBlob(ctx, exe, blob, bundlePath, opts)
-
-		cleanKey()
-
-		if verr == nil {
-			if signer.PublicKey == "" && signer.Identity != rec.Reviewer.Identity {
-				failures = append(failures, fmt.Sprintf("%s: the record names reviewer '%s'", label, rec.Reviewer.Identity))
-
-				continue
-			}
-
+		if err == nil {
 			return VerifyResult{Applied: true, Mechanism: MechanismSigned, Authority: auth.ID, Signer: label}, nil
 		}
 
-		failures = append(failures, label+": "+verr.Error())
+		failures = append(failures, label+": "+err.Error())
 	}
 
 	if len(unavailable) > 0 && len(failures) == 0 {
@@ -110,6 +100,32 @@ func (s *Signed) Verify(ctx context.Context, rec Record) (VerifyResult, error) {
 
 	return notApplied(&rec, &auth, SignerNotListed, fmt.Sprintf(
 		"no signer of authority '%s' signed it (%s)", auth.ID, strings.Join(failures, "; "))), nil
+}
+
+type signedInput struct {
+	exe      string
+	blob     string
+	bundle   string
+	reviewer string
+}
+
+func (s *Signed) verifySigner(ctx context.Context, signer *workspace.Signer, input *signedInput) (string, error) {
+	opts, label, cleanup, err := s.optionsOf(ctx, signer)
+	defer cleanup()
+
+	if err != nil {
+		return label, err
+	}
+
+	if err := cosign.VerifyBlob(ctx, input.exe, input.blob, input.bundle, opts); err != nil {
+		return label, err
+	}
+
+	if signer.PublicKey == "" && signer.Identity != input.reviewer {
+		return label, fmt.Errorf("the record names reviewer '%s'", input.reviewer)
+	}
+
+	return label, nil
 }
 
 // usableSigners splits the signers into those that can be verified here and those that cannot. With --offline no
@@ -192,6 +208,8 @@ func (s *Signed) optionsOf(ctx context.Context, signer *workspace.Signer) (cosig
 	content, found, err := s.Git.ShowFile(ctx, s.Anchor.Revision, filepath.ToSlash(signer.PublicKey))
 
 	switch {
+	case err != nil && ctx.Err() != nil:
+		return cosign.VerifyOptions{}, label, noop, err
 	case err != nil:
 		return cosign.VerifyOptions{}, label, noop, fmt.Errorf("cannot read the key at the trust anchor: %w", err)
 	case !found:

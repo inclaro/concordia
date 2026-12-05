@@ -63,16 +63,30 @@ func bwrapArgs(spec sandboxSpec, command []string) []string {
 	return append(args, command...)
 }
 
-// findSandbox says whether the OS sandbox can be used: Linux, bubblewrap found, and a trial run with the same
-// namespaces succeeds (user namespaces may be disabled). It gives the bubblewrap path.
-func findSandbox(ctx context.Context, run renderer.Runner, locate renderer.Locator) (string, bool) {
-	if runtime.GOOS != "linux" {
-		return "", false
+// resolveSandbox finds a usable bubblewrap and enforces the sandbox requirement.
+func resolveSandbox(ctx context.Context, opts *Options) (bwrap string, found bool, err error) {
+	bwrap, _ = opts.Locate("bwrap")
+
+	found, err = findSandbox(ctx, opts.Run, bwrap)
+	if err != nil {
+		return "", false, err
 	}
 
-	bwrap, err := locate("bwrap")
-	if err != nil {
-		return "", false
+	if opts.RequireOsSandbox {
+		err = requireSandbox(found)
+	}
+
+	return bwrap, found, err
+}
+
+// findSandbox tests whether bubblewrap can create the required namespaces.
+func findSandbox(ctx context.Context, run renderer.Runner, bwrap string) (bool, error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+
+	if runtime.GOOS != "linux" || bwrap == "" {
+		return false, nil
 	}
 
 	res, err := run(ctx, bwrap, []string{
@@ -80,11 +94,8 @@ func findSandbox(ctx context.Context, run renderer.Runner, locate renderer.Locat
 		roBindTry, libDir, libDir, roBindTry, lib64Dir, lib64Dir, "--proc", "/proc", "--dev", "/dev", "--",
 		binDir + "/sh", "-c", "exit 0",
 	}, procexec.Options{Timeout: sandboxProbeTimeout, MaxBuffer: sandboxProbeMaxBuffer, Env: []string{"PATH=/usr/bin:" + binDir}})
-	if err != nil || res.Code != 0 || res.TimedOut {
-		return "", false
-	}
 
-	return bwrap, true
+	return err == nil && res.Code == 0 && !res.TimedOut, ctx.Err()
 }
 
 // requireSandbox gives the CO-PRV-004 error (exit 5) for `requireOsSandbox` when no sandbox can be used.
