@@ -16,6 +16,7 @@ import (
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/digest"
+	"github.com/inclaro/concordia/internal/strictjson"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -112,64 +113,25 @@ type envelope struct {
 	} `json:"signatures"`
 }
 
-// container holds the keys that tell the forms apart.
-type container struct {
-	Type                 string          `json:"_type"` //nolint:tagliatelle // in-toto names the key `_type`.
-	MediaType            string          `json:"mediaType"`
-	DSSEEnvelope         *envelope       `json:"dsseEnvelope"`
-	VerificationMaterial json.RawMessage `json:"verificationMaterial"`
-	PayloadType          string          `json:"payloadType"`
-	Payload              string          `json:"payload"`
-	Signatures           json.RawMessage `json:"signatures"`
-}
-
 // Parse reads one statement file. path is the workspace-relative path; it is only used in messages and in Loaded.
 // A file that is not a valid statement gives a *MalformedError error.
 func Parse(path string, data []byte) (Loaded, error) {
-	loaded := Loaded{Path: path, Digest: digest.OfBytes(data)}
+	fields, form, err := readDocument(data)
 
-	fail := func(format string, args ...any) (Loaded, error) {
-		return Loaded{}, &MalformedError{Path: path, Reason: fmt.Sprintf(format, args...)}
+	loaded := Loaded{Path: path, Digest: digest.OfBytes(data), Form: form}
+	if err == nil {
+		err = decodeMembers(fields, map[string]any{
+			"_type": &loaded.Statement.Type, "subject": &loaded.Statement.Subject,
+			"predicateType": &loaded.Statement.PredicateType, predicateKey: &loaded.Statement.Predicate,
+		})
 	}
 
-	var top container
-	if err := json.Unmarshal(data, &top); err != nil {
-		return fail("not valid JSON: %v", jsonProblem(err))
+	if err == nil {
+		err = loaded.Statement.validate()
 	}
 
-	payload := data
-
-	switch {
-	case top.DSSEEnvelope != nil || strings.HasPrefix(top.MediaType, bundleMediaPrefix):
-		if top.DSSEEnvelope == nil {
-			return fail("the Sigstore bundle holds no DSSE envelope, so it is not an attestation")
-		}
-
-		loaded.Form = FormBundle
-
-		var err error
-		if payload, err = envelopePayload(top.DSSEEnvelope); err != nil {
-			return fail("%v", err)
-		}
-	case top.PayloadType != "" || top.Payload != "":
-		loaded.Form = FormEnvelope
-
-		var err error
-		if payload, err = envelopePayload(&envelope{PayloadType: top.PayloadType, Payload: top.Payload}); err != nil {
-			return fail("%v", err)
-		}
-	case top.Type != "":
-		loaded.Form = FormStatement
-	default:
-		return fail("not an in-toto statement, a DSSE envelope, or a Sigstore bundle")
-	}
-
-	if err := json.Unmarshal(payload, &loaded.Statement); err != nil {
-		return fail("the statement is not valid: %v", jsonProblem(err))
-	}
-
-	if err := loaded.Statement.validate(); err != nil {
-		return fail("%v", err)
+	if err != nil {
+		return Loaded{}, &MalformedError{Path: path, Reason: err.Error()}
 	}
 
 	return loaded, nil
@@ -363,17 +325,21 @@ func (f Fields) Missing(required []string) []string {
 // DecodePredicate decodes the predicate of a statement of the wanted type into out and gives the generic form. A
 // predicate of another type, a predicate that is not an object, and a field of the wrong JSON type are errors: the
 // file is malformed. A field that is absent is not an error here; the caller lists it with Fields.Missing.
-func DecodePredicate(st *Statement, want string, out any) (Fields, error) {
-	if st.PredicateType != want {
-		return nil, fmt.Errorf("the predicate type is %q, want %q", st.PredicateType, want)
+func DecodePredicate(stmt *Statement, want string, out any) (Fields, error) {
+	if stmt.PredicateType != want {
+		return nil, fmt.Errorf("the predicate type is %q, want %q", stmt.PredicateType, want)
+	}
+
+	if err := strictjson.Check(stmt.Predicate); err != nil {
+		return nil, fmt.Errorf("the predicate is not valid: %w", err)
 	}
 
 	var fields Fields
-	if err := json.Unmarshal(st.Predicate, &fields); err != nil || fields == nil {
+	if err := json.Unmarshal(stmt.Predicate, &fields); err != nil || fields == nil {
 		return nil, errors.New("the predicate is not a JSON object")
 	}
 
-	if err := json.Unmarshal(st.Predicate, out); err != nil {
+	if err := json.Unmarshal(stmt.Predicate, out); err != nil {
 		return nil, fmt.Errorf("the predicate does not match %s: %w", want, jsonProblem(err))
 	}
 
