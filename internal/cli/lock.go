@@ -13,6 +13,7 @@ import (
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/fetch"
 	"github.com/inclaro/concordia/internal/intent"
+	"github.com/inclaro/concordia/internal/lockimpact"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/remote"
 	"github.com/inclaro/concordia/internal/workspace"
@@ -211,7 +212,7 @@ func repinToolchain(ctx context.Context, app *Context, target lockTarget, before
 		}
 	}
 
-	if len(toolchainChanges(before, &lock.Resolved)) == 0 {
+	if len(lockimpact.ToolchainChanges(before, &lock.Resolved)) == 0 {
 		return nil
 	}
 
@@ -219,7 +220,7 @@ func repinToolchain(ctx context.Context, app *Context, target lockTarget, before
 		return err
 	}
 
-	return writeUpgradeImpact(ctx, app, target.wsp, before, &lock.Resolved)
+	return writeUpgradeImpact(ctx, app, target.wsp, lockimpact.New(before, &lock.Resolved))
 }
 
 // repinRenderers pins the renderers (helm, kustomize) that a declared rendering source uses: version and digest of the

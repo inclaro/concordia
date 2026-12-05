@@ -7,6 +7,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/assurance/claims"
 	"github.com/inclaro/concordia/internal/assurance/renderer"
+	"github.com/inclaro/concordia/internal/lockimpact"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -44,7 +45,7 @@ func (s *rendererState) capability() capability {
 	if s.err != nil {
 		detail := "optional: " + s.tool + " not found"
 		if s.needed {
-			detail = "required by a declared rendering source: " + message(s.err)
+			detail = "required by a declared rendering source: " + lockimpact.Message(s.err)
 		}
 
 		return capability{Name: s.tool, Status: statusMissing, Detail: detail, Required: s.needed}

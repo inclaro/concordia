@@ -1,4 +1,4 @@
-package cli
+package lockimpact
 
 import (
 	"maps"
@@ -95,7 +95,7 @@ func equivalenceRecorded() (recorded, same *runSnapshot) {
 	return recorded, &rerun
 }
 
-func TestEquivalenceIsShownOnlyForAnUnchangedLatestRun(t *testing.T) {
+func TestEquivalenceIsShownForAnUnchangedLatestRun(t *testing.T) {
 	t.Parallel()
 
 	recorded, same := equivalenceRecorded()
@@ -108,12 +108,18 @@ func TestEquivalenceIsShownOnlyForAnUnchangedLatestRun(t *testing.T) {
 	if verdict := judgeEquivalence(nil, latest); !verdict.Shown || verdict.Statement != statementShown {
 		t.Fatalf("unchanged run: %+v", verdict)
 	}
+}
+
+func TestEquivalenceIsNotShownForAChangedLatestRun(t *testing.T) {
+	t.Parallel()
+
+	recorded, same := equivalenceRecorded()
 
 	changed := *same
 	changed.Findings = []findingRef{{RuleID: "CO-A", Fingerprint: "sha256:2"}}
 	changed.Verdicts = map[string]string{"CO-A": "violation"}
 
-	latest, err = compareRuns(recorded, &changed)
+	latest, err := compareRuns(recorded, &changed)
 	if err != nil {
 		t.Fatal(err)
 	}

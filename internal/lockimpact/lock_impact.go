@@ -1,4 +1,5 @@
-package cli
+// Package lockimpact compares toolchain upgrades with the latest recorded run.
+package lockimpact
 
 import (
 	"context"
@@ -7,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/conformance"
@@ -60,18 +60,18 @@ const (
 	levelRankFull
 )
 
-// upgradeImpact is the digest-impact report of `lock update` (MIG-05).
-type upgradeImpact struct {
+// Report is the digest-impact report of `lock update` (MIG-05).
+type Report struct {
 	// Latest is what the latest recorded run shows; nil when no run is recorded.
-	Latest        *latestRunImpact  `json:"latestRun"`
+	Latest        *LatestRun        `json:"latestRun"`
 	SchemaVersion string            `json:"schemaVersion"`
-	Changes       []toolchainChange `json:"changes"`
+	Changes       []ToolchainChange `json:"changes"`
 	Capabilities  *capabilityImpact `json:"capabilities,omitempty"`
 	Equivalence   equivalence       `json:"equivalence"`
 }
 
-// toolchainChange is one component of the toolchain whose pinned value changed.
-type toolchainChange struct {
+// ToolchainChange is one component of the toolchain whose pinned value changed.
+type ToolchainChange struct {
 	Component string `json:"component"`
 	From      string `json:"from"`
 	To        string `json:"to"`
@@ -132,8 +132,8 @@ type verdictChange struct {
 	After  string `json:"after"`
 }
 
-// latestRunImpact compares the latest recorded run with the same run evaluated with the new toolchain.
-type latestRunImpact struct {
+// LatestRun compares the latest recorded run with the same run evaluated with the new toolchain.
+type LatestRun struct {
 	Path  string `json:"path"`
 	RunID string `json:"runId"`
 	// Reason says why the new toolchain could not evaluate the workspace (Reevaluated is false).
@@ -172,8 +172,8 @@ type runSnapshot struct {
 	Policies     []conformance.InputRef
 }
 
-// toolchainChanges lists the pinned components that differ between two locks.
-func toolchainChanges(before, after *workspace.LockResolved) []toolchainChange {
+// ToolchainChanges lists the pinned components that differ between two locks.
+func ToolchainChanges(before, after *workspace.LockResolved) []ToolchainChange {
 	profileText := func(p *workspace.LockProfile) string {
 		if p == nil {
 			return noProfile
@@ -190,7 +190,7 @@ func toolchainChanges(before, after *workspace.LockResolved) []toolchainChange {
 		return v
 	}
 
-	pairs := []toolchainChange{
+	pairs := []ToolchainChange{
 		{componentCBM, before.CBM.ExecutableVersion, after.CBM.ExecutableVersion},
 		{componentExecutable, orUnrecorded(before.CBM.SHA256), orUnrecorded(after.CBM.SHA256)},
 		{componentAdapter, before.CBM.AdapterSchema, after.CBM.AdapterSchema},
@@ -199,7 +199,7 @@ func toolchainChanges(before, after *workspace.LockResolved) []toolchainChange {
 		{componentNormalization, orUnrecorded(before.CBM.NormalizationVersion), orUnrecorded(after.CBM.NormalizationVersion)},
 	}
 
-	var out []toolchainChange
+	var out []ToolchainChange
 
 	for _, p := range pairs {
 		if p.From != p.To {
@@ -449,8 +449,8 @@ func policiesDigest(policies []conformance.InputRef) (string, error) {
 }
 
 // compareRuns compares the latest recorded run with its re-evaluation.
-func compareRuns(recorded, now *runSnapshot) (*latestRunImpact, error) {
-	out := &latestRunImpact{
+func compareRuns(recorded, now *runSnapshot) (*LatestRun, error) {
+	out := &LatestRun{
 		RunID: recorded.RunID, Reevaluated: true, Digests: []digestChange{},
 		FindingsRemoved: []findingRef{}, FindingsAdded: []findingRef{}, VerdictChanges: []verdictChange{},
 	}
@@ -550,7 +550,7 @@ func verdictChanges(recorded, now map[string]string) []verdictChange {
 }
 
 // judgeEquivalence says whether the upgrade is shown not to change the results of the latest run.
-func judgeEquivalence(capabilities *capabilityImpact, latest *latestRunImpact) equivalence {
+func judgeEquivalence(capabilities *capabilityImpact, latest *LatestRun) equivalence {
 	reasons := capabilityReasons(capabilities)
 
 	switch {
@@ -589,7 +589,7 @@ func capabilityReasons(capabilities *capabilityImpact) []string {
 }
 
 // latestReasons says what in the evaluation of the latest run stops the report from showing equivalence.
-func latestReasons(latest *latestRunImpact) []string {
+func latestReasons(latest *LatestRun) []string {
 	var reasons []string
 
 	findingsChanged := false
@@ -705,17 +705,17 @@ func snapshotOf(run *conformance.Run) (*runSnapshot, error) {
 }
 
 // notEvaluated is the entry of a latest run that the new toolchain could not evaluate.
-func notEvaluated(path, runID, reason string) *latestRunImpact {
-	return &latestRunImpact{
+func notEvaluated(path, runID, reason string) *LatestRun {
+	return &LatestRun{
 		Path: path, RunID: runID, Reason: reason, Digests: []digestChange{},
 		FindingsRemoved: []findingRef{}, FindingsAdded: []findingRef{}, VerdictChanges: []verdictChange{},
 	}
 }
 
-// latestRunImpactOf evaluates the latest recorded run again with the lock that was just written.
+// EvaluateLatest evaluates the latest recorded run again with the lock that was just written.
 // found is false when no run is recorded. A failed evaluation is recorded in the report, not returned:
 // the lock is already updated and the report says that equivalence is not shown.
-func latestRunImpactOf(ctx context.Context, app *Context, wsp *workspace.Workspace) (latest *latestRunImpact, found bool, err error) {
+func EvaluateLatest(ctx context.Context, env *conformance.Env, deps *conformance.Deps, wsp *workspace.Workspace) (latest *LatestRun, found bool, err error) {
 	path, recorded, readErr := readLatestRun(wsp)
 	if readErr != nil {
 		return notEvaluated(path, "", readErr.Error()), true, nil
@@ -726,14 +726,14 @@ func latestRunImpactOf(ctx context.Context, app *Context, wsp *workspace.Workspa
 	}
 
 	run, runErr := conformance.RunCheck(ctx, &conformance.CheckOptions{
-		Env: checkEnv(app), Deps: checkDeps(app), SkipReports: true, KeepEvidence: true,
+		Env: *env, Deps: *deps, SkipReports: true, KeepEvidence: true,
 	})
 	if runErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, false, fmt.Errorf("lock update: %w", ctxErr)
 		}
 
-		return notEvaluated(path, recorded.RunID, message(runErr)), true, nil
+		return notEvaluated(path, recorded.RunID, Message(runErr)), true, nil
 	}
 
 	now, err := snapshotOf(run)
@@ -751,153 +751,44 @@ func latestRunImpactOf(ctx context.Context, app *Context, wsp *workspace.Workspa
 	return out, true, nil
 }
 
-// writeUpgradeImpact builds the digest-impact report for the toolchain change that `lock update` just wrote,
-// saves it as canonical JSON in the workspace, and prints the text summary.
-func writeUpgradeImpact(ctx context.Context, app *Context, wsp *workspace.Workspace, before, after *workspace.LockResolved) error {
-	changes := toolchainChanges(before, after)
+// New builds a report for changed toolchain pins, or returns nil when none changed.
+func New(before, after *workspace.LockResolved) *Report {
+	changes := ToolchainChanges(before, after)
 	if len(changes) == 0 {
 		return nil
 	}
 
-	impact := &upgradeImpact{SchemaVersion: impactSchemaVersion, Changes: changes}
-
-	if changed := slices.ContainsFunc(changes, func(c toolchainChange) bool { return c.Component == componentProfile }); changed {
+	impact := &Report{SchemaVersion: impactSchemaVersion, Changes: changes}
+	if slices.ContainsFunc(changes, func(c ToolchainChange) bool { return c.Component == componentProfile }) {
 		impact.Capabilities = capabilityImpactOf(before, after)
 	}
 
-	latest, found, err := latestRunImpactOf(ctx, app, wsp)
-	if err != nil {
-		return err
-	}
+	return impact
+}
 
-	if found {
-		impact.Latest = latest
-	}
+// Write completes the report with the latest run and saves it as canonical JSON.
+func (u *Report) Write(wsp *workspace.Workspace, latest *LatestRun) error {
+	u.Latest = latest
+	u.Equivalence = judgeEquivalence(u.Capabilities, u.Latest)
 
-	impact.Equivalence = judgeEquivalence(impact.Capabilities, impact.Latest)
-
-	text, err := canonjson.Marshal(impact)
+	text, err := canonjson.Marshal(u)
 	if err != nil {
 		return fmt.Errorf("encode the digest-impact report: %w", err)
 	}
 
 	if err := fsutil.WriteFileAtomic(wsp.ResolveInRoot(digestImpactPath), text); err != nil {
-		return diag.Fail(diag.REP001, diag.Params{keyPath: digestImpactPath, keyDetail: err.Error()})
+		return diag.Fail(diag.REP001, diag.Params{"path": digestImpactPath, "detail": err.Error()})
 	}
-
-	app.Out(impact.summary())
 
 	return nil
 }
 
-// summary is the text summary of the report.
-func (u *upgradeImpact) summary() string {
-	var out strings.Builder
-
-	out.WriteString("digest impact (" + digestImpactPath + ")\n")
-
-	for _, change := range u.Changes {
-		fmt.Fprintf(&out, "  %s: %s -> %s\n", change.Component, change.From, change.To)
+// Message gives the message of a diagnostic error, or the text of another error.
+func Message(err error) string {
+	var failure *diag.Error
+	if errors.As(err, &failure) {
+		return failure.Diagnostic.Message
 	}
 
-	if u.Capabilities != nil {
-		u.writeCapabilities(&out, u.Capabilities)
-	}
-
-	if u.Latest != nil {
-		writeLatest(&out, u.Latest)
-	} else {
-		out.WriteString("  latest run: none recorded\n")
-	}
-
-	out.WriteString("  " + u.Equivalence.Statement + "\n")
-
-	for _, reason := range u.Equivalence.Reasons {
-		out.WriteString("    - " + reason + "\n")
-	}
-
-	return out.String()
-}
-
-func (u *upgradeImpact) writeCapabilities(out *strings.Builder, caps *capabilityImpact) {
-	if !caps.Comparable {
-		out.WriteString("  capabilities: " + caps.Note + "\n")
-
-		return
-	}
-
-	writeFamilyChanges(out, caps.Families)
-
-	for i := range caps.Regressions {
-		fmt.Fprintf(out, "  capability regression: %s %s -> %s\n", caps.Regressions[i].Family, caps.Regressions[i].Was, caps.Regressions[i].Now)
-	}
-
-	if len(caps.Fixtures) > 0 {
-		fmt.Fprintf(out, "  fixtures that validate the changed families: %s\n", preview(caps.Fixtures))
-	}
-
-	if len(caps.ProfileFixtures) > 0 {
-		fmt.Fprintf(out, "  fixtures of the new profile: %s\n", preview(caps.ProfileFixtures))
-	}
-}
-
-// writeFamilyChanges lists the changed families by kind of change.
-func writeFamilyChanges(out *strings.Builder, families []familyDelta) {
-	if len(families) == 0 {
-		out.WriteString("  capabilities: no family changes\n")
-	}
-
-	byChange := map[string][]string{}
-	for i := range families {
-		byChange[families[i].Change] = append(byChange[families[i].Change], families[i].Family)
-	}
-
-	for _, change := range []string{changeAdded, changeImproved, changeReduced, changeRemoved, changeMaturity, changeLossModes} {
-		if names := byChange[change]; len(names) > 0 {
-			fmt.Fprintf(out, "  capabilities %s: %s\n", change, preview(names))
-		}
-	}
-}
-
-func writeLatest(out *strings.Builder, latest *latestRunImpact) {
-	if !latest.Reevaluated {
-		fmt.Fprintf(out, "  latest run %s: not evaluated with the new toolchain: %s\n", latest.RunID, latest.Reason)
-
-		return
-	}
-
-	fmt.Fprintf(out, "  latest run %s:\n", latest.RunID)
-
-	for i := range latest.Digests {
-		switch d := &latest.Digests[i]; {
-		case !d.Recorded:
-			fmt.Fprintf(out, "    %s digest: not recorded by the latest run; now %s\n", d.Name, d.After)
-		case d.Changed:
-			fmt.Fprintf(out, "    %s digest: %s -> %s\n", d.Name, d.Before, d.After)
-		default:
-			fmt.Fprintf(out, "    %s digest: unchanged\n", d.Name)
-		}
-	}
-
-	for i := range latest.FindingsRemoved {
-		fmt.Fprintf(out, "    fingerprint removed: %s %s\n", latest.FindingsRemoved[i].RuleID, latest.FindingsRemoved[i].Fingerprint)
-	}
-
-	for i := range latest.FindingsAdded {
-		fmt.Fprintf(out, "    fingerprint added: %s %s\n", latest.FindingsAdded[i].RuleID, latest.FindingsAdded[i].Fingerprint)
-	}
-
-	for i := range latest.VerdictChanges {
-		v := &latest.VerdictChanges[i]
-		fmt.Fprintf(out, "    verdict of %s: %s -> %s\n", v.RuleID, v.Before, v.After)
-	}
-}
-
-// preview joins the first names of a list.
-func preview(names []string) string {
-	if len(names) <= listPreview {
-		return strings.Join(names, ", ")
-	}
-
-	return fmt.Sprintf("%s and %d more", strings.Join(names[:listPreview], ", "), len(names)-listPreview)
+	return err.Error()
 }

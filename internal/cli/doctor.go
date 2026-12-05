@@ -18,6 +18,7 @@ import (
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/cbmpin"
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/lockimpact"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/procexec"
 	"github.com/inclaro/concordia/internal/projection"
@@ -210,21 +211,11 @@ func writable(path string) bool {
 	return closeErr == nil && removeErr == nil
 }
 
-// message gives the message of a diagnostic error, or the text of another error.
-func message(err error) string {
-	var failure *diag.Error
-	if errors.As(err, &failure) {
-		return failure.Diagnostic.Message
-	}
-
-	return err.Error()
-}
-
 func checkWorkspace(wsp *workspace.Workspace, loadErr error) capability {
 	if wsp == nil {
 		detail := "workspace not loaded"
 		if loadErr != nil {
-			detail = message(loadErr)
+			detail = lockimpact.Message(loadErr)
 		}
 
 		return capability{Name: capWorkspace, Status: statusMissing, Detail: detail}
@@ -280,7 +271,7 @@ func cbmUnavailable(err error) capability {
 		status = statusIncompatible
 	}
 
-	return capability{Name: capCbm, Status: status, Detail: message(err)}
+	return capability{Name: capCbm, Status: status, Detail: lockimpact.Message(err)}
 }
 
 // unindexedProject gives the first project of the workspace that CBM has not indexed, or "".
@@ -312,7 +303,7 @@ func checkCbm(ctx context.Context, client observation.Client, wsp *workspace.Wor
 	identity, err := observation.IdentifyExecutable(client)
 	if err != nil {
 		if item.Status == statusAvailable {
-			item.Status, item.Detail = statusDegraded, "cannot identify the executable: "+message(err)
+			item.Status, item.Detail = statusDegraded, "cannot identify the executable: "+lockimpact.Message(err)
 		}
 
 		return item
@@ -332,12 +323,12 @@ func checkCbmBuild(ctx context.Context, client observation.Client, wsp *workspac
 
 	assessment, _, err := observation.AssessBuild(version)
 	if err != nil {
-		return capability{Name: capCbm, Status: statusIncompatible, Version: version, Detail: message(err)}
+		return capability{Name: capCbm, Status: statusIncompatible, Version: version, Detail: lockimpact.Message(err)}
 	}
 
 	projects, err := listAllProjects(ctx, client)
 	if err != nil {
-		return capability{Name: capCbm, Status: statusDegraded, Version: version, Detail: "list_projects failed: " + message(err)}
+		return capability{Name: capCbm, Status: statusDegraded, Version: version, Detail: "list_projects failed: " + lockimpact.Message(err)}
 	}
 
 	if name := unindexedProject(wsp, projects); name != "" {
@@ -429,7 +420,7 @@ func checkLock(wsp *workspace.Workspace, cbm *capability, renderers []rendererSt
 
 	lock, found, err := workspace.ReadLock(workspace.LockPathFor(wsp.Root))
 	if err != nil {
-		return capability{Name: capLock, Status: statusIncompatible, Detail: message(err)}
+		return capability{Name: capLock, Status: statusIncompatible, Detail: lockimpact.Message(err)}
 	}
 
 	if !found {
