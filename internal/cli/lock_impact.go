@@ -320,7 +320,7 @@ func familyDeltasBetween(oldFamilies, newFamilies map[string]observation.FamilyS
 		deltas = append(deltas, delta)
 	}
 
-	return deltas, sortedKeys(named)
+	return deltas, canonjson.SortedKeys(named)
 }
 
 // profileFixtureNames gives the sorted fixtures that any family of the profile names.
@@ -333,7 +333,7 @@ func profileFixtureNames(profile *observation.CapabilityProfile) []string {
 		}
 	}
 
-	return sortedKeys(all)
+	return canonjson.SortedKeys(all)
 }
 
 // sortedKeyUnion gives the keys of both maps, sorted and without repeats.
@@ -376,17 +376,6 @@ func familyDeltaOf(name string, was, now *observation.FamilyState, current *obse
 	}
 
 	return delta, true
-}
-
-func sortedKeys(set map[string]bool) []string {
-	out := make([]string, 0, len(set))
-	for key := range set {
-		out = append(out, key)
-	}
-
-	slices.SortFunc(out, canonjson.CompareUTF16)
-
-	return out
 }
 
 // capabilityImpactOf resolves the profiles of two locks and compares them. A profile that this build does not ship

@@ -29,6 +29,18 @@ const (
 	lowControl = 0x20
 )
 
+// SortedKeys gives the keys of a map, ordered by UTF-16 code units.
+func SortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+
+	slices.SortFunc(keys, CompareUTF16)
+
+	return keys
+}
+
 // Marshal gives the canonical JSON text of v. The value is first encoded with
 // encoding/json, so struct tags and json.Marshaler apply. A field that
 // encoding/json leaves out (omitempty) is not in the result.

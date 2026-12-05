@@ -561,7 +561,7 @@ func dynamicPathOf(run *projection.RunView, wanted string, bindings []binding.Bi
 	}
 
 	return &projection.DynamicPath{
-		Key:   "evidence-" + hex[:min(fingerprintShort, len(hex))],
+		Key:   "evidence-" + firstHex(wanted),
 		Title: finding.RuleID + ": " + finding.Message,
 		Steps: steps,
 	}, nil

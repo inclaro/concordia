@@ -103,18 +103,7 @@ type resultFinding struct {
 }
 
 // resultsPath gives the JSON results file that the workspace configures (report.outputs), or the default.
-func resultsPath(wsp *workspace.Workspace) string { return wsp.ResolveInRoot(resultsRel(wsp)) }
-
-// resultsRel is resultsPath as the workspace writes it: relative to the workspace root, with "/".
-func resultsRel(wsp *workspace.Workspace) string {
-	for _, o := range wsp.Report.Outputs {
-		if o.Format == workspace.ReportJSON {
-			return o.Path
-		}
-	}
-
-	return workspace.DefaultReportPath
-}
+func resultsPath(wsp *workspace.Workspace) string { return wsp.ResolveInRoot(jsonReportPath(wsp)) }
 
 // readResultFindings reads the findings of the last results file. It gives ok=false when there is none.
 func readResultFindings(wsp *workspace.Workspace) ([]resultFinding, bool) {

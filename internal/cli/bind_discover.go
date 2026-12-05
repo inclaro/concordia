@@ -118,18 +118,6 @@ func slugsOf(id, name string) nodeSlugs {
 	return nodeSlugs{ids: idSlugs, all: all}
 }
 
-// bindSortedKeys gives the keys of a map, ordered by UTF-16 code units.
-func bindSortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-
-	slices.SortFunc(keys, canonjson.CompareUTF16)
-
-	return keys
-}
-
 func includeRoots(include []string) []string {
 	if len(include) == 0 {
 		return []string{""}
@@ -165,7 +153,7 @@ func candidateDirs(files, include []string) []string {
 		}
 	}
 
-	return bindSortedKeys(seen)
+	return canonjson.SortedKeys(seen)
 }
 
 // dirsBelowRoot gives the directories of a file, at most maxDiscoverDepth levels below the include root.
@@ -236,7 +224,7 @@ func slugPackage(qualifiedName string, all []string) (string, bool) {
 
 // topPackages gives the most frequent packages, the most frequent first.
 func topPackages(freq map[string]int) []string {
-	keys := bindSortedKeys(freq)
+	keys := canonjson.SortedKeys(freq)
 
 	slices.SortStableFunc(keys, func(a, b string) int { return freq[b] - freq[a] })
 
@@ -427,7 +415,7 @@ func matchedObserved(raw []candidate, nodes []observation.ObservedNode, files []
 			Match: []binding.Match{candidateBindingMatch(&raw[i])},
 		}}, nodes, buildFiles)
 
-		matched[i] = bindSortedKeys(set.ByObserved)
+		matched[i] = canonjson.SortedKeys(set.ByObserved)
 	}
 
 	return matched
@@ -449,7 +437,7 @@ func conflictsOf(index int, raw []candidate, matched [][]string) []string {
 		}
 	}
 
-	conflicts := bindSortedKeys(refs)
+	conflicts := canonjson.SortedKeys(refs)
 	for k := range conflicts {
 		conflicts[k] = calmNodePrefix + conflicts[k]
 	}

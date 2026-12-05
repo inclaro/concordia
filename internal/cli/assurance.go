@@ -143,7 +143,7 @@ func validateAssurance(ctx context.Context, app *Context, opts *assuranceValidat
 	doc.Candidates = lastCandidates(loaded.Workspace)
 
 	if len(doc.Candidates) > 0 {
-		doc.CandidatesFrom = resultsRel(loaded.Workspace)
+		doc.CandidatesFrom = jsonReportPath(loaded.Workspace)
 	}
 
 	text := prettyValidate(&doc)

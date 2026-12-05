@@ -33,7 +33,6 @@ const (
 	sideBundle   = "bundle"
 
 	diffSchemaVersion = "1.0"
-	diffFpLength      = 12
 	percent           = 100
 )
 
@@ -290,7 +289,7 @@ func prettyFindingSection(out *strings.Builder, findings *diffs.FindingDiff) {
 				where = fmt.Sprintf(" %s:%d", ref.Location.Path, ref.Location.Line)
 			}
 
-			fmt.Fprintf(out, "%s %s %s %s%s\n", word, ref.RuleID, fp12(ref.Fingerprint), ref.Message, where)
+			fmt.Fprintf(out, "%s %s %s %s%s\n", word, ref.RuleID, firstHex(ref.Fingerprint), ref.Message, where)
 		}
 	}
 
@@ -299,7 +298,7 @@ func prettyFindingSection(out *strings.Builder, findings *diffs.FindingDiff) {
 	line("REINTRODUCED", findings.Reintroduced)
 
 	for _, c := range findings.Changed {
-		fmt.Fprintf(out, "CHANGED %s %s %s -> %s\n", c.RuleID, fp12(c.Fingerprint), c.From, c.To)
+		fmt.Fprintf(out, "CHANGED %s %s %s -> %s\n", c.RuleID, firstHex(c.Fingerprint), c.From, c.To)
 	}
 }
 
@@ -329,13 +328,4 @@ func prettyWaiverSection(out *strings.Builder, waivers *diffs.WaiverDiff) {
 	for _, id := range waivers.Expired {
 		fmt.Fprintf(out, "EXPIRED waiver %s\n", id)
 	}
-}
-
-func fp12(fingerprint string) string {
-	h := hexOf(fingerprint)
-	if len(h) > diffFpLength {
-		h = h[:diffFpLength]
-	}
-
-	return h
 }

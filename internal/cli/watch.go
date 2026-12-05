@@ -27,7 +27,6 @@ const (
 	watchRulesChanged = "changed"
 	minDebounceMs     = 200
 	defaultDebounceMs = 1000
-	fingerprintShort  = 12
 	transitionVerdict = "verdict"
 	transitionNew     = "new"
 	transitionDone    = "resolved"
@@ -185,9 +184,9 @@ func (t *transition) pretty() string {
 	case transitionVerdict:
 		return fmt.Sprintf("%s %s %s -> %s", t.Time, t.RuleID, t.From, t.To)
 	case transitionNew:
-		return strings.TrimSpace(fmt.Sprintf("%s NEW %s %s %s %s", t.Time, t.RuleID, shortFingerprint(t.Fingerprint), t.Message, t.Location))
+		return strings.TrimSpace(fmt.Sprintf("%s NEW %s %s %s %s", t.Time, t.RuleID, firstHex(t.Fingerprint), t.Message, t.Location))
 	case transitionDone:
-		return fmt.Sprintf("%s RESOLVED %s %s", t.Time, t.RuleID, shortFingerprint(t.Fingerprint))
+		return fmt.Sprintf("%s RESOLVED %s %s", t.Time, t.RuleID, firstHex(t.Fingerprint))
 	default:
 		code := 0
 		if t.ExitCode != nil {
@@ -196,15 +195,6 @@ func (t *transition) pretty() string {
 
 		return fmt.Sprintf("%s SUMMARY exit %d: %d active, %d unknown", t.Time, code, t.active, t.unknown)
 	}
-}
-
-func shortFingerprint(fp string) string {
-	fp = strings.TrimPrefix(fp, "sha256:")
-	if len(fp) > fingerprintShort {
-		return fp[:fingerprintShort]
-	}
-
-	return fp
 }
 
 func watchHandler(ctx context.Context, app *Context, opts *watchOptions) (int, error) {
