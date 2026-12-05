@@ -13,6 +13,7 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/evidence"
 	"github.com/inclaro/concordia/internal/assurance/quality"
 	"github.com/inclaro/concordia/internal/canonjson"
+	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/policy"
 )
@@ -58,39 +59,49 @@ type qualityOutcome struct {
 	evidence []QualityEvidence
 }
 
+type qualityIn struct {
+	assurance  *assuranceRun
+	currency   *assessment.Evaluation
+	decisions  *DecisionSummary
+	model      *intent.ArchitectureModel
+	evaluated  *EvaluateOutput
+	evaluation *EvaluateInput
+}
+
 // evaluateQuality evaluates the quality scenarios and adds their rule results and findings to the output of the
 // evaluation. It fills the quality sections of the assurance report. A run without scenarios is left as it is.
 //
 // An unknown `addressedBy` decision with a registered decision summary is invalid input (CO-QUA-002, exit code 2):
 // only the registered decisions have an applicability state.
-func (c *checker) evaluateQuality(inp *inputs, evaluated *EvaluateOutput, input *EvaluateInput) error {
-	state := c.assurance
+func evaluateQuality(input *qualityIn) ([]diag.Diagnostic, error) {
+	state := input.assurance
 	if !hasQualityScenarios(state) {
-		return nil
+		return nil, nil
 	}
 
 	set := state.ev.Scenarios
 
-	links, errs := quality.ResolveLinks(set, c.decisionStates(), canonicalDecisionID)
+	links, errs := quality.ResolveLinks(set, decisionStates(input.decisions), canonicalDecisionID)
 	if len(errs) > 0 {
-		return &evidence.ConfigError{Errors: errs}
+		return nil, &evidence.ConfigError{Errors: errs}
 	}
 
-	outcomes, results := c.scenarioOutcomes(set, ruleResultsOf(evaluated.RuleResults))
+	evaluated := input.evaluated
+	outcomes, results, diagnostics := scenarioOutcomes(input, set, ruleResultsOf(evaluated.RuleResults))
 	coverage := quality.Coverage(set, results, requiredQualityAreas(state))
-	nodesByID := nodeDeclarationsByID(inp.model)
+	nodesByID := nodeDeclarationsByID(input.model)
 
 	made := &qualityRules{}
-	fingerprints := made.addScenarios(outcomes, links, input, nodesByID)
-	areaFindings := made.addRequiredAreas(coverage, input, nodesByID)
+	fingerprints := made.addScenarios(outcomes, links, input.evaluation, nodesByID)
+	areaFindings := made.addRequiredAreas(coverage, input.evaluation, nodesByID)
 
-	completeFindings(made.findings, made.rules, input, evaluated.Reconciliation)
+	completeFindings(made.findings, made.rules, input.evaluation, evaluated.Reconciliation)
 	made.mergeInto(evaluated)
 
 	state.report.Quality = qualityEntries(outcomes, links, fingerprints)
 	state.report.QualityAreas = qualityAreaEntries(coverage, links, areaFindings)
 
-	return nil
+	return diagnostics, nil
 }
 
 // hasQualityScenarios says whether the assurance state of the run holds scenarios to evaluate and a report to fill.
@@ -103,17 +114,18 @@ func hasQualityScenarios(state *assuranceRun) bool {
 }
 
 // scenarioOutcomes evaluates every scenario of the set, and keeps the result of each by scenario id.
-func (c *checker) scenarioOutcomes(set *quality.Set, rules map[string]quality.RuleResult) (outcomes []qualityOutcome, results map[string]quality.Result) {
+func scenarioOutcomes(input *qualityIn, set *quality.Set, rules map[string]quality.RuleResult) (outcomes []qualityOutcome, results map[string]quality.Result, diagnostics []diag.Diagnostic) {
 	outcomes = make([]qualityOutcome, 0, len(set.Scenarios))
 	results = make(map[string]quality.Result, len(set.Scenarios))
 
 	for _, scenario := range set.Scenarios {
-		outcome := c.scenarioOutcome(scenario, rules)
+		outcome, found := scenarioOutcome(input, scenario, rules)
+		diagnostics = append(diagnostics, found...)
 		outcomes = append(outcomes, outcome)
 		results[scenario.ID] = outcome.result
 	}
 
-	return outcomes, results
+	return outcomes, results, diagnostics
 }
 
 // requiredQualityAreas lists the areas that `assurance.quality.requiredAreas` requires.
@@ -199,8 +211,10 @@ func (q *qualityRules) mergeInto(evaluated *EvaluateOutput) {
 }
 
 // scenarioOutcome evaluates one scenario in its own mode.
-func (c *checker) scenarioOutcome(scenario *quality.Scenario, rules map[string]quality.RuleResult) qualityOutcome {
+func scenarioOutcome(input *qualityIn, scenario *quality.Scenario, rules map[string]quality.RuleResult) (qualityOutcome, []diag.Diagnostic) {
 	out := qualityOutcome{scenario: scenario}
+
+	var diagnostics []diag.Diagnostic
 
 	switch scenario.Mode {
 	case quality.ModeStructural:
@@ -208,25 +222,23 @@ func (c *checker) scenarioOutcome(scenario *quality.Scenario, rules map[string]q
 		out.evidence = qualityEvidenceOf("rule", scenario.Criterion.Rules)
 	case quality.ModeMeasured:
 		measured := quality.EvaluateMeasured(scenario, &quality.MeasuredInput{
-			Context: c.assurance.ctx, Producers: c.assurance.cfg.Producers, Measurements: c.assurance.ev.Measurements,
+			Context: input.assurance.ctx, Producers: input.assurance.cfg.Producers, Measurements: input.assurance.ev.Measurements,
 		})
 		out.result = measured.Result
-		c.diags = append(c.diags, measured.Diagnostics...)
+		diagnostics = measured.Diagnostics
 		out.evidence = qualityEvidenceOf("measurement", measured.Result.Evidence)
 	case quality.ModeReviewed:
-		out.result = c.reviewedResult(scenario)
+		out.result = reviewedResult(input.currency, scenario)
 		out.evidence = qualityEvidenceOf(evidenceAssessment, out.result.Evidence)
 	}
 
 	closeUnknownReason(&out.result)
 
-	return out
+	return out, diagnostics
 }
 
 // reviewedResult evaluates a reviewed scenario against the currency of the review evaluation.
-func (c *checker) reviewedResult(scenario *quality.Scenario) quality.Result {
-	eval := currencyEvaluation(c.review)
-
+func reviewedResult(eval *assessment.Evaluation, scenario *quality.Scenario) quality.Result {
 	var currency []assessment.SubjectCurrency
 	if eval != nil {
 		currency = eval.CurrencyFor(scenario.ID)
@@ -319,8 +331,7 @@ func obligationUnknownReason(rule *RuleResult) string {
 
 // decisionStates gives the state of each registered decision of the decision summary of this run, keyed by id. nil
 // means that the run does not evaluate ADR governance (no decision register).
-func (c *checker) decisionStates() map[string]quality.DecisionState {
-	summary := c.decisionSummary()
+func decisionStates(summary *DecisionSummary) map[string]quality.DecisionState {
 	if summary == nil {
 		return nil
 	}
@@ -336,12 +347,12 @@ func (c *checker) decisionStates() map[string]quality.DecisionState {
 }
 
 // decisionSummary is the decision summary of this run, nil when the run has none.
-func (c *checker) decisionSummary() *DecisionSummary {
-	if c.decisions == nil || c.decisions.evaluation == nil {
+func decisionSummary(decisions *decisionRun) *DecisionSummary {
+	if decisions == nil || decisions.evaluation == nil {
 		return nil
 	}
 
-	return c.decisions.evaluation.Summary
+	return decisions.evaluation.Summary
 }
 
 // decisionStateOf maps the applicability state of a decision onto the states that the links read. A state that is

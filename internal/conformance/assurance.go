@@ -10,6 +10,7 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/canonjson"
+	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/policy"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -34,6 +35,15 @@ type assuranceRun struct {
 	// candidates are the TESTS and TESTS_FILE edges of the code graph that name a CALM element: candidates for a
 	// check, never evidence (assurance_candidates.go).
 	candidates []TestCandidate
+}
+
+type assuranceIn struct {
+	assurance    *assuranceRun
+	environments RunEnvironments
+}
+
+type assuranceOut struct {
+	assurance *assuranceRun
 }
 
 // AssuranceReport is the `assurance` object of results.json (design D16). Every list is sorted.
@@ -129,7 +139,7 @@ func renderedEntries(ev *evidence.Evidence) []RenderedEntry {
 	}
 
 	slices.SortStableFunc(out, func(a, b RenderedEntry) int {
-		return compareKeys3(a.Environment, a.Source, a.Tool, b.Environment, b.Source, b.Tool)
+		return compareKeys3([3]string{a.Environment, a.Source, a.Tool}, [3]string{b.Environment, b.Source, b.Tool})
 	})
 
 	return out
@@ -165,7 +175,7 @@ func planEntries(ev *evidence.Evidence) []PlanEntry {
 	}
 
 	slices.SortStableFunc(out, func(a, b PlanEntry) int {
-		return compareKeys3(a.Environment, a.File, a.Tool, b.Environment, b.File, b.Tool)
+		return compareKeys3([3]string{a.Environment, a.File, a.Tool}, [3]string{b.Environment, b.File, b.Tool})
 	})
 
 	return out
@@ -184,9 +194,9 @@ func gapsOrEmpty(gaps []assurance.Gap) []assurance.Gap {
 }
 
 // compareKeys3 orders two triples of strings in UTF-16 order.
-func compareKeys3(a1, a2, a3, b1, b2, b3 string) int {
-	for _, pair := range [][2]string{{a1, b1}, {a2, b2}, {a3, b3}} {
-		if c := canonjson.CompareUTF16(pair[0], pair[1]); c != 0 {
+func compareKeys3(a, b [3]string) int {
+	for i := range a {
+		if c := canonjson.CompareUTF16(a[i], b[i]); c != 0 {
 			return c
 		}
 	}
@@ -204,8 +214,7 @@ type AssuranceEvidence struct {
 
 // applyAssurance sets the assurance report, the toolchain of the assurance evidence, and the bundle evidence on the
 // run. Without an `assurance` key the run carries none of them.
-func (c *checker) applyAssurance(run *Run) {
-	state := c.assurance
+func applyAssurance(state *assuranceRun, run *Run) {
 	if state == nil {
 		return
 	}
@@ -238,15 +247,19 @@ func (c *checker) applyAssurance(run *Run) {
 }
 
 // externalRule gives the outcomes of a rule of an external family (see ExternalRuleFunc).
-func (c *checker) externalRule(plan *policy.RulePlan) ([]ExternalOutcome, bool) {
+func externalRule(input *assuranceIn, plan *policy.RulePlan) ([]ExternalOutcome, bool, []diag.Diagnostic) {
+	var outcomes []ExternalOutcome
+
+	var available bool
+
 	switch plan.Predicate.Family { //nolint:exhaustive // only the three external families have outcomes here.
 	case policy.FamilyAssuranceClaim:
-		return c.claimOutcomes(plan)
+		outcomes, available = claimOutcomes(input, plan)
 	case policy.FamilyEffectiveAccess:
-		return c.accessOutcomes(plan)
+		return accessOutcomes(input, plan)
 	case policy.FamilyCheckResult:
-		return c.checkOutcomes(plan)
+		outcomes, available = checkOutcomes(input, plan)
 	}
 
-	return nil, false
+	return outcomes, available, nil
 }

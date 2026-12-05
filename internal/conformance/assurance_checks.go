@@ -194,8 +194,8 @@ func withEnvironment(environment, detail string) string {
 // Without an environment the rule takes every environment that a result names, one outcome for each, so the
 // enforcement mode of each environment applies. With subjects, a result counts for a subject only when its `covers`
 // list names it.
-func (c *checker) checkOutcomes(plan *policy.RulePlan) ([]ExternalOutcome, bool) {
-	run := c.assurance
+func checkOutcomes(input *assuranceIn, plan *policy.RulePlan) ([]ExternalOutcome, bool) {
+	run := input.assurance
 	if run == nil || run.ev == nil {
 		return nil, false
 	}
@@ -209,7 +209,7 @@ func (c *checker) checkOutcomes(plan *policy.RulePlan) ([]ExternalOutcome, bool)
 
 	var outcomes []ExternalOutcome
 
-	for _, environment := range c.checkEnvironments(run.ev, plan) {
+	for _, environment := range checkEnvironments(run.ev, plan, input.environments.Excluded) {
 		for _, subject := range subjects {
 			outcomes = append(outcomes, run.checkOutcomeAt(checkScope{check: check, environment: environment, subject: subject}))
 		}
@@ -220,7 +220,7 @@ func (c *checker) checkOutcomes(plan *policy.RulePlan) ([]ExternalOutcome, bool)
 
 // checkEnvironments lists the environments that a `check-result` rule evaluates. An environment that `--environment`
 // excludes has no verdict in this run (as for claim rules); with none left the rule is not applicable.
-func (c *checker) checkEnvironments(loaded *evidence.Evidence, plan *policy.RulePlan) []string {
+func checkEnvironments(loaded *evidence.Evidence, plan *policy.RulePlan, excluded []string) []string {
 	requirement := plan.Predicate.CheckResult
 
 	environments := []string{requirement.Environment}
@@ -229,7 +229,7 @@ func (c *checker) checkEnvironments(loaded *evidence.Evidence, plan *policy.Rule
 	}
 
 	return slices.DeleteFunc(environments, func(env string) bool {
-		return env != "" && slices.Contains(c.environments.Excluded, env)
+		return env != "" && slices.Contains(excluded, env)
 	})
 }
 

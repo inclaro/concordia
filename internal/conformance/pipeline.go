@@ -293,6 +293,7 @@ type checker struct {
 	reviewOut
 	viewsIn
 	viewsOut
+	assuranceOut
 	// external is the assurance evidence of the run: the results of the rules of the families `effective-access`,
 	// `check-result`, and `assurance-claim`, and the verdicts of the checks of the controls (see external.go). nil: the
 	// workspace has no `assurance` key, so those rules are `unknown` and every check has no result.
@@ -301,8 +302,6 @@ type checker struct {
 	// check-result statements that `assurance.verification.results` matches). It is set before the policies are
 	// compiled: `require.checkResult` may name these and the `check-ids` of the controls, and no other check (CO-POL-005).
 	knownCheckIDs []string
-	// assurance is the assurance evidence and report of the run (see assurance.go); nil without an `assurance` key.
-	assurance *assuranceRun
 	// trust is the boundary-crossing section of the run; nil when no node, relationship, or binding declares trust.
 	trust       *TrustResult
 	diags       []diag.Diagnostic
@@ -614,7 +613,10 @@ func (c *checker) evaluateFollowUps(ctx context.Context, state *runState, evalua
 	quality := state.followUpInput(evaluated)
 	quality.Enforcement = c.enforcement
 
-	return c.evaluateQuality(state.inp, &evaluated.out, quality)
+	return c.runQualityPhase(&qualityIn{
+		assurance: c.assurance, currency: currencyEvaluation(c.review), decisions: decisionSummary(c.decisions),
+		model: state.inp.model, evaluated: &evaluated.out, evaluation: quality,
+	})
 }
 
 // completeRun assembles the run from its evaluation, logs it, and writes its files.

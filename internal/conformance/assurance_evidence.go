@@ -32,8 +32,7 @@ const planNodeLabel = "PlannedResource"
 
 // addAssuranceEvidence collects the evidence of the rendered and evaluated level of the run, beside addRuntimeTraces.
 // Without an `assurance` key it adds nothing.
-func (c *checker) addAssuranceEvidence() *assuranceEvidence {
-	a := c.assurance
+func addAssuranceEvidence(a *assuranceRun) *assuranceEvidence {
 	if a == nil {
 		return nil
 	}

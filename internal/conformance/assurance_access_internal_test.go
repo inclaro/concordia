@@ -266,9 +266,9 @@ func TestCheckOutcomesLeaveOutExcludedEnvironments(t *testing.T) {
 	plan := &policy.RulePlan{Predicate: policy.Predicate{CheckResult: &policy.CheckResultRequirement{Check: "unit-tests"}}}
 
 	environmentsOf := func(excluded ...string) []string {
-		c := &checker{assurance: &assuranceRun{ev: ev}, environments: RunEnvironments{Excluded: excluded}}
+		input := &assuranceIn{assurance: &assuranceRun{ev: ev}, environments: RunEnvironments{Excluded: excluded}}
 
-		outcomes, ok := c.checkOutcomes(plan)
+		outcomes, ok := checkOutcomes(input, plan)
 		if !ok {
 			t.Fatal("checkOutcomes gave no answer")
 		}
@@ -322,9 +322,9 @@ func TestToolchainListsEachRendererOnce(t *testing.T) {
 	ev := &evidence.Evidence{}
 	ev.Toolchain.Renderers = []renderer.Identity{kustomize, helm, helm}
 
-	c := &checker{assurance: &assuranceRun{cfg: &workspace.Assurance{}, ev: ev, report: newAssuranceReport()}}
+	state := &assuranceRun{cfg: &workspace.Assurance{}, ev: ev, report: newAssuranceReport()}
 	run := &Run{}
-	c.applyAssurance(run)
+	applyAssurance(state, run)
 
 	if got := run.Toolchain.Assurance.Renderers; !slices.Equal(got, []renderer.Identity{helm, kustomize}) {
 		t.Errorf("renderers = %+v, want helm then kustomize, once each", got)

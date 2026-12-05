@@ -159,10 +159,12 @@ func evaluatorFor(cfg *workspace.Assurance, scope evaluatorScope) *workspace.Ass
 
 // accessEnvironments gives the environments that an effective-access rule is evaluated in: the selected environments
 // of the run, else (no environment is declared) the ones that have rendered evidence or an evaluator.
-func (c *checker) accessEnvironments(run *assuranceRun) []string {
-	if len(c.environments.Selected) > 0 {
-		return c.environments.Selected
+func accessEnvironments(input *assuranceIn) []string {
+	if len(input.environments.Selected) > 0 {
+		return input.environments.Selected
 	}
+
+	run := input.assurance
 
 	var environments []string
 
@@ -183,19 +185,19 @@ func (c *checker) accessEnvironments(run *assuranceRun) []string {
 
 // accessOutcomes evaluates a rule of the family `effective-access`: for each environment, each subject and target pair
 // (CALM elements mapped to rendered resources by the bindings), and each port (network) or verb (authorization).
-func (c *checker) accessOutcomes(plan *policy.RulePlan) ([]ExternalOutcome, bool) {
-	run := c.assurance
+func accessOutcomes(input *assuranceIn, plan *policy.RulePlan) ([]ExternalOutcome, bool, []diag.Diagnostic) {
+	run := input.assurance
 	if run == nil || run.ev == nil {
-		return nil, false
+		return nil, false, nil
 	}
 
 	if len(plan.Subjects) == 0 || len(plan.Targets) == 0 {
-		return nil, true
+		return nil, true, nil
 	}
 
-	environments := c.accessEnvironments(run)
+	environments := accessEnvironments(input)
 	if len(environments) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
 
 	kind := accessKind(plan.Predicate.EffectiveAccess)
@@ -206,9 +208,7 @@ func (c *checker) accessOutcomes(plan *policy.RulePlan) ([]ExternalOutcome, bool
 		outcomes = append(outcomes, run.accessIn(plan, evaluatorScope{kind: kind, environment: environment})...)
 	}
 
-	c.warnEvaluatorGaps(run)
-
-	return outcomes, true
+	return outcomes, true, warnEvaluatorGaps(run)
 }
 
 // warnEvaluatorGaps adds a CO-PRV-013 warning for each kind of gap of an evaluation that the run has not warned about
@@ -216,10 +216,12 @@ func (c *checker) accessOutcomes(plan *policy.RulePlan) ([]ExternalOutcome, bool
 // named port, a cluster-dependent range) or incomplete input of a namespace. The warning names the first gap of the
 // kind that the run met; every gap is in `assurance.evaluations`. However many rules and queries meet a gap kind, the
 // run warns once. The evaluations are sorted, so the warnings do not depend on the order of the rules.
-func (c *checker) warnEvaluatorGaps(run *assuranceRun) {
+func warnEvaluatorGaps(run *assuranceRun) []diag.Diagnostic {
 	if run.report == nil {
-		return
+		return nil
 	}
+
+	var diagnostics []diag.Diagnostic
 
 	for i := range run.report.Evaluations {
 		entry := &run.report.Evaluations[i]
@@ -233,10 +235,12 @@ func (c *checker) warnEvaluatorGaps(run *assuranceRun) {
 
 			if _, seen := run.warned[key]; !seen {
 				run.warned[key] = struct{}{}
-				c.diags = append(c.diags, diag.New(diag.PRV013, diag.Detail(key+gap.Detail)))
+				diagnostics = append(diagnostics, diag.New(diag.PRV013, diag.Detail(key+gap.Detail)))
 			}
 		}
 	}
+
+	return diagnostics
 }
 
 // pairsOf lists the subject and target pairs of a rule. A pair of one element with itself says nothing about access

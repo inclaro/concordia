@@ -84,12 +84,11 @@ func BenchmarkWarnEvaluatorGaps2000(b *testing.B) {
 	}
 
 	for b.Loop() {
-		checker := &checker{}
 		run := &assuranceRun{report: report}
-		checker.warnEvaluatorGaps(run)
-		checker.warnEvaluatorGaps(run)
+		diagnostics := warnEvaluatorGaps(run)
+		diagnostics = append(diagnostics, warnEvaluatorGaps(run)...)
 
-		if len(checker.diags) != performanceItems {
+		if len(diagnostics) != performanceItems {
 			b.Fatal("unexpected warning count")
 		}
 	}
@@ -99,19 +98,18 @@ func TestWarnEvaluatorGapsReportsRepeatedGapOnce(t *testing.T) {
 	run := &assuranceRun{report: &AssuranceReport{Evaluations: []EvaluationEntry{{
 		Environment: "production", Kind: "network-policy", Gaps: []assurance.Gap{{Kind: "unsupported", Detail: "first gap"}},
 	}}}}
-	checker := &checker{}
-	checker.warnEvaluatorGaps(run)
+	diagnostics := warnEvaluatorGaps(run)
 	run.report.Evaluations = append(run.report.Evaluations, EvaluationEntry{
 		Environment: "production", Kind: "network-policy", Gaps: []assurance.Gap{{Kind: "unsupported", Detail: "second gap"}},
 	})
-	checker.warnEvaluatorGaps(run)
+	diagnostics = append(diagnostics, warnEvaluatorGaps(run)...)
 
-	if len(checker.diags) != 1 || checker.diags[0].Code != diag.PRV013 {
-		t.Fatalf("wanted one CO-PRV-013 warning, got %+v", checker.diags)
+	if len(diagnostics) != 1 || diagnostics[0].Code != diag.PRV013 {
+		t.Fatalf("wanted one CO-PRV-013 warning, got %+v", diagnostics)
 	}
 
 	want := diag.New(diag.PRV013, diag.Detail("environment production, evaluator network-policy: unsupported: first gap"))
-	if checker.diags[0].Message != want.Message {
-		t.Fatalf("warning changed: %s", checker.diags[0].Message)
+	if diagnostics[0].Message != want.Message {
+		t.Fatalf("warning changed: %s", diagnostics[0].Message)
 	}
 }

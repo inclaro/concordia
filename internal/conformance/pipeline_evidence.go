@@ -65,7 +65,7 @@ func (c *checker) fetchEvidenceOf(ctx context.Context, wspace *workspace.Workspa
 	// A binding conflict, a cardinality breach, or a required binding without a
 	// match stops the run. Synthesized entities (images) and one entity for each
 	// image digest that an edge references take part in resolution like nodes.
-	assured := c.addAssuranceEvidence()
+	assured := addAssuranceEvidence(c.assurance)
 
 	observed := observedNodes(state, result.Nodes, evidence.filesByProj)
 	observed = append(observed, result.Entities...)

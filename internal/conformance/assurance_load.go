@@ -2,7 +2,6 @@ package conformance
 
 import (
 	"context"
-	"os"
 	"slices"
 
 	"github.com/inclaro/concordia/internal/assurance"
@@ -10,6 +9,8 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/evidence"
 	"github.com/inclaro/concordia/internal/assurance/quality"
 	"github.com/inclaro/concordia/internal/assurance/renderer"
+	"github.com/inclaro/concordia/internal/binding"
+	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
@@ -22,7 +23,7 @@ import (
 //     and the `check-ids` of controls may name only those, CO-POL-005).
 //   - The quality scenario files may name rules, and the rules are known only after the policies compiled.
 //
-// So loadAssurance loads everything except the scenario files (evidence.Options.DeferScenarios) before the compile, and
+// So loadAssuranceEvidence loads everything except the scenario files (evidence.Options.DeferScenarios) before the compile, and
 // loadScenarios reads the scenario files right after it, with the compiled rule ids. `concordia assurance validate`
 // goes through LoadAssurance, which runs the same two steps, so the command and `check` cannot disagree.
 
@@ -30,6 +31,21 @@ import (
 type AssuranceLoad struct {
 	Workspace *workspace.Workspace
 	Evidence  *evidence.Evidence
+}
+
+type assuranceLoadIn struct {
+	workspace   *workspace.Workspace
+	lockPath    string
+	bindings    []binding.Binding
+	loadContext assurance.Context
+	renderTwice bool
+}
+
+type scenariosIn struct {
+	assurance *assuranceRun
+	workspace *workspace.Workspace
+	model     *intent.ArchitectureModel
+	ruleIDs   []string
 }
 
 // LoadAssurance loads the assurance inputs of the workspace the way `check` does and evaluates nothing. It needs no
@@ -68,7 +84,9 @@ func LoadAssurance(ctx context.Context, opts *CheckOptions, renderTwice bool) (*
 
 	loadCtx := assurance.Context{Now: chk.startedAt, Revision: revision, Offline: opts.Env.Offline, DirtyTree: len(dirty) > 0}
 
-	if err := chk.loadAssuranceEvidence(ctx, wspace, inp, loadCtx, renderTwice); err != nil {
+	if err := chk.runAssuranceLoad(ctx, &assuranceLoadIn{
+		workspace: wspace, lockPath: inp.lockPath, bindings: inp.bindings.Bindings, loadContext: loadCtx, renderTwice: renderTwice,
+	}); err != nil {
 		return nil, err
 	}
 
@@ -80,7 +98,7 @@ func LoadAssurance(ctx context.Context, opts *CheckOptions, renderTwice bool) (*
 		return nil, err
 	}
 
-	if err := chk.loadScenarios(wspace, inp); err != nil {
+	if err := loadScenarios(&scenariosIn{assurance: chk.assurance, workspace: wspace, model: inp.model, ruleIDs: inp.compiled.RuleIDs}); err != nil {
 		return nil, err
 	}
 
@@ -92,25 +110,17 @@ func LoadAssurance(ctx context.Context, opts *CheckOptions, renderTwice bool) (*
 	return result, nil
 }
 
-// loadAssurance loads the assurance evidence of a check run, without the scenario files, and sets what the policy
-// compile and the evaluation read: the assurance state, the external evaluation, and the known check ids.
-func (c *checker) loadAssurance(ctx context.Context, wspace *workspace.Workspace, state *frozen, inp *inputs) error {
-	lead := state.lead()
+func loadAssuranceEvidence(ctx context.Context, env *runEnv, input *assuranceLoadIn) (assuranceOut, []diag.Diagnostic, error) {
+	wspace := input.workspace
 
-	loadCtx := assurance.Context{Now: c.startedAt, Revision: lead.revision, Offline: c.opts.Env.Offline, DirtyTree: len(lead.dirty) > 0}
-
-	return c.loadAssuranceEvidence(ctx, wspace, inp, loadCtx, false)
-}
-
-func (c *checker) loadAssuranceEvidence(ctx context.Context, wspace *workspace.Workspace, inp *inputs, loadCtx assurance.Context, renderTwice bool) error {
 	cfg := wspace.Assurance
 	if cfg == nil {
-		return nil
+		return assuranceOut{}, nil, nil
 	}
 
-	lock, _, err := workspace.ReadLock(inp.lockPath)
+	lock, _, err := workspace.ReadLock(input.lockPath)
 	if err != nil {
-		return err
+		return assuranceOut{}, nil, err
 	}
 
 	environments := make(map[string]string, len(wspace.Environments))
@@ -118,48 +128,37 @@ func (c *checker) loadAssuranceEvidence(ctx context.Context, wspace *workspace.W
 		environments[wspace.Environments[i].ID] = wspace.Environments[i].Cluster
 	}
 
-	getenv := c.opts.Deps.Getenv
-	if getenv == nil {
-		getenv = os.Getenv
-	}
+	getenv := env.getenv()
 
 	found, err := evidence.Load(ctx, &evidence.Options{
 		Assurance: cfg, Environments: environments, Pins: evidence.PinsFromLock(lock), Root: wspace.Root,
-		Context: loadCtx, DeferScenarios: true, RenderTwice: renderTwice, Getenv: getenv, Locate: renderer.LocatorWith(getenv),
+		Context: input.loadContext, DeferScenarios: true, RenderTwice: input.renderTwice, Getenv: getenv, Locate: renderer.LocatorWith(getenv),
 	})
 	if err != nil {
-		return err
+		return assuranceOut{}, nil, err
 	}
 
-	c.diags = append(c.diags, found.Diagnostics...)
-
-	run := &assuranceRun{cfg: cfg, ctx: loadCtx, bindings: inp.bindings.Bindings, ev: found, report: newAssuranceReport()}
+	run := &assuranceRun{cfg: cfg, ctx: input.loadContext, bindings: input.bindings, ev: found, report: newAssuranceReport()}
 	run.report.Rendered = renderedEntries(found)
 	run.report.Plans = planEntries(found)
 	run.report.Statements = found.Statements
 	run.report.CheckResults = checkResultEntries(found)
 
-	c.assurance = run
-	c.knownCheckIDs = found.CheckIDs
-	c.external = &ExternalEvaluation{
-		Claims: loadedContracts(cfg), Rule: c.externalRule, Checks: externalChecks(found, c.environments.Excluded), Locate: run.locate,
-	}
-
-	return nil
+	return assuranceOut{assurance: run}, found.Diagnostics, nil
 }
 
 // loadScenarios reads the quality scenario files with the ids of the model and of the compiled rules.
-func (c *checker) loadScenarios(wspace *workspace.Workspace, inp *inputs) error {
-	if c.assurance == nil {
+func loadScenarios(input *scenariosIn) error {
+	if input.assurance == nil {
 		return nil
 	}
 
-	known := quality.Known{Elements: elementIDs(inp.model), Rules: make(map[string]struct{}, len(inp.compiled.RuleIDs))}
-	for _, id := range inp.compiled.RuleIDs {
+	known := quality.Known{Elements: elementIDs(input.model), Rules: make(map[string]struct{}, len(input.ruleIDs))}
+	for _, id := range input.ruleIDs {
 		known.Rules[id] = struct{}{}
 	}
 
-	return c.assurance.ev.LoadScenarios(wspace.Assurance, wspace.Root, known)
+	return input.assurance.ev.LoadScenarios(input.workspace.Assurance, input.workspace.Root, known)
 }
 
 // elementIDs gives the ids of the nodes and relationships of the model: what a scenario may name as its scope.

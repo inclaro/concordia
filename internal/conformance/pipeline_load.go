@@ -143,9 +143,11 @@ func (c *checker) loadInputs(ctx context.Context, wspace *workspace.Workspace, s
 		func() error { return c.loadBindings(wspace, inp) },
 		// The assurance evidence comes before the policies: they may name its check ids. The scenario files come after,
 		// because they may name the compiled rules (see assurance_load.go).
-		func() error { return c.loadAssurance(ctx, wspace, state, inp) },
+		func() error { return c.runAssurancePhase(ctx, wspace, state, inp) },
 		func() error { return c.compilePolicies(wspace, inp, caps) },
-		func() error { return c.loadScenarios(wspace, inp) },
+		func() error {
+			return loadScenarios(&scenariosIn{assurance: c.assurance, workspace: wspace, model: inp.model, ruleIDs: inp.compiled.RuleIDs})
+		},
 		// The lock check needs the packs, so it follows the policy compile.
 		func() error { return c.verifyLock(wspace, inp, state.conn, caps.Profile, resources) },
 		// Baseline and waivers are loaded before any query, so an invalid file stops the run early.

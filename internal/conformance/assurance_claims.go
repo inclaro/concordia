@@ -82,28 +82,28 @@ func (o *occurrenceEvidence) entry() LineageEntry {
 // `check-outcome`, `quality-scenario-verdict`) have their own evaluators and rule families, with their own outcome
 // per subject; a `require.claim` rule that names one of them has no evaluation here and returns false, so the family
 // default applies: `unknown`, never a pass.
-func (c *checker) claimOutcomes(plan *policy.RulePlan) ([]ExternalOutcome, bool) {
+func claimOutcomes(input *assuranceIn, plan *policy.RulePlan) ([]ExternalOutcome, bool) {
 	claim := plan.Predicate.AssuranceClaim
-	if !c.hasAssuranceEvidence() || claim == nil {
+	if !hasAssuranceEvidence(input.assurance) || claim == nil {
 		return nil, false
 	}
 
-	id, environments := claims.ID(claim.ID), c.claimEnvironments(claim)
+	id, environments := claims.ID(claim.ID), claimEnvironments(input, claim)
 
 	if slices.Contains(renderedClaimIDs, id) {
-		return renderedOutcomes(c.assurance.ev, id, environments), true
+		return renderedOutcomes(input.assurance.ev, id, environments), true
 	}
 
 	if outcome, ok := occurrenceClaims[id]; ok {
-		return c.occurrenceOutcomes(environments, outcome), true
+		return occurrenceOutcomes(input.assurance, environments, outcome), true
 	}
 
 	return nil, false
 }
 
 // hasAssuranceEvidence says whether the run loaded assurance evidence.
-func (c *checker) hasAssuranceEvidence() bool {
-	return c.assurance != nil && c.assurance.ev != nil
+func hasAssuranceEvidence(run *assuranceRun) bool {
+	return run != nil && run.ev != nil
 }
 
 // renderedClaimIDs are the claims that the rendered documents give.
@@ -121,20 +121,20 @@ var occurrenceClaims = map[claims.ID]func(*occurrenceEvidence) ExternalOutcome{
 // claimEnvironments gives the environments that a claim rule is evaluated for: the environment that the rule names, or
 // else the environments of the run. A run with no declared environment evaluates the environments that the rendered
 // sources name; with none of those it has one unnamed environment, which the rendered claims report as missing.
-func (c *checker) claimEnvironments(claim *policy.ClaimRequirement) []string {
+func claimEnvironments(input *assuranceIn, claim *policy.ClaimRequirement) []string {
 	switch {
 	case claim.Environment != "":
-		return c.namedClaimEnvironment(claim)
-	case len(c.environments.Selected) > 0:
-		return slices.Clone(c.environments.Selected)
+		return namedClaimEnvironment(claim, input.environments.Excluded)
+	case len(input.environments.Selected) > 0:
+		return slices.Clone(input.environments.Selected)
 	}
 
-	return c.renderedEnvironments()
+	return renderedEnvironments(input.assurance)
 }
 
 // namedClaimEnvironment gives the environment that the claim names, none when the run excludes it.
-func (c *checker) namedClaimEnvironment(claim *policy.ClaimRequirement) []string {
-	if slices.Contains(c.environments.Excluded, claim.Environment) {
+func namedClaimEnvironment(claim *policy.ClaimRequirement, excluded []string) []string {
+	if slices.Contains(excluded, claim.Environment) {
 		return nil
 	}
 
@@ -142,10 +142,10 @@ func (c *checker) namedClaimEnvironment(claim *policy.ClaimRequirement) []string
 }
 
 // renderedEnvironments gives the environments that the rendered sources name, sorted, or one unnamed environment.
-func (c *checker) renderedEnvironments() []string {
+func renderedEnvironments(run *assuranceRun) []string {
 	var out []string
 
-	for _, result := range c.assurance.ev.Renders {
+	for _, result := range run.ev.Renders {
 		if !slices.Contains(out, result.Environment) {
 			out = append(out, result.Environment)
 		}
@@ -290,16 +290,16 @@ func renderedOutcomes(ev *evidence.Evidence, id claims.ID, environments []string
 // An environment with no rendered source, or with a source that is not complete, adds an `unknown` outcome of its own
 // with `rendered-evidence-missing`: its occurrences cannot all be known, so the claim never passes for the
 // environment as a whole.
-func (c *checker) occurrenceOutcomes(environments []string, outcome func(*occurrenceEvidence) ExternalOutcome) []ExternalOutcome {
-	return append(c.occurrenceGaps(environments), c.occurrenceResults(environments, outcome)...)
+func occurrenceOutcomes(run *assuranceRun, environments []string, outcome func(*occurrenceEvidence) ExternalOutcome) []ExternalOutcome {
+	return append(occurrenceGaps(run, environments), occurrenceResults(run, environments, outcome)...)
 }
 
 // occurrenceGaps gives the `unknown` outcome of each environment whose occurrences are not all known.
-func (c *checker) occurrenceGaps(environments []string) []ExternalOutcome {
+func occurrenceGaps(run *assuranceRun, environments []string) []ExternalOutcome {
 	var out []ExternalOutcome
 
 	for _, environment := range environments {
-		if gap, found := c.occurrenceGap(environment); found {
+		if gap, found := occurrenceGap(run, environment); found {
 			out = append(out, gap)
 		}
 	}
@@ -308,10 +308,10 @@ func (c *checker) occurrenceGaps(environments []string) []ExternalOutcome {
 }
 
 // occurrenceResults gives the outcome of each rendered container occurrence of the environments.
-func (c *checker) occurrenceResults(environments []string, outcome func(*occurrenceEvidence) ExternalOutcome) []ExternalOutcome {
+func occurrenceResults(run *assuranceRun, environments []string, outcome func(*occurrenceEvidence) ExternalOutcome) []ExternalOutcome {
 	var out []ExternalOutcome
 
-	claim := c.assurance.claimEvidence()
+	claim := run.claimEvidence()
 
 	for i := range claim.occurrences {
 		if occ := &claim.occurrences[i]; slices.Contains(environments, occ.occ.Workload.Environment) {
@@ -324,8 +324,8 @@ func (c *checker) occurrenceResults(environments []string, outcome func(*occurre
 
 // occurrenceGap gives the `unknown` outcome of an environment whose occurrences are not all known: it has no rendered
 // source, or a source that is not complete.
-func (c *checker) occurrenceGap(environment string) (ExternalOutcome, bool) {
-	sources := sourcesOf(c.assurance.ev, environment)
+func occurrenceGap(run *assuranceRun, environment string) (ExternalOutcome, bool) {
+	sources := sourcesOf(run.ev, environment)
 	if len(sources) == 0 {
 		return renderedEnvironment(claims.CompleteResourceSet, environment, sources), true
 	}

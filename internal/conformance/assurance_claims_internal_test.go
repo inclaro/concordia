@@ -72,7 +72,7 @@ func TestRenderedEnvironmentOutcomes(t *testing.T) {
 func TestClaimsOfOtherEvaluatorsAreLeftToTheFamilyDefault(t *testing.T) {
 	t.Parallel()
 
-	chk := &checker{assurance: &assuranceRun{ev: &evidence.Evidence{}}}
+	input := &assuranceIn{assurance: &assuranceRun{ev: &evidence.Evidence{}}}
 
 	for _, id := range []claims.ID{
 		claims.PlannedResources, claims.NetworkIsolation, claims.RBACGrants, claims.CheckOutcome, claims.QualityScenarioVerdict,
@@ -81,7 +81,7 @@ func TestClaimsOfOtherEvaluatorsAreLeftToTheFamilyDefault(t *testing.T) {
 			Family: policy.FamilyAssuranceClaim, AssuranceClaim: &policy.ClaimRequirement{ID: string(id)},
 		}}
 
-		if outcomes, evaluated := chk.claimOutcomes(plan); evaluated || outcomes != nil {
+		if outcomes, evaluated := claimOutcomes(input, plan); evaluated || outcomes != nil {
 			t.Errorf("%s: outcomes = %+v, evaluated = %v", id, outcomes, evaluated)
 		}
 	}

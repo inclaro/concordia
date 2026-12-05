@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/inclaro/concordia/internal/assessment"
+	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/clock"
 	"github.com/inclaro/concordia/internal/deployment"
@@ -116,6 +117,49 @@ func (c *checker) runViewsPhase(ctx context.Context, state *runState, evaluated 
 	c.viewsOut = out
 
 	return nil
+}
+
+func (c *checker) runAssurancePhase(ctx context.Context, wspace *workspace.Workspace, state *frozen, inp *inputs) error {
+	lead := state.lead()
+
+	return c.runAssuranceLoad(ctx, &assuranceLoadIn{
+		workspace: wspace, lockPath: inp.lockPath, bindings: inp.bindings.Bindings,
+		loadContext: assurance.Context{Now: c.startedAt, Revision: lead.revision, Offline: c.opts.Env.Offline, DirtyTree: len(lead.dirty) > 0},
+	})
+}
+
+func (c *checker) runAssuranceLoad(ctx context.Context, input *assuranceLoadIn) error {
+	out, diagnostics, err := loadAssuranceEvidence(ctx, &c.runEnv, input)
+	c.diags = append(c.diags, diagnostics...)
+
+	if err != nil {
+		return err
+	}
+
+	c.assuranceOut = out
+	if run := out.assurance; run != nil {
+		c.knownCheckIDs = run.ev.CheckIDs
+		c.external = &ExternalEvaluation{
+			Claims: loadedContracts(run.cfg), Rule: c.runExternalRule,
+			Checks: externalChecks(run.ev, c.environments.Excluded), Locate: run.locate,
+		}
+	}
+
+	return nil
+}
+
+func (c *checker) runExternalRule(plan *policy.RulePlan) ([]ExternalOutcome, bool) {
+	outcomes, available, diagnostics := externalRule(&assuranceIn{assurance: c.assurance, environments: c.environments}, plan)
+	c.diags = append(c.diags, diagnostics...)
+
+	return outcomes, available
+}
+
+func (c *checker) runQualityPhase(input *qualityIn) error {
+	diagnostics, err := evaluateQuality(input)
+	c.diags = append(c.diags, diagnostics...)
+
+	return err
 }
 
 // disposed holds the result of the exception registers.
@@ -365,7 +409,7 @@ func (c *checker) attachRunExtras(run *Run, wspace *workspace.Workspace, finding
 
 	run.Trust = c.trust
 
-	c.applyAssurance(run)
+	applyAssurance(c.assurance, run)
 
 	applyReview(c.review, run, wspace)
 
