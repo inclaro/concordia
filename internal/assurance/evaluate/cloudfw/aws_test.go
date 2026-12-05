@@ -103,6 +103,24 @@ func awsPeerScenarios() []awsScenario {
 func awsEndpointScenarios() []awsScenario {
 	return []awsScenario{
 		{
+			name: "zero query port", from: "aws_instance.app", to: "aws_elasticache_cluster.cache", port: 0,
+			want: cloudfw.VerdictUnknown, reason: awsUnsupported,
+			gaps: "invalid-peer: query port 0 is not in 1-65535",
+		},
+		{
+			name: "query port above maximum", from: "aws_instance.app", to: "aws_elasticache_cluster.cache", port: 70000,
+			want: cloudfw.VerdictUnknown, reason: awsUnsupported,
+			gaps: "invalid-peer: query port 70000 is not in 1-65535",
+		},
+		{
+			name: "minimum query port", from: "aws_instance.app", to: "aws_elasticache_cluster.cache", port: 1,
+			want: cloudfw.VerdictDenied,
+		},
+		{
+			name: "maximum query port", from: "aws_instance.app", to: "aws_elasticache_cluster.cache", port: 65535,
+			want: cloudfw.VerdictDenied,
+		},
+		{
 			name: "security group bound directly", from: "aws_security_group.app", to: "aws_security_group.cache",
 			port: 6379, want: cloudfw.VerdictAllowed,
 			rules: "aws_security_group.app egress[0], aws_security_group.cache ingress[0]",
