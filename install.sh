@@ -9,6 +9,7 @@ repository=inclaro/concordia
 version=
 dir=
 stage=
+partial=
 allow_unverified=false
 
 usage() {
@@ -37,6 +38,9 @@ fail() {
 }
 
 cleanup() {
+  if [[ -n $partial ]]; then
+    rm -f "$partial"
+  fi
   if [[ -n $stage ]]; then
     rm -rf "$stage"
   fi
@@ -112,6 +116,7 @@ if [[ -z $version ]]; then
 fi
 tag=$version
 [[ $tag == v* ]] || tag=v$tag
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || fail "invalid version: $tag"
 archive=concordia_${tag#v}_${goos}_${goarch}.tar.gz
 checksums=concordia_checksums.txt
 signature=$checksums.sigstore.json
@@ -140,8 +145,10 @@ expected=$(awk -v name="$archive" '$2 == name {print $1}' "$stage/$checksums")
 mkdir -p "$stage/extract" "$dir"
 tar -xzf "$stage/$archive" -C "$stage/extract" concordia
 [[ -f $stage/extract/concordia ]] || fail "$archive does not contain concordia"
-install -m 0755 "$stage/extract/concordia" "$dir/.concordia.new"
-mv -f "$dir/.concordia.new" "$dir/concordia"
+partial=$(mktemp "$dir/.concordia.XXXXXX")
+install -m 0755 "$stage/extract/concordia" "$partial"
+mv -f "$partial" "$dir/concordia"
+partial=
 printf 'Installed concordia %s to %s\n' "$tag" "$dir/concordia"
 
 # The pinned CBM build and its checks live in the Go command only.

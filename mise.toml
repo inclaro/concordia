@@ -375,6 +375,7 @@ trap cleanup EXIT INT TERM
 
 [[ ! -L $bin ]] || fail '.bin must not be a symlink'
 [[ ! -L $bin/goreleaser ]] || fail 'GoReleaser destination must not be a symlink'
+[[ -x $bin/cosign ]] || fail 'missing local cosign; run mise run tools:install'
 mkdir -p "$bin" "$root/.tmp"
 case "$(uname -s)" in
   Linux) os=Linux ;;
@@ -392,6 +393,11 @@ stage=$(mktemp -d "$root/.tmp/goreleaser-install.XXXXXX")
 mkdir -p "$stage/extract"
 curl --fail --location --silent --show-error "$base/$asset" --output "$stage/$asset"
 curl --fail --location --silent --show-error "$base/checksums.txt" --output "$stage/checksums.txt"
+curl --fail --location --silent --show-error "$base/checksums.txt.sigstore.json" --output "$stage/checksums.txt.sigstore.json"
+"$bin/cosign" verify-blob --bundle "$stage/checksums.txt.sigstore.json" \
+  --certificate-identity "https://github.com/goreleaser/goreleaser-pro-internal/.github/workflows/release-pro.yml@refs/tags/$version" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com "$stage/checksums.txt" ||
+  fail 'GoReleaser checksum signature verification failed'
 expected=
 while read -r checksum filename; do
   if [[ $filename == "$asset" ]]; then
@@ -443,6 +449,10 @@ New-Item -ItemType Directory -Path $bin -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $root '.tmp') -Force | Out-Null
 $destination = Join-Path $bin 'goreleaser.exe'
 Assert-NotReparsePoint -Path $destination
+$cosign = Join-Path $bin 'cosign.exe'
+if (-not (Test-Path -LiteralPath $cosign -PathType Leaf)) {
+    Stop-ReleaseInstall 'missing local cosign; run mise run tools:install'
+}
 
 $architecture = switch ($env:PROCESSOR_ARCHITECTURE) {
     'AMD64' { 'x86_64' }
@@ -460,6 +470,14 @@ try {
     $checksums = Join-Path $stage 'checksums.txt'
     Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/$asset" -OutFile $archive
     Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/checksums.txt" -OutFile $checksums
+    $bundle = Join-Path $stage 'checksums.txt.sigstore.json'
+    Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/checksums.txt.sigstore.json" -OutFile $bundle
+    & $cosign verify-blob --bundle $bundle `
+        --certificate-identity "https://github.com/goreleaser/goreleaser-pro-internal/.github/workflows/release-pro.yml@refs/tags/$version" `
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com $checksums
+    if ($LASTEXITCODE -ne 0) {
+        Stop-ReleaseInstall 'GoReleaser checksum signature verification failed'
+    }
 
     $expected = $null
     foreach ($line in [System.IO.File]::ReadAllLines($checksums)) {
@@ -687,14 +705,13 @@ checksum_of() {
   awk -v name="$1" '$2 == name {print $1}' "$stage/checksums.txt"
 }
 selection_sha=$(checksum_of release-selection.tsv)
-if [[ -n $selection_sha ]]; then
-  if command -v sha256sum >/dev/null 2>&1; then
-    actual=$(sha256sum "$stage/release-selection.tsv")
-  else
-    actual=$(shasum -a 256 "$stage/release-selection.tsv")
-  fi
-  [[ ${actual%% *} == "$selection_sha" ]] || fail 'release-selection.tsv does not match checksums.txt'
+[[ -n $selection_sha ]] || fail 'release-selection.tsv is not in checksums.txt'
+if command -v sha256sum >/dev/null 2>&1; then
+  actual=$(sha256sum "$stage/release-selection.tsv")
+else
+  actual=$(shasum -a 256 "$stage/release-selection.tsv")
 fi
+[[ ${actual%% *} == "$selection_sha" ]] || fail 'release-selection.tsv does not match checksums.txt'
 
 out=$stage/cbm-pin.tsv
 {
@@ -999,7 +1016,7 @@ if ! { npm ci --ignore-scripts --no-audit --no-fund --include-workspace-root \
         --workspace calm-models --workspace calm-widgets --workspace shared --workspace cli &&
       npm run build:cli; }; then
   printf 'calm:build: workspace build failed; retrying with all workspaces\n' >&2
-  npm ci --no-audit --no-fund || fail 'npm ci failed'
+  npm ci --ignore-scripts --no-audit --no-fund || fail 'npm ci failed'
   npm run build:cli || fail 'npm run build:cli failed'
 fi
 printf '%s\n' "$commit" > "$checkout/.concordia-commit"
