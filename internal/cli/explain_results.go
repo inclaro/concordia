@@ -166,7 +166,7 @@ func selectFinding(rule *conformance.RuleResult, findings []*conformance.Finding
 }
 
 // pickRuleAndFindings finds the rule, and its findings or the one finding that --finding names.
-func pickRuleAndFindings(run *conformance.Run, ruleID, wanted string) (*conformance.RuleResult, []*conformance.Finding, error) {
+func pickRuleAndFindings(run *conformance.Run, ruleID, wanted string) (resultRule *conformance.RuleResult, resultFindings []*conformance.Finding, resultError error) {
 	index := slices.IndexFunc(run.Rules, func(r conformance.RuleResult) bool { return r.RuleID == ruleID })
 	if index < 0 {
 		return nil, nil, unknownRuleFailure(run, ruleID)
