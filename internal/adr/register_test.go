@@ -212,19 +212,19 @@ func TestLoadRegisterRejectsIDsThatAreNotADRNumbers(t *testing.T) {
 			_, err := loadFiles(t, map[string]string{"r.yaml": text}, "r.yaml")
 
 			de := wantDiag(t, err, diag.ADR001)
-			registerWantContains(t, "message", de.Diagnostic.Message, `"`+id+`"`, "ADR-<number>")
+			registerWantContains(t, de.Diagnostic.Message, `"`+id+`"`, "ADR-<number>")
 			registerWantEqual(t, "line", registerSourceOf(t, de).Line, 4)
 		})
 	}
 }
 
 // registerWantContains reports each part that the text lacks.
-func registerWantContains(t *testing.T, what, text string, parts ...string) {
+func registerWantContains(t *testing.T, text string, parts ...string) {
 	t.Helper()
 
 	for _, part := range parts {
 		if !strings.Contains(text, part) {
-			t.Errorf("%s = %q, want it to contain %q", what, text, part)
+			t.Errorf("message = %q, want it to contain %q", text, part)
 		}
 	}
 }
@@ -297,7 +297,7 @@ func TestLoadRegisterDuplicateIDsInOneFile(t *testing.T) {
 	}, "a.yaml")
 	de := wantDiag(t, err, diag.ADR002)
 
-	registerWantContains(t, "message", de.Diagnostic.Message, "a.yaml:4", "a.yaml:5", "ADR-3")
+	registerWantContains(t, de.Diagnostic.Message, "a.yaml:4", "a.yaml:5", "ADR-3")
 }
 
 func TestLoadRegisterDuplicateIDsInTwoFiles(t *testing.T) {
@@ -309,7 +309,7 @@ func TestLoadRegisterDuplicateIDsInTwoFiles(t *testing.T) {
 	}, "a.yaml", "b.yaml")
 	de := wantDiag(t, err, diag.ADR002)
 
-	registerWantContains(t, "message", de.Diagnostic.Message, "a.yaml:4", "b.yaml:4")
+	registerWantContains(t, de.Diagnostic.Message, "a.yaml:4", "b.yaml:4")
 }
 
 func TestLoadRegisterSameIDInTwoProjectsIsNotADuplicate(t *testing.T) {
@@ -363,7 +363,7 @@ func TestLoadRegisterRefusesOutsidePaths(t *testing.T) {
 
 			_, err := adr.LoadRegister(root, []string{tc.path})
 			de := wantDiag(t, err, diag.ADR001)
-			registerWantContains(t, "message", de.Diagnostic.Message, "register file not found: "+tc.path)
+			registerWantContains(t, de.Diagnostic.Message, "register file not found: "+tc.path)
 		})
 	}
 }
