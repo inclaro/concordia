@@ -78,7 +78,25 @@ func addInputs(app *Context, wsp *workspace.Workspace, run *conformance.Run, byP
 		return err
 	}
 
-	return addLockedResources(app, wsp, byPath)
+	if err := addLockedResources(app, wsp, byPath); err != nil {
+		return err
+	}
+
+	redactInputFiles(run.Inputs.Traces, byPath)
+	redactInputFiles(run.Inputs.Decisions, byPath)
+
+	return nil
+}
+
+// redactInputFiles removes secrets from the recorded trace and decision files held by the bundle.
+func redactInputFiles(refs []conformance.InputRef, byPath map[string][]byte) {
+	for _, ref := range refs {
+		name := "inputs/" + ref.Path
+		if data, ok := byPath[name]; ok {
+			text, _ := redact.Default().Redact(ref.Path, string(data))
+			byPath[name] = []byte(text)
+		}
+	}
 }
 
 // addURLMapping adds the URL mapping file (architecture.urlMapping) and each file that it maps inside the workspace as
@@ -232,18 +250,29 @@ func (f *bundleFiles) addResultFiles() error {
 
 // addCoverage adds the coverage files that `index` wrote as `coverage/<name>`.
 func (f *bundleFiles) addCoverage() error {
-	coverage, err := filepath.Glob(filepath.Join(f.wsp.Root, "build", "concordia", "coverage*.json"))
+	coverage, err := os.ReadDir(filepath.Join(f.wsp.Root, "build", "concordia"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
 	if err != nil {
 		return fmt.Errorf("find coverage files: %w", err)
 	}
 
-	for _, p := range coverage {
-		data, err := os.ReadFile(p) //nolint:gosec // a file that `index` wrote.
-		if err != nil {
-			return fmt.Errorf("read %s: %w", p, err)
+	for _, entry := range coverage {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "coverage") || !strings.HasSuffix(name, ".json") {
+			continue
 		}
 
-		f.byPath["coverage/"+filepath.Base(p)] = data
+		data, ok, err := readConfined(f.app, f.wsp, "build/concordia/"+name, "coverage file")
+		if err != nil {
+			return err
+		}
+
+		if ok {
+			f.byPath["coverage/"+name] = data
+		}
 	}
 
 	return nil

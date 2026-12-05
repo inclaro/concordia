@@ -98,8 +98,10 @@ func TestBundleReferencesTheRegisterAndTheLifecycleProfile(t *testing.T) {
 		return out
 	}
 
-	full := kinds([]bundle.Entry{{Path: "inputs/" + decisionRegisterPath}, {Path: "inputs/concordia.yaml"}})
-	if r := full["decision"]; r.Availability != bundle.Included || r.Digest != run.Inputs.Decisions[0].Digest {
+	register := []byte("redacted register")
+
+	full := kinds([]bundle.Entry{{Path: "inputs/" + decisionRegisterPath, Data: register}, {Path: "inputs/concordia.yaml"}})
+	if r := full["decision"]; r.Availability != bundle.Included || r.Digest != digest.OfBytes(register) {
 		t.Errorf("decision reference = %+v", r)
 	}
 

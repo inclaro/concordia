@@ -160,20 +160,26 @@ func provenanceBuildDigest() string {
 	return sum
 }
 
+const traceReference = "trace"
+
 // exportRefs lists the references of a bundle: what the result depends on by digest, and whether the bundle holds it.
 type exportRefs struct {
 	have map[string]bool
+	data map[string][]byte
 	refs []bundle.Reference
 }
 
 // bundleReferences lists what the result depends on by digest and whether the bundle holds it.
 func bundleReferences(run *conformance.Run, opts *exportBundleOptions, entries []bundle.Entry) []bundle.Reference {
 	have := make(map[string]bool, len(entries))
+
+	data := make(map[string][]byte, len(entries))
 	for _, e := range entries {
 		have[e.Path] = true
+		data[e.Path] = e.Data
 	}
 
-	list := &exportRefs{have: have}
+	list := &exportRefs{have: have, data: data}
 	list.addReference("graph-snapshot", run.Run.GraphGeneration, opts.includeGraph)
 	list.add("workspace", run.Inputs.Workspace)
 	list.add("architecture", run.Inputs.Architecture)
@@ -195,12 +201,18 @@ func (l *exportRefs) addReference(kind, sum string, included bool) {
 }
 
 // add appends the reference of an input that the bundle may hold as `inputs/<path>`.
-func (l *exportRefs) add(kind string, in conformance.InputRef) {
-	if strings.HasPrefix(in.Path, "builtin:") {
+func (l *exportRefs) add(kind string, input conformance.InputRef) {
+	if strings.HasPrefix(input.Path, "builtin:") {
 		return // built into the executable; the build digest identifies it.
 	}
 
-	l.addReference(kind, in.Digest, l.have["inputs/"+in.Path])
+	if kind == traceReference || kind == "decision" {
+		if data, ok := l.data["inputs/"+input.Path]; ok {
+			input.Digest = digest.OfBytes(data)
+		}
+	}
+
+	l.addReference(kind, input.Digest, l.have["inputs/"+input.Path])
 }
 
 func (l *exportRefs) addSingles(inputs *conformance.RunInputs) {
@@ -218,7 +230,7 @@ func (l *exportRefs) addLists(inputs *conformance.RunInputs) {
 	for _, list := range []struct {
 		kind string
 		in   []conformance.InputRef
-	}{{"pattern", inputs.Patterns}, {"decorator", inputs.Decorators}, {"policy", inputs.Policies}, {"binding", inputs.Bindings}, {"trace", inputs.Traces}} {
+	}{{"pattern", inputs.Patterns}, {"decorator", inputs.Decorators}, {"policy", inputs.Policies}, {"binding", inputs.Bindings}, {traceReference, inputs.Traces}} {
 		for _, in := range list.in {
 			l.add(list.kind, in)
 		}

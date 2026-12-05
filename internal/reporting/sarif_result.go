@@ -123,7 +123,7 @@ func relatedLocationsOf(finding *conformance.Finding) []any {
 
 	for i := range finding.RelatedLocations {
 		l := locationOf(&finding.RelatedLocations[i])
-		l[keyID] = i
+		l[keyID] = i + 1
 		related = append(related, l)
 	}
 

@@ -168,7 +168,7 @@ func findingGates(f *conformance.Finding) bool {
 // renderRequiredCase renders the testcase of one required assessment. `current` passes; a violation fails when it
 // blocks and is reported otherwise; an `unknown` currency fails when it blocks and the rule says `onUnknown: fail`.
 func renderRequiredCase(run *conformance.Run, rule *conformance.RuleResult, entry *conformance.RequiredEntry) renderedCase {
-	open := `    <testcase classname="` + xmlEscape("assessments/"+entry.Assessment) + `" name="` + xmlEscape(entry.ID+" "+entry.Assessment) + `"`
+	open := `    <testcase classname="` + XMLEscape("assessments/"+entry.Assessment) + `" name="` + XMLEscape(entry.ID+" "+entry.Assessment) + `"`
 	base := caseCounts{tests: 1}
 
 	if entry.Verdict == conformance.VerdictPass {
@@ -179,7 +179,7 @@ func renderRequiredCase(run *conformance.Run, rule *conformance.RuleResult, entr
 	finding := requiredFinding(run, entry)
 	if finding == nil {
 		return renderedCase{caseCounts: caseCounts{tests: 1, skipped: 1}, xml: []string{
-			open + ">", `      <skipped message="` + xmlEscape(entry.Currency+" (not shown in this enforcement mode)") + `"/>`, endCase,
+			open + ">", `      <skipped message="` + XMLEscape(entry.Currency+" (not shown in this enforcement mode)") + `"/>`, endCase,
 		}}
 	}
 
@@ -190,19 +190,19 @@ func renderRequiredCase(run *conformance.Run, rule *conformance.RuleResult, entr
 		base.failures = 1
 
 		return renderedCase{caseCounts: base, xml: []string{
-			open + ">", `      <failure type="violation" message="` + xmlEscape(entry.Currency) + `">` + xmlEscape(text) + `</failure>`, endCase,
+			open + ">", `      <failure type="violation" message="` + XMLEscape(entry.Currency) + `">` + XMLEscape(text) + `</failure>`, endCase,
 		}}
 	case entry.Verdict == conformance.VerdictUnknown && findingGates(finding) && rule.Plan.EvidenceRequirements.OnUnknown != policy.UnknownWarn &&
 		rule.Plan.EvidenceRequirements.OnUnknown != policy.UnknownIgnore:
 		base.failures = 1
 
 		return renderedCase{caseCounts: base, xml: []string{
-			open + ">", `      <failure type="unknown" message="` + xmlEscape(entry.UnknownReason) + `">` + xmlEscape(text) + `</failure>`, endCase,
+			open + ">", `      <failure type="unknown" message="` + XMLEscape(entry.UnknownReason) + `">` + XMLEscape(text) + `</failure>`, endCase,
 		}}
 	}
 
 	return renderedCase{caseCounts: base, xml: []string{
-		open + ">", "      <system-out>" + xmlEscape(string(finding.Disposition)+": "+text) + "</system-out>", endCase,
+		open + ">", "      <system-out>" + XMLEscape(string(finding.Disposition)+": "+text) + "</system-out>", endCase,
 	}}
 }
 
@@ -231,7 +231,7 @@ func renderRequiredSuite(run *conformance.Run, total *caseCounts) []string {
 
 	total.add(sum)
 
-	body := []string{`  <testsuite name="` + xmlEscape("assessments/"+rule.Policy.ID) + `"` + fmt.Sprintf(` tests="%d" failures="%d" errors="%d" skipped="%d">`,
+	body := []string{`  <testsuite name="` + XMLEscape("assessments/"+rule.Policy.ID) + `"` + fmt.Sprintf(` tests="%d" failures="%d" errors="%d" skipped="%d">`,
 		sum.tests, sum.failures, sum.errors, sum.skipped)}
 
 	for _, c := range cases {

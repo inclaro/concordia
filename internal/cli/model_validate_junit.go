@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/reporting"
 )
 
 // checkCategory is one JUnit test case of `model validate`.
@@ -27,8 +28,6 @@ var checkCategories = []checkCategory{
 	{"concordia-extensions", []string{diag.INT007}},
 	{"remote-references", []string{diag.INT012}},
 }
-
-var xmlEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&apos;")
 
 // categoryErrors gives the error diagnostics of one check category.
 func categoryErrors(category *checkCategory, diagnostics []diag.Diagnostic) []diag.Diagnostic {
@@ -71,7 +70,7 @@ func renderModelValidateJUnit(diagnostics []diag.Diagnostic) string {
 
 // writeJUnitTestCase writes the test case of one check category, with a failure when it has errors.
 func writeJUnitTestCase(out *strings.Builder, name string, errs []diag.Diagnostic) {
-	fmt.Fprintf(out, "    <testcase classname=\"model-validate\" name=\"%s\">\n", xmlEscaper.Replace(name))
+	fmt.Fprintf(out, "    <testcase classname=\"model-validate\" name=\"%s\">\n", reporting.XMLEscape(name))
 
 	if len(errs) > 0 {
 		texts := make([]string, len(errs))
@@ -80,7 +79,7 @@ func writeJUnitTestCase(out *strings.Builder, name string, errs []diag.Diagnosti
 		}
 
 		fmt.Fprintf(out, "      <failure type=\"%s\" message=\"%d error(s)\">%s</failure>\n",
-			xmlEscaper.Replace(errs[0].Code), len(errs), xmlEscaper.Replace(strings.Join(texts, "\n")))
+			reporting.XMLEscape(errs[0].Code), len(errs), reporting.XMLEscape(strings.Join(texts, "\n")))
 	}
 
 	out.WriteString("    </testcase>\n")

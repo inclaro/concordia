@@ -213,6 +213,35 @@ func TestCheckRejectsAPositionalArgumentWithoutChanged(t *testing.T) {
 	}
 }
 
+func TestCheckRejectsConflictingChangedReferences(t *testing.T) {
+	t.Parallel()
+
+	res := runCLI(t, "check", "--changed=origin/main", "extra")
+	if res.Code != 2 || !strings.Contains(res.Stderr, "CO-WRK-010") {
+		t.Errorf("exit code = %d, stderr = %q", res.Code, res.Stderr)
+	}
+}
+
+func TestCheckBareChangedUsesHEAD(t *testing.T) {
+	t.Parallel()
+	res := newChkSetup(t, nil, nil).run(t, "check", "--changed", "--format", "json")
+
+	var doc struct {
+		Run struct {
+			Changed struct {
+				Ref string `json:"ref"`
+			} `json:"changed"`
+		} `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("%v: %s", err, res.Stderr)
+	}
+
+	if doc.Run.Changed.Ref != "HEAD" {
+		t.Errorf("changed ref = %q", doc.Run.Changed.Ref)
+	}
+}
+
 func TestCheckTakesFormatAndOutputAfterTheCommand(t *testing.T) {
 	t.Parallel()
 

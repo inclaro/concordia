@@ -7,14 +7,15 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/inclaro/concordia/internal/diag"
 )
 
 // Main runs the CLI with the process streams and gives the exit code for
-// os.Exit. An interrupt (Ctrl+C) gives exit code 130.
+// os.Exit. An interrupt (Ctrl+C) or SIGTERM gives exit code 130.
 func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, build BuildInfo) int {
-	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	cwd, err := os.Getwd()

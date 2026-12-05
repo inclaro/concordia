@@ -65,6 +65,8 @@ type checkOptions struct {
 	incremental     bool
 }
 
+const changedWithoutRef = "\x00"
+
 func newCheckCmd(host *Host) *cobra.Command {
 	var opts checkOptions
 
@@ -74,11 +76,16 @@ func newCheckCmd(host *Host) *cobra.Command {
 		Args:  cobra.MaximumNArgs(1),
 		RunE: host.Action(func(ctx context.Context, app *Context, args []string) (int, error) {
 			if len(args) > 0 {
-				if opts.changed == "" {
+				switch opts.changed {
+				case "":
 					return diag.InvalidInput, diag.Fail(diag.WRK010, diag.Detail("check takes no positional argument"))
+				case changedWithoutRef:
+					opts.changed = args[0]
+				default:
+					return diag.InvalidInput, diag.Fail(diag.WRK010, diag.Detail("give the git reference once: --changed=<ref> or a positional <ref>, not both"))
 				}
-
-				opts.changed = args[0]
+			} else if opts.changed == changedWithoutRef {
+				opts.changed = refHead
 			}
 
 			return checkHandler(ctx, app, &opts)
@@ -102,7 +109,7 @@ func newCheckCmd(host *Host) *cobra.Command {
 	flags.StringVar(&opts.evidenceDir, "evidence-dir", "", "write one evidence file for each finding")
 	flags.StringVar(&opts.changed, "changed", "",
 		"limit reporting to findings that touch files changed since the merge base of <git-ref> and HEAD (default: working-tree changes)")
-	flags.Lookup("changed").NoOptDefVal = refHead
+	flags.Lookup("changed").NoOptDefVal = changedWithoutRef
 	flags.StringVar(&opts.rolloutReport, "rollout-report", "",
 		"write the rollout report (canonical JSON, text summary on stderr) to this path, "+
 			"default "+conformance.DefaultRolloutReportPath+"; give a path as --rollout-report=<path>")
