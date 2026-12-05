@@ -33,6 +33,8 @@ const (
 
 	// maxRows is the largest max_rows of one page that CBM 0.12 accepts.
 	maxRows = 99_998
+	// maxQueryPages bounds queries even when CBM keeps issuing new cursors.
+	maxQueryPages = 10_000
 	// outputBudget is max_output_tokens of a query: CBM cuts a page at this budget.
 	outputBudget = 10_000_000
 	schemaPage   = 200
@@ -354,10 +356,11 @@ func runQuery(ctx context.Context, client observation.Client, project, cypher st
 		"max_rows":            maxRows,
 		"max_output_tokens":   outputBudget,
 	}
+	seen := map[string]struct{}{}
 
 	var rows [][]any
 
-	for {
+	for pages := 1; ; pages++ {
 		page, err := observation.CallAs[queryPage](ctx, client, "query_graph", args)
 		if err != nil {
 			return nil, fmt.Errorf("query_graph %q: %w", cypher, err)
@@ -369,19 +372,24 @@ func runQuery(ctx context.Context, client observation.Client, project, cypher st
 			return rows, nil
 		}
 
-		if cursorStalls(page, args) {
+		if cursorStalls(page, seen, pages) {
 			return nil, fmt.Errorf("query_graph %q: the result is cut and the cursor does not advance", cypher)
 		}
+
+		seen[page.NextCursor] = struct{}{}
 
 		args = maps.Clone(args)
 		args["cursor"] = page.NextCursor
 	}
 }
 
-// cursorStalls reports whether a cut page gives no way to the next page: the cursor is empty, the
-// page has no rows, or the cursor is the one the call used.
-func cursorStalls(page queryPage, args map[string]any) bool {
-	return page.NextCursor == "" || len(page.Rows) == 0 || page.NextCursor == args["cursor"]
+// cursorStalls reports whether a cut page has exhausted safe continuation.
+func cursorStalls(page queryPage, seen map[string]struct{}, pages int) bool {
+	_, repeated := seen[page.NextCursor]
+	missing := page.NextCursor == "" || len(page.Rows) == 0
+	exhausted := repeated || pages == maxQueryPages
+
+	return missing || exhausted
 }
 
 func cellText(row []any, i int) string {

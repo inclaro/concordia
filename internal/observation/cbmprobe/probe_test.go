@@ -2,6 +2,8 @@ package cbmprobe_test
 
 import (
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -267,5 +269,70 @@ func TestReadRefusesACursorThatDoesNotAdvance(t *testing.T) {
 	_, err := cbmprobe.Read(t.Context(), observation.NewFakeClient(stuck, ""), project)
 	if err == nil || !strings.Contains(err.Error(), "cursor does not advance") {
 		t.Fatalf("a repeated cursor must stop the read, got %v", err)
+	}
+}
+
+type readPaginationCase struct {
+	name     string
+	pages    int
+	cycle    bool
+	complete bool
+	calls    int
+}
+
+func (tc *readPaginationCase) handle(tool string, args map[string]any) (any, error) {
+	if tool != "query_graph" {
+		return schemaReply(), nil
+	}
+
+	query, _ := args["query"].(string)
+	if !strings.HasPrefix(query, "MATCH (n)") {
+		return map[string]any{}, nil
+	}
+
+	tc.calls++
+	if tc.calls > tc.pages {
+		return nil, fmt.Errorf("unexpected page %d", tc.calls)
+	}
+
+	cursor := strconv.Itoa(tc.calls)
+	if tc.cycle {
+		cursor = []string{"A", "B", "A"}[tc.calls-1]
+	}
+
+	more := !tc.complete || tc.calls < tc.pages
+
+	return map[string]any{
+		"rows":     [][]any{{cursor, `["Resource"]`, "api", "p.a", "a.yaml", "1", `{}`}},
+		"has_more": more, "next_cursor": cursor,
+	}, nil
+}
+
+func TestReadPaginationBounds(t *testing.T) {
+	for _, tc := range []readPaginationCase{
+		{name: "cursor cycle", pages: 3, cycle: true},
+		{name: "page limit", pages: 10_000},
+		{name: "complete at page limit", pages: 10_000, complete: true},
+	} {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+func (tc *readPaginationCase) run(t *testing.T) {
+	t.Helper()
+
+	client := observation.NewFakeClient(tc.handle, "")
+
+	graph, err := cbmprobe.Read(t.Context(), client, project)
+	if tc.complete {
+		if err != nil || len(graph.Nodes) != tc.pages {
+			t.Fatalf("complete result = %v, %v", graph, err)
+		}
+	} else if err == nil || !strings.Contains(err.Error(), "cursor does not advance") {
+		t.Fatalf("pagination error = %v", err)
+	}
+
+	if tc.calls != tc.pages {
+		t.Fatalf("query calls = %d, want %d", tc.calls, tc.pages)
 	}
 }

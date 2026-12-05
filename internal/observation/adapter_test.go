@@ -222,6 +222,68 @@ func TestListFiles(t *testing.T) {
 	t.Run("a total that is only a lower bound is not compared", listFilesCaseLowerBoundTotal)
 }
 
+type filePaginationCase struct {
+	name     string
+	pages    int
+	cycle    bool
+	complete bool
+	calls    int
+}
+
+func (tc *filePaginationCase) handle(_ string, _ map[string]any) (any, error) {
+	tc.calls++
+	if tc.calls > tc.pages {
+		return nil, fmt.Errorf("unexpected page %d", tc.calls)
+	}
+
+	cursor := strconv.Itoa(tc.calls)
+	if tc.cycle {
+		cursor = []string{"A", "B", "A"}[tc.calls-1]
+	}
+
+	more := !tc.complete || tc.calls < tc.pages
+
+	return map[string]any{
+		"rows": [][]any{{"a.go"}}, "has_more": more, "next_cursor": cursor, "total": tc.pages,
+	}, nil
+}
+
+func TestListFilesPaginationBounds(t *testing.T) {
+	for _, tc := range []filePaginationCase{
+		{name: "cursor cycle", pages: 3, cycle: true},
+		{name: "page limit", pages: 10_000},
+		{name: "complete at page limit", pages: 10_000, complete: true},
+	} {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+func (tc *filePaginationCase) run(t *testing.T) {
+	t.Helper()
+
+	client := observation.NewFakeClient(tc.handle, "")
+	provider := observation.NewCbmProvider(observation.CbmProviderOptions{Client: client})
+
+	files, err := provider.ListFiles(t.Context(), &observation.GraphSnapshotRef{Project: "p"})
+	if tc.calls != tc.pages {
+		t.Fatalf("query calls = %d, want %d", tc.calls, tc.pages)
+	}
+
+	if tc.complete {
+		if err != nil || len(files) != tc.pages {
+			t.Fatalf("complete result = %v, %v", files, err)
+		}
+
+		return
+	}
+
+	wantDiag(t, err, "CO-OBS-010", diag.AdapterFailure)
+
+	if !strings.Contains(err.Error(), "cursor does not advance") {
+		t.Fatalf("pagination error = %v", err)
+	}
+}
+
 func TestListFilesCachePerGeneration(t *testing.T) {
 	client := observation.NewFakeClient(func(_ string, args map[string]any) (any, error) {
 		project, _ := args["project"].(string)

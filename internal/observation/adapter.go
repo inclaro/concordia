@@ -27,6 +27,8 @@ const (
 	FormatJSON = "json"
 	// cbmMaxRows is the largest max_rows of one `query_graph` page that CBM 0.12 accepts.
 	cbmMaxRows = 99_998
+	// maxQueryPages bounds queries even when CBM keeps issuing new cursors.
+	maxQueryPages = 10_000
 	// outputBudget is max_output_tokens of a query: CBM cuts a page at this
 	// sizing hint, and the default (3200 tokens) cuts large results.
 	outputBudget = 10_000_000
@@ -550,16 +552,6 @@ func queryArgs(project, cypher string, maxRows int) map[string]any {
 	return args
 }
 
-// cursorAdvances says whether a cut page gives a cursor that continues the
-// result. A cursor that does not advance would repeat the same page forever.
-func cursorAdvances(page *queryResult, previous any) bool {
-	if page.NextCursor == "" || len(page.Rows) == 0 {
-		return false
-	}
-
-	return page.NextCursor != previous
-}
-
 // runQuery runs a read-only Cypher query with `query_graph` and collects all
 // pages of the result. CBM cuts a page at max_rows and at its output budget;
 // a cut page has `has_more` and a `next_cursor`, and the next call with the
@@ -568,10 +560,11 @@ func cursorAdvances(page *queryResult, previous any) bool {
 // max_rows to CBM (default 200).
 func (p *CbmProvider) runQuery(ctx context.Context, project, cypher string, maxRows int) (queryResult, error) {
 	args := queryArgs(project, cypher, maxRows)
+	seen := map[string]struct{}{}
 
 	var all queryResult
 
-	for {
+	for pages := 1; ; pages++ {
 		page, err := CallAs[queryResult](ctx, p.client, "query_graph", args)
 		if err != nil {
 			return queryResult{}, err
@@ -585,16 +578,27 @@ func (p *CbmProvider) runQuery(ctx context.Context, project, cypher string, maxR
 			return all, nil
 		}
 
-		if !cursorAdvances(&page, args["cursor"]) {
+		if page.cannotContinue() {
 			return queryResult{}, diag.Fail(diag.OBS010, diag.Detail(fmt.Sprintf(
 				"query result cut (%s) after %d of %d rows and CBM gives no way to continue: %s",
 				page.TruncationReason, len(all.Rows), int(page.Total), shortQuery(cypher))))
 		}
 
+		if _, repeated := seen[page.NextCursor]; repeated || pages == maxQueryPages {
+			return queryResult{}, diag.Fail(diag.OBS010, diag.Detail(
+				"query result cut and the cursor does not advance: "+shortQuery(cypher)))
+		}
+
+		seen[page.NextCursor] = struct{}{}
+
 		// A new map: a FakeClient keeps the arguments of each call.
 		args = maps.Clone(args)
 		args["cursor"] = page.NextCursor
 	}
+}
+
+func (r *queryResult) cannotContinue() bool {
+	return r.NextCursor == "" || len(r.Rows) == 0
 }
 
 const (
