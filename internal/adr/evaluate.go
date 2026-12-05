@@ -481,6 +481,10 @@ func (e *engine) baseModel(ctx context.Context) (*intent.ArchitectureModel, erro
 		return nil, err
 	}
 
+	if proj.Git == nil {
+		return nil, errors.New("the change base needs a Git repository")
+	}
+
 	ref := cmp.Or(proj.ChangedBase, e.input.Changed.Base)
 
 	return LoadBaseModel(ctx, e.input.Workspace, proj.Git, ref)

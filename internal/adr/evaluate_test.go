@@ -403,6 +403,31 @@ func TestEvaluateArchitectureTriggerLocatesTheArchitectureFile(t *testing.T) {
 	evalWantEqual(t, "trigger location", f.Location.Path, baseSource)
 }
 
+func TestEvaluateArchitectureTriggerWithoutGitIsUnknown(t *testing.T) {
+	t.Parallel()
+
+	w := a12World(t, "  - id: ADR-0003\n    categories: [data-ownership]\n    governs: [{ref: 'calm:node:orders-db'}]\n")
+	w.triggers = []workspace.ADRTrigger{{
+		ID: "TRG-DATA", Category: "data-ownership", Architecture: []string{"relationship-added"},
+	}}
+	w.changed = &conformance.RunChanged{Ref: "main", Base: "abc", Files: []string{baseSource}}
+
+	input := w.input()
+	input.Workspace.Architecture.Source = baseSource
+	input.Projects[0].Git = nil
+
+	out, err := adr.Evaluate(t.Context(), input)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+
+	evalRequireEqual(t, "trigger summaries", len(out.Summary.Triggers), 1)
+	trigger := out.Summary.Triggers[0]
+	evalWantEqual(t, "trigger result", trigger.Result, string(conformance.VerdictUnknown))
+	evalWantEqual(t, "trigger reason", trigger.Reason, "base model unreadable: the change base needs a Git repository")
+	evalWantEqual(t, "scope verdict", ruleOf(t, out, adr.RuleScope).Verdict, conformance.VerdictUnknown)
+}
+
 // Scenario: Deterministic order.
 // Evaluate reads Git only through the port and gives the same result twice.
 func TestEvaluateIsDeterministic(t *testing.T) {
