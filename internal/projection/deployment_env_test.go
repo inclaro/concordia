@@ -18,6 +18,27 @@ import (
 	"github.com/inclaro/concordia/internal/projection"
 )
 
+func TestDeploymentEnvironmentsRetainCycles(t *testing.T) {
+	t.Parallel()
+
+	mdl := model([]intent.NodeDeclaration{node("a", "network"), node("b", "network")},
+		rel("ab", intent.RelDeployedIn, func(r *intent.RelationshipDeclaration) {
+			r.Container, r.Targets = "a", []string{"b"}
+		}),
+		rel("ba", intent.RelDeployedIn, func(r *intent.RelationshipDeclaration) {
+			r.Container, r.Targets = "b", []string{"a"}
+		}),
+	)
+	dsl, _ := renderEnvs(t, mdl, &projection.DSLOptions{Views: map[projection.ViewKind]bool{projection.ViewDeployment: true}})
+
+	block := envBlock(dsl, "Default")
+	for _, name := range []string{"A", "B"} {
+		if strings.Count(block, `deploymentNode "`+name+`"`) != 1 {
+			t.Errorf("want one deployment node %s in:\n%s", name, block)
+		}
+	}
+}
+
 // placementModel declares: system `sys` composed of service `a`, and `a` deployed in `cluster-a`. `cluster-b` is a
 // second deployment target that CALM does not use.
 func placementModel(declared bool) *intent.ArchitectureModel {

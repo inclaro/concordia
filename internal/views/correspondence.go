@@ -300,7 +300,7 @@ func structuredCorrespondence(input *CorrespondenceInput, res *CorrespondenceRes
 	}
 
 	drawn := resolveMapping(&read.Structure, mapping)
-	drawn.gaps(requiredElements(input), mapping)
+	drawn.gaps(requiredElements(input, res.Against), mapping)
 	drawn.run(input, res)
 }
 
@@ -344,15 +344,24 @@ func rasterCorrespondence(input *CorrespondenceInput, res *CorrespondenceResult)
 }
 
 // requiredElements gives the necessary elements of the view: the coverage that its projections require.
-func requiredElements(input *CorrespondenceInput) []string {
+func requiredElements(input *CorrespondenceInput, against []string) []string {
 	set := map[string]bool{}
 
-	for _, p := range []*Projection{input.Declared, input.Observed} {
-		if p == nil {
+	for _, basis := range against {
+		var proj *Projection
+
+		switch basis {
+		case BasisDeclared:
+			proj = input.Declared
+		case BasisObserved:
+			proj = input.Observed
+		}
+
+		if proj == nil {
 			continue
 		}
 
-		for _, id := range p.Coverage.Required.Elements {
+		for _, id := range proj.Coverage.Required.Elements {
 			set[id] = true
 		}
 	}
@@ -596,7 +605,7 @@ func (d *drawn) run(input *CorrespondenceInput, res *CorrespondenceResult) {
 		res.Compared = append(res.Compared, s.basis)
 	}
 
-	required := requiredElements(input)
+	required := requiredElements(input, res.Against)
 
 	res.Differences = append(res.Differences, d.differences...)
 	res.Differences = append(res.Differences, d.compare(selections, required, complete)...)
@@ -630,7 +639,7 @@ func (d *drawn) selections(input *CorrespondenceInput, res *CorrespondenceResult
 		selections = append(selections, selection{basis: basis, proj: proj})
 
 		if basis == BasisObserved {
-			d.observedCoverage(proj, requiredElements(input), res)
+			d.observedCoverage(proj, requiredElements(input, res.Against), res)
 		}
 	}
 
@@ -965,11 +974,15 @@ func (r *CorrespondenceResult) finish() {
 	})
 
 	slices.SortStableFunc(r.Unknown, func(a, b UnknownReason) int {
-		return cmp.Or(cmp.Compare(a.Reason, b.Reason), cmp.Compare(a.Subject, b.Subject))
+		return cmp.Or(
+			cmp.Compare(a.Reason, b.Reason), cmp.Compare(a.Subject, b.Subject),
+			slices.Compare(a.Candidates, b.Candidates), slices.CompareFunc(a.Locations, b.Locations, compareLocation),
+		)
 	})
 
 	r.Unknown = slices.CompactFunc(r.Unknown, func(a, b UnknownReason) bool {
-		return a.Reason == b.Reason && a.Subject == b.Subject && slices.Equal(a.Locations, b.Locations)
+		return a.Reason == b.Reason && a.Subject == b.Subject &&
+			slices.Equal(a.Candidates, b.Candidates) && slices.Equal(a.Locations, b.Locations)
 	})
 
 	slices.Sort(r.Compared)
@@ -996,6 +1009,10 @@ func (r *CorrespondenceResult) finish() {
 	}
 
 	r.NextAction = r.nextAction()
+}
+
+func compareLocation(a, b Location) int {
+	return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line))
 }
 
 // nextAction gives the next-action category (design D10): a difference needs corrected intent, a binding

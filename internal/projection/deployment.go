@@ -122,7 +122,7 @@ func (m *dslModel) writeEnvironment(
 	roots := walk.roots()
 	unresolved := walk.unresolved()
 
-	if len(roots) == 0 && len(unresolved) == 0 {
+	if len(walk.deploymentNodes()) == 0 && len(unresolved) == 0 {
 		return false
 	}
 
@@ -165,17 +165,22 @@ func (w *deploymentWalk) load(model *intent.ArchitectureModel, declared map[stri
 func (w *deploymentWalk) writeBlock(name string, roots []string, unresolved []unresolvedTarget) {
 	w.out.line(2, "deploymentEnvironment "+DSLString(name)+" {")
 
-	for _, id := range roots {
-		if !w.visited[id] {
-			w.node(id, bodyDepth)
-		}
-	}
+	w.writeUnvisited(roots)
+	w.writeUnvisited(w.deploymentNodes())
 
 	for _, target := range unresolved {
 		w.unresolvedTarget(target, bodyDepth)
 	}
 
 	w.out.line(2, "}")
+}
+
+func (w *deploymentWalk) writeUnvisited(ids []string) {
+	for _, id := range ids {
+		if !w.visited[id] {
+			w.node(id, bodyDepth)
+		}
+	}
 }
 
 // observedInstances yields the instances of every element of the environment, in element order.
@@ -191,6 +196,21 @@ func (w *deploymentWalk) observedInstances() iter.Seq[*deployment.PlacedInstance
 			}
 		}
 	}
+}
+
+// deploymentNodes gives the known deployment nodes in canonical ID order.
+func (w *deploymentWalk) deploymentNodes() []string {
+	var ids []string
+
+	for id := range w.deploying {
+		if w.nodes[id] != nil {
+			ids = append(ids, id)
+		}
+	}
+
+	slices.SortFunc(ids, canonjson.CompareUTF16)
+
+	return ids
 }
 
 // isDeploymentNode reports whether target is a node that deploys things.
