@@ -601,7 +601,10 @@ func VerifyLock(lock *Lockfile, ctx *VerifyContext) (*Lockfile, []diag.Diagnosti
 		}
 	}
 
-	for _, pack := range ctx.Packs {
+	packs := slices.Clone(ctx.Packs)
+	slices.SortStableFunc(packs, func(a, b PackRef) int { return canonjson.CompareUTF16(a.Source, b.Source) })
+
+	for _, pack := range packs {
 		failure, add := verifyPack(current, pack)
 
 		switch {

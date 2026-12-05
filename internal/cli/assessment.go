@@ -105,6 +105,14 @@ type revocationSummary struct {
 }
 
 func assessmentValidate(app *Context, opts assessmentValidateOptions) (int, error) {
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return diag.InvalidInput, err
+	}
+
+	return validateAssessments(app, opts)
+}
+
+func validateAssessments(app *Context, opts assessmentValidateOptions) (int, error) {
 	wsp, err := app.LoadWorkspace()
 	if err != nil {
 		return diag.InvalidInput, err

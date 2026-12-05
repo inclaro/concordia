@@ -21,6 +21,7 @@ import (
 const (
 	statusUnknown = "unknown"
 	statusError   = "error"
+	statusFailed  = "failed"
 	keyProject    = "project"
 
 	keyName            = "name"
@@ -180,6 +181,10 @@ type indexSummary struct {
 }
 
 func indexHandler(ctx context.Context, app *Context, repoPath string, opts *indexOptions) error {
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return err
+	}
+
 	wsp, err := app.LoadWorkspace()
 	if err != nil {
 		return err
@@ -225,7 +230,7 @@ func indexRepository(ctx context.Context, client observation.Client, args map[st
 		return observation.IndexResult{}, fmt.Errorf("decode index_repository: %w", err)
 	}
 
-	if indexed.Status == statusError {
+	if indexed.Status == statusError || indexed.Status == statusFailed {
 		detail := "index_repository failed"
 		if indexed.Hint != "" {
 			detail += ": " + indexed.Hint

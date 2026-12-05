@@ -337,6 +337,14 @@ func resolveBindings(bind *bindContext) (loaded binding.Loaded, set binding.Set,
 }
 
 func bindValidate(ctx context.Context, app *Context, opts *bindOptions) (int, error) {
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return diag.InvalidInput, err
+	}
+
+	return validateBindings(ctx, app, opts)
+}
+
+func validateBindings(ctx context.Context, app *Context, opts *bindOptions) (int, error) {
 	bind, err := prepareBind(ctx, app, opts, nil)
 	if err != nil {
 		return diag.Internal, err

@@ -79,6 +79,10 @@ type statusVerification struct {
 }
 
 func assessmentStatus(ctx context.Context, app *Context, opts *assessmentStatusOptions) (int, error) {
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return diag.InvalidInput, err
+	}
+
 	report, code, err := evaluateAssessmentStatus(ctx, app, opts)
 	if err != nil {
 		return code, err

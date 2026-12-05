@@ -34,7 +34,6 @@ const (
 	statusIncompatible capabilityStatus = "incompatible"
 
 	probeTimeout   = 15 * time.Second
-	ownerWritable  = 0o200
 	namePad        = 15
 	statusPad      = 12
 	capWorkspace   = "workspace"
@@ -184,11 +183,31 @@ func firstLine(text string) string {
 	return ""
 }
 
-// writable says whether the owner can write to a directory.
-func writable(dir string) bool {
-	info, err := os.Stat(dir)
+// writable probes whether the current process can write a file or directory.
+func writable(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
 
-	return err == nil && info.IsDir() && info.Mode().Perm()&ownerWritable != 0
+	if !info.IsDir() {
+		file, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY, 0)
+		if err != nil {
+			return false
+		}
+
+		return file.Close() == nil
+	}
+
+	file, err := os.CreateTemp(path, ".concordia-writable-*")
+	if err != nil {
+		return false
+	}
+
+	closeErr := file.Close()
+	removeErr := os.Remove(file.Name())
+
+	return closeErr == nil && removeErr == nil
 }
 
 // message gives the message of a diagnostic error, or the text of another error.
@@ -603,6 +622,10 @@ func prettyProfile(p *capabilityProfile) string {
 }
 
 func doctorHandler(ctx context.Context, app *Context, opts doctorOptions) (int, error) {
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return diag.InvalidInput, err
+	}
+
 	caps := collectCapabilities(ctx, app)
 
 	text := prettyCapabilities(caps) + prettyContracts(claims.Default())

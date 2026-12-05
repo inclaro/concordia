@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/inclaro/concordia/internal/clock"
@@ -243,4 +245,12 @@ func (c *Context) WriteOutput(text, pathOverride string) error {
 // LoadWorkspace loads the workspace named by `--workspace`, with `--profile`.
 func (c *Context) LoadWorkspace() (*workspace.Workspace, error) {
 	return workspace.Load(c.WorkspacePath, c.Opts.Profile)
+}
+
+func requireFormat(app *Context, allowed ...string) error {
+	if app.Opts.Format != "" && !slices.Contains(allowed, app.Opts.Format) {
+		return diag.Fail(diag.WRK010, diag.Detail("--format must be one of: "+strings.Join(allowed, ", ")))
+	}
+
+	return nil
 }

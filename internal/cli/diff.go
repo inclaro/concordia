@@ -112,8 +112,8 @@ func diffHandler(ctx context.Context, app *Context, opts *diffOptions) error {
 		format = modelFormatPretty
 	}
 
-	if format != modelFormatPretty && format != modelFormatJSON {
-		return diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("unsupported format '%s' (pretty, json)", format)))
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return err
 	}
 
 	loader := &diffLoader{app: app}

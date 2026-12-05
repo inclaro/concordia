@@ -350,8 +350,8 @@ func parseValidateAt(app *Context, at string) (time.Time, error) {
 	return parsed, nil
 }
 
-// validDays says whether n is a number of days: not NaN and not negative.
-func validDays(n float64) bool { return !math.IsNaN(n) && n >= 0 }
+// validDays says whether n is a finite, non-negative number of days.
+func validDays(n float64) bool { return !math.IsNaN(n) && !math.IsInf(n, 0) && n >= 0 }
 
 // parseValidateDays reads --fail-expiring-within, which is not empty.
 func parseValidateDays(text string) (float64, error) {

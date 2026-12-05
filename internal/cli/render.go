@@ -93,22 +93,15 @@ func renderRun(ctx context.Context, app *Context, results string) (*projection.R
 	return projection.NewRunView(run), nil
 }
 
-// validateRenderFormat checks that format is dsl or an export format.
-func validateRenderFormat(format string) error {
-	if format == formatDSL {
-		return nil
+func requireRenderFormat(app *Context) error {
+	formats := make([]string, 1, len(projection.ExportFormats)+1)
+
+	formats[0] = formatDSL
+	for _, format := range projection.ExportFormats {
+		formats = append(formats, string(format))
 	}
 
-	exportFormats := make([]string, len(projection.ExportFormats))
-	for i, f := range projection.ExportFormats {
-		exportFormats[i] = string(f)
-	}
-
-	if slices.Contains(exportFormats, format) {
-		return nil
-	}
-
-	return diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("unsupported format '%s' (dsl, %s)", format, strings.Join(exportFormats, ", "))))
+	return requireFormat(app, formats...)
 }
 
 // validateRenderView checks --view and its need for --finding.
@@ -136,7 +129,7 @@ func checkRenderOptions(app *Context, opts *renderOptions) (format, cli string, 
 		format = formatDSL
 	}
 
-	if err := validateRenderFormat(format); err != nil {
+	if err := requireRenderFormat(app); err != nil {
 		return "", "", err
 	}
 

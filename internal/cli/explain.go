@@ -154,8 +154,8 @@ func explainFormat(app *Context) (string, error) {
 		format = reporting.FormatPretty
 	}
 
-	if format != reporting.FormatPretty && format != reporting.FormatJSON {
-		return "", diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("unsupported format '%s' for explain (pretty, json)", format)))
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return "", err
 	}
 
 	return format, nil

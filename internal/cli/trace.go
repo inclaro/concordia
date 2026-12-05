@@ -97,8 +97,8 @@ func traceFormat(app *Context) (string, error) {
 		return reporting.FormatPretty, nil
 	}
 
-	if format != reporting.FormatPretty && format != reporting.FormatJSON {
-		return "", diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("unsupported format '%s' for trace (pretty, json)", format)))
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return "", err
 	}
 
 	return format, nil

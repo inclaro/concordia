@@ -194,6 +194,10 @@ func (t *verifyTally) write(app *Context) error {
 }
 
 func policyVerify(app *Context) error {
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return err
+	}
+
 	wsp, err := app.LoadWorkspace()
 	if err != nil {
 		return err

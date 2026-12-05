@@ -111,6 +111,19 @@ func optionValue(args []string, name string) (string, bool) {
 	return "", false
 }
 
+func hasVersionFlag(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case versionFlag:
+			return true
+		case workspaceFlag, "--profile", "--format", "--output", "--fail-on":
+			i++
+		}
+	}
+
+	return false
+}
+
 // Run runs the CLI with the given arguments (without the program name) and
 // gives the exit code. It never calls os.Exit. Main is Run with the process
 // streams.
@@ -134,7 +147,7 @@ func Run(ctx context.Context, args []string, stdio *IO, deps Deps, build BuildIn
 		flagArgs = args[:i]
 	}
 
-	if slices.Contains(flagArgs, versionFlag) {
+	if hasVersionFlag(flagArgs) {
 		file, ok := optionValue(flagArgs, workspaceFlag)
 		if !ok {
 			file = DefaultWorkspaceFile

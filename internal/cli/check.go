@@ -177,9 +177,8 @@ func checkHandler(ctx context.Context, app *Context, opts *checkOptions) (int, e
 		format = reporting.FormatPretty
 	}
 
-	if !reporting.IsReportFormat(format) {
-		return diag.InvalidInput, diag.Fail(diag.WRK010,
-			diag.Detail(fmt.Sprintf("unsupported format '%s' (%s)", format, strings.Join(reporting.Formats, ", "))))
+	if err := requireFormat(app, reporting.Formats...); err != nil {
+		return diag.InvalidInput, err
 	}
 
 	run, err := conformance.RunCheck(ctx, &conformance.CheckOptions{

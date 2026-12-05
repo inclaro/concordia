@@ -217,8 +217,8 @@ func watchHandler(ctx context.Context, app *Context, opts *watchOptions) (int, e
 		format = reporting.FormatPretty
 	}
 
-	if format != reporting.FormatPretty && format != modelFormatJSON {
-		return diag.InvalidInput, diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("unsupported format '%s' (pretty, json)", format)))
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return diag.InvalidInput, err
 	}
 
 	wsp, err := app.LoadWorkspace()

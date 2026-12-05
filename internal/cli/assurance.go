@@ -117,6 +117,14 @@ type validateDocument struct {
 // Configuration errors are exit 2, a missing renderer or sandbox is exit 5, and an interrupt is exit 130 (Run maps the
 // context error).
 func assuranceValidate(ctx context.Context, app *Context, opts *assuranceValidateOptions) (int, error) {
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return diag.InvalidInput, err
+	}
+
+	return validateAssurance(ctx, app, opts)
+}
+
+func validateAssurance(ctx context.Context, app *Context, opts *assuranceValidateOptions) (int, error) {
 	loaded, err := conformance.LoadAssurance(ctx, &conformance.CheckOptions{Env: checkEnv(app), Deps: checkDeps(app), SkipReports: true}, true)
 	if err != nil {
 		var config *evidence.ConfigError
