@@ -1,10 +1,12 @@
 package render
 
 import (
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/inclaro/concordia/internal/assurance"
@@ -157,6 +159,15 @@ func firstYAML(file string) any {
 
 // vendored says that the dependency is present in the charts directory, as a directory or as an archive.
 func vendored(chartDir, name string) bool {
+	switch name {
+	case ".", "..":
+		return false
+	}
+
+	if strings.ContainsAny(name, `/\*?[`) {
+		return false
+	}
+
 	if info, err := os.Stat(filepath.Join(chartDir, "charts", name)); err == nil && info.IsDir() {
 		return true
 	}
@@ -188,12 +199,12 @@ func findPostRenderer(v any) (string, bool) {
 }
 
 func findPostRendererInMap(m map[string]any) (string, bool) {
-	for k, item := range m {
+	for _, k := range slices.Sorted(maps.Keys(m)) {
 		if isPostRendererKey(k) {
 			return k, true
 		}
 
-		if key, ok := findPostRenderer(item); ok {
+		if key, ok := findPostRenderer(m[k]); ok {
 			return key, true
 		}
 	}
@@ -297,7 +308,7 @@ func (s *kustomizeScanner) readKustomization(dir string) (repoPath string, doc m
 func (s *kustomizeScanner) checkRef(label, dir, ref, file string) (string, bool) {
 	local := path.Clean(path.Join(dir, ref))
 	// A reference that leaves the workspace root is never looked at, so no host file is read.
-	escapes := leavesRoot(local)
+	escapes := path.IsAbs(ref) || leavesRoot(local)
 	exists := !escapes && s.existsInRoot(local)
 
 	switch {
@@ -332,11 +343,14 @@ func (s *kustomizeScanner) copyLocal(local string) bool {
 	return false
 }
 
-// follow handles a resource, base, or component reference: remote is a gap, a local directory is copied and
-// scanned, a local file is left to the copy (a file in the overlay directory is there already).
+// follow copies a local resource, base, or component reference and scans it if it is a directory.
 func (s *kustomizeScanner) follow(dir, file, ref string) {
 	local, ok := s.checkRef("the reference", dir, ref, file)
 	if !ok {
+		return
+	}
+
+	if !s.copyLocal(local) {
 		return
 	}
 
@@ -347,11 +361,9 @@ func (s *kustomizeScanner) follow(dir, file, ref string) {
 		return
 	}
 
-	if !info.IsDir() || !s.copyLocal(local) {
-		return
+	if info.IsDir() {
+		s.scanDir(local)
 	}
-
-	s.scanDir(local)
 }
 
 // pluginEntry is one generators, transformers, or validators entry of a kustomization file.
@@ -411,7 +423,9 @@ func (s *kustomizeScanner) checkPluginDocument(e pluginEntry, doc map[string]any
 	switch {
 	case krm:
 		s.add(GapKRMFunction, "the "+e.field+" entry "+e.ref+" is a KRM function, which would start a program or container", e.file)
-	case !strings.HasPrefix(str(doc, "apiVersion"), "builtin"):
+	case str(doc, "kind") == "HelmChartInflationGenerator":
+		s.add(GapHelmInflation, "the "+e.field+" entry "+e.ref+" is a HelmChartInflationGenerator, which runs helm during the build and Concordia never starts", e.file)
+	case str(doc, "apiVersion") != "builtin":
 		s.add(GapExecGenerator, "the "+e.field+" entry "+e.ref+" is an exec plugin ("+str(doc, "kind")+"), which Concordia never starts", e.file)
 	}
 }

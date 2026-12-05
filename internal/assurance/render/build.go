@@ -375,6 +375,8 @@ func dedupeDiagnostics(list []diag.Diagnostic) []diag.Diagnostic {
 func helmLocation(chartPath string) func(string) string {
 	return func(source string) string {
 		_, rest, ok := strings.Cut(source, "/")
+		rest = path.Clean(rest)
+
 		if !ok || isOutsideChart(rest) {
 			return chartPath
 		}
@@ -385,7 +387,7 @@ func helmLocation(chartPath string) func(string) string {
 
 // isOutsideChart reports whether the part of a `# Source:` value after the chart name cannot name a chart file.
 func isOutsideChart(rest string) bool {
-	return rest == "" || strings.HasPrefix(rest, "..")
+	return rest == "." || rest == ".." || strings.HasPrefix(rest, "../")
 }
 
 // newResult makes the header of a result.
