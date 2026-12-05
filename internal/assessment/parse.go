@@ -235,15 +235,11 @@ func buildAssessment(src *source) (*Assessment, error) {
 		result.State = StateDraft
 	}
 
-	if !result.State.Authorable() {
-		return nil, authoredState(src, &result)
-	}
-
-	if err := uniqueEvidence(src, result.Evidence, "/evidence"); err != nil {
+	if err := checkAssessmentContent(src, &result); err != nil {
 		return nil, err
 	}
 
-	if err := checkMovedDispositions(src, result.Dispositions); err != nil {
+	if err := checkEnvironmentFacet(src, result.Subject.Dependencies, "/subject/dependencies"); err != nil {
 		return nil, err
 	}
 
@@ -259,6 +255,18 @@ func buildAssessment(src *source) (*Assessment, error) {
 	return &result, nil
 }
 
+func checkAssessmentContent(src *source, result *Assessment) error {
+	if !result.State.Authorable() {
+		return authoredState(src, result)
+	}
+
+	if err := uniqueEvidence(src, result.Evidence, "/evidence"); err != nil {
+		return err
+	}
+
+	return checkMovedDispositions(src, result.Dispositions)
+}
+
 // checkMovedDispositions fails with CO-ASM-001 when a `moved` disposition names its own identity.
 func checkMovedDispositions(src *source, dispositions []Disposition) error {
 	for i, disp := range dispositions {
@@ -266,6 +274,19 @@ func checkMovedDispositions(src *source, dispositions []Disposition) error {
 			pointer := "/dispositions/" + strconv.Itoa(i) + "/movedTo"
 
 			return invalid(src.file, "a disposition `moved` must name another identity", pointer, src.at(pointer))
+		}
+	}
+
+	return nil
+}
+
+// checkEnvironmentFacet fails with CO-ASM-001 when a dependency selector gives more than one environment.
+func checkEnvironmentFacet(src *source, deps []Dependency, pointer string) error {
+	for i := range deps {
+		if len(deps[i].Selector[facetEnvironment]) > 1 {
+			at := pointer + "/" + strconv.Itoa(i) + "/selector/environment"
+
+			return invalid(src.file, "a dependency selector names more than one environment; give one environment", at, src.at(at))
 		}
 	}
 
@@ -317,15 +338,8 @@ func ParseAssumption(file string, text []byte) (*Assumption, error) {
 }
 
 func buildAssumption(src *source) (*Assumption, error) {
-	// The schema also requires one of the two, but its message for an anyOf is not helpful.
-	if src.kind() == KindAssumption {
-		_, hasSelectors := src.doc["selectors"]
-		_, hasEvidence := src.doc["evidence"]
-
-		if !hasSelectors && !hasEvidence {
-			return nil, invalid(src.file, fmt.Sprintf("assumption %v declares neither selectors nor evidence", src.doc["id"]),
-				"", src.node)
-		}
+	if err := checkAssumptionBasis(src); err != nil {
+		return nil, err
 	}
 
 	if err := src.validate(KindAssumption); err != nil {
@@ -341,6 +355,10 @@ func buildAssumption(src *source) (*Assumption, error) {
 		return nil, err
 	}
 
+	if err := checkEnvironmentFacet(src, result.Selectors, "/selectors"); err != nil {
+		return nil, err
+	}
+
 	result.Location = src.location()
 
 	var err error
@@ -351,6 +369,23 @@ func buildAssumption(src *source) (*Assumption, error) {
 	}
 
 	return &result, nil
+}
+
+func checkAssumptionBasis(src *source) error {
+	// The schema also requires one of the two, but its message for an anyOf is not helpful.
+	if src.kind() != KindAssumption {
+		return nil
+	}
+
+	_, hasSelectors := src.doc["selectors"]
+	_, hasEvidence := src.doc["evidence"]
+
+	if !hasSelectors && !hasEvidence {
+		return invalid(src.file, fmt.Sprintf("assumption %v declares neither selectors nor evidence", src.doc["id"]),
+			"", src.node)
+	}
+
+	return nil
 }
 
 // VersionDigest gives the version digest of an assessment document: "sha256:<hex>" of the canonical JSON of the

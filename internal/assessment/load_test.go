@@ -277,6 +277,48 @@ func TestEveryDependencyKindIsAccepted(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsMultipleDependencyEnvironments(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		file    string
+		pointer string
+	}{
+		{"assessment", "assessments/ASM-EDGE/v1.yaml", "/subject/dependencies/0/selector/environment"},
+		{"assumption", "assessments/assumptions/ASM-EDGE-1.yaml", "/selectors/0/selector/environment"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			indent := "      "
+			if tc.name == "assessment" {
+				indent = "        "
+			}
+
+			files := edit(t, edgeFiles(), tc.file, "selector:\n"+indent+"calmNodes: [api-gateway]",
+				"selector:\n"+indent+"environment: [production, staging]")
+			_, err := loadEdge(t, files)
+
+			failure := wantDiag(t, err, diag.ASM001,
+				"a dependency selector names more than one environment; give one environment")
+
+			src := failure.Diagnostic.Source
+			if src == nil {
+				t.Fatal("diagnostic has no source")
+			}
+
+			if src.Pointer != tc.pointer {
+				t.Errorf("pointer = %s, want %s", src.Pointer, tc.pointer)
+			}
+
+			if src.Line == 0 {
+				t.Error("diagnostic has no source line")
+			}
+		})
+	}
+}
+
 func TestDependencyKindsEqualTheTrustVocabulary(t *testing.T) {
 	t.Parallel()
 

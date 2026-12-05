@@ -101,6 +101,7 @@ func selectorOf(d Dependency, environment string) impact.Selector {
 	}
 
 	slices.Sort(sel.Identities)
+	sel.Identities = slices.Compact(sel.Identities)
 
 	return sel
 }
