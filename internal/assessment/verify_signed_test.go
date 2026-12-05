@@ -111,6 +111,10 @@ func TestSignedNeedsTheBundle(t *testing.T) {
 
 	res := c.verify(t, fakeCosign(t, "alice@example.com", ""))
 	wantNotApplied(t, &res, assessment.NotSigned)
+
+	if !strings.Contains(res.Detail, "no signature bundle ") || !strings.Contains(res.Detail, "concordia assessment approve --sign") {
+		t.Errorf("detail = %q, want missing bundle signing instructions", res.Detail)
+	}
 }
 
 func TestSignedReviewerMustBeTheKeylessSigner(t *testing.T) {
@@ -121,6 +125,39 @@ func TestSignedReviewerMustBeTheKeylessSigner(t *testing.T) {
 
 	res := c.verify(t, fakeCosign(t, "bot@example.com", ""))
 	wantNotApplied(t, &res, assessment.SignerNotListed)
+}
+
+func TestSignedReviewerMustMatchPublicKeySignerIdentity(t *testing.T) {
+	t.Parallel()
+
+	signers := "        - { publicKey: keys/review.pub }\n"
+	c := newSignedCase(t, signers, true, map[string]string{"keys/review.pub": "trusted-key"})
+	v := c.verifier(t, fakeCosign(t, "", "trusted-key"), false)
+	v.Anchor.Config.Authorities[0].Signers[0].Identity = "bot@example.com"
+
+	res := verifyOne(t, v, c.rec)
+	wantNotApplied(t, &res, assessment.SignerNotListed)
+}
+
+func TestSignedRefusesBundleSymlinkOutsideWorkspace(t *testing.T) {
+	t.Parallel()
+
+	c := newSignedCase(t, keylessSigner, false, nil)
+	outside := filepath.Join(t.TempDir(), "bundle.json")
+	verifyWriteFile(t, outside, "{}")
+
+	bundle := verifyBundlePath(c.root)
+
+	if err := os.MkdirAll(filepath.Dir(bundle), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(outside, bundle); err != nil {
+		t.Fatal(err)
+	}
+
+	res := c.verify(t, fakeCosign(t, "alice@example.com", ""))
+	wantNotApplied(t, &res, assessment.NotSigned)
 }
 
 // Scenario: cosign missing.

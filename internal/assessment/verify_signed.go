@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/inclaro/concordia/internal/cosign"
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -121,7 +123,7 @@ func (s *Signed) verifySigner(ctx context.Context, signer *workspace.Signer, inp
 		return label, err
 	}
 
-	if signer.PublicKey == "" && signer.Identity != input.reviewer {
+	if signer.Identity != "" && signer.Identity != input.reviewer {
 		return label, fmt.Errorf("the record names reviewer '%s'", input.reviewer)
 	}
 
@@ -175,11 +177,12 @@ func (s *Signed) bundlePath(rec *Record) (string, bool) {
 		rel = cosign.BundlePath(rec.Path)
 	}
 
-	if !filepath.IsLocal(filepath.FromSlash(rel)) {
-		return "", false
+	abs, err := fsutil.Confine(s.Root, rel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return filepath.Join(s.Root, filepath.FromSlash(rel)), true
 	}
 
-	return filepath.Join(s.Root, filepath.FromSlash(rel)), true
+	return abs, err == nil
 }
 
 func (s *Signed) relative(abs string) string {
