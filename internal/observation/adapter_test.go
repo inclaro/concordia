@@ -549,6 +549,42 @@ func TestFetchEdges(t *testing.T) {
 	t.Run("a row count that does not agree with count(r) gives CO-OBS-010", fetchEdgesCaseRowCountDisagrees)
 }
 
+func TestFetchEdgesArrowlessDiagram(t *testing.T) {
+	nodes := []testutil.FakeNode{
+		{ID: "diagram", Label: observation.LabelDiagram, QN: "architecture", Path: "architecture.mmd"},
+		{ID: "element", Label: observation.LabelDiagramElement, QN: "architecture.api", Path: "architecture.mmd", Line: 2},
+	}
+
+	cases := []struct {
+		name string
+		kind string
+		want []string
+	}{
+		{name: "diagram requested", kind: "DIAGRAM_ARROW", want: []string{
+			"Diagram:architecture:architecture.mmd",
+			"DiagramElement:architecture.api:architecture.mmd",
+		}},
+		{name: "diagram not requested", kind: "CALLS"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, provider := setup(testutil.NewFakeGraph("p", nodes, nil), 0)
+			result := mustFetchEdges(t, provider, freeze(t, provider), tc.kind)
+
+			var got []string
+			for _, node := range result.Nodes {
+				got = append(got, node.Label+":"+node.QualifiedName+":"+node.FilePath)
+			}
+
+			slices.Sort(got)
+
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("diagram nodes = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func fetchEdgesCaseNormalizes(t *testing.T) {
 	_, p := setup(smallGraph(), 0)
 	ref := freeze(t, p)

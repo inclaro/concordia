@@ -14,6 +14,9 @@ import (
 // decision-governance fetch, which also needs the decision files that no edge touches.
 const nativeSupersedes = "SUPERSEDES"
 
+// nativeDiagramArrow selects diagram evidence, including nodes that no arrow touches.
+const nativeDiagramArrow = "DIAGRAM_ARROW"
+
 // nodePropertyColumns are the node properties that the adapter keeps
 // verbatim on the observed node, by label: the decision metadata (O12), the
 // diagram identity, and the object key of a resource (O2).
@@ -44,17 +47,13 @@ func (f *edgeFetch) presentLabels() map[string]bool {
 }
 
 // fetchDiagramNodes adds all `Diagram` and `DiagramElement` nodes of the graph
-// to the collected nodes when the fetch collected a `DiagramElement`. No edge
+// to the collected nodes for a diagram-arrow fetch. No edge
 // of the graph ends at a `Diagram` node, and an element without an arrow ends
 // no `DIAGRAM_ARROW`, so the edge queries never collect them; without them
 // the `diagram_kind` and `format` of a diagram block, and the elements that no
 // arrow touches, are not in the evidence. The row count of each label is
 // checked against the count of the schema.
 func (f *edgeFetch) fetchDiagramNodes(ctx context.Context) error {
-	if !f.presentLabels()[LabelDiagramElement] {
-		return nil
-	}
-
 	for _, label := range []string{LabelDiagram, LabelDiagramElement} {
 		if err := f.fetchLabelNodes(ctx, label); err != nil {
 			return err

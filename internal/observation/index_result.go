@@ -318,11 +318,13 @@ func indexParsePartialGaps(rec *IndexRecord) []CoverageGap {
 	return gaps
 }
 
-// IsDockerfile says whether a path is a Dockerfile by its name: `Dockerfile` or `Dockerfile.<suffix>`.
+// IsDockerfile recognizes Dockerfile, Dockerfile.<suffix>, and <prefix>.Dockerfile names without case sensitivity.
 func IsDockerfile(file string) bool {
-	base := path.Base(file)
+	lower := strings.ToLower(path.Base(file))
 
-	return base == dockerfileName || (strings.HasPrefix(base, dockerfileName+".") && len(base) > len(dockerfileName)+1)
+	return lower == "dockerfile" ||
+		(strings.HasPrefix(lower, "dockerfile.") && len(lower) > len("dockerfile.")) ||
+		(strings.HasSuffix(lower, ".dockerfile") && len(lower) > len(".dockerfile"))
 }
 
 // DockerfileGaps gives the coverage gaps of the Dockerfile set of a project: `default-excluded-directory` for each

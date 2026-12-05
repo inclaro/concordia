@@ -536,6 +536,10 @@ func (f *edgeFetch) fetchExtraNodes(ctx context.Context, nativeKinds []string) e
 		}
 	}
 
+	if !slices.Contains(nativeKinds, nativeDiagramArrow) {
+		return f.fetchNodeProperties(ctx)
+	}
+
 	if err := f.fetchDiagramNodes(ctx); err != nil {
 		return err
 	}
