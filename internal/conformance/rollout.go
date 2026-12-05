@@ -163,7 +163,7 @@ func BuildRolloutReport(run *Run) *RolloutReport {
 				continue
 			}
 
-			target.Verdicts.add(obl.Verdict)
+			target.Verdicts.Add(obl.Verdict)
 
 			if obl.Verdict == VerdictUnknown {
 				target.Unknown = append(target.Unknown, obligationUnknown(rule, obl))
@@ -215,21 +215,6 @@ func wouldBlock(f *Finding, failOn diag.Severity) bool {
 	return IsFailing(&asMandatory, failOn)
 }
 
-func (c *RuleCounts) add(verdict RuleVerdict) {
-	switch verdict {
-	case VerdictPass:
-		c.Pass++
-	case VerdictViolation:
-		c.Violation++
-	case VerdictUnknown:
-		c.Unknown++
-	case VerdictNotApplicable:
-		c.NotApplicable++
-	case VerdictError:
-		c.Error++
-	}
-}
-
 func addMode(fam *RolloutFamily, ruleID string, mode policy.Enforcement) {
 	mode = modeOf(mode)
 
@@ -244,7 +229,7 @@ func addMode(fam *RolloutFamily, ruleID string, mode policy.Enforcement) {
 // no obligation).
 func addRuleResult(r *RolloutFamily, rule *RuleResult) {
 	addMode(r, rule.RuleID, rule.Enforcement)
-	r.Verdicts.add(rule.Verdict)
+	r.Verdicts.Add(rule.Verdict)
 
 	if rule.Verdict == VerdictUnknown {
 		r.Unknown = append(r.Unknown, ruleUnknown(rule))

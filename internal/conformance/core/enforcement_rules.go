@@ -1,4 +1,4 @@
-package conformance
+package core
 
 import (
 	"cmp"
@@ -41,15 +41,6 @@ type ResolvedMode struct {
 // A default does not need one, and Concordia never lowers a mode itself.
 func (m ResolvedMode) Explicit() bool { return m.Source == SourceWorkspace || m.Source == SourceRule }
 
-// RunRollback is the `check.rollback` that was active in a run. The run manifest and the summary record it.
-type RunRollback struct {
-	Reason       string `json:"reason"`
-	AuthorizedBy string `json:"authorizedBy"`
-	Expires      string `json:"expires"`
-	// Message says what the rollback did to the run.
-	Message string `json:"message"`
-}
-
 // EnforcementConfig is the enforcement setting of a run: the entries of `check.enforcement` in order, and the
 // rollback that is active. The zero value sets nothing: the rule's own mode, then the defaults.
 //
@@ -72,7 +63,7 @@ func NewEnforcementConfig(ws *workspace.Workspace, at time.Time) (EnforcementCon
 
 	if !rollback.Active(at) {
 		return cfg, diag.Fail(diag.WRK018, diag.Params{
-			"expires": rollback.Expires, paramDetail: fmt.Sprintf("reason '%s', authorized by %s", rollback.Reason, rollback.AuthorizedBy),
+			"expires": rollback.Expires, "detail": fmt.Sprintf("reason '%s', authorized by %s", rollback.Reason, rollback.AuthorizedBy),
 		})
 	}
 
@@ -90,11 +81,11 @@ func NewEnforcementConfig(ws *workspace.Workspace, at time.Time) (EnforcementCon
 // each subject and environment. Like typed rules they are new enforcement families: advisory by default, run as
 // `shadow` under a rollback, and a `mandatory` mode needs the environment attribution of the workspace.
 func isTyped(plan *policy.RulePlan) bool {
-	return plan.Predicate.Family == policy.FamilyTyped || isExternal(plan)
+	return plan.Predicate.Family == policy.FamilyTyped || IsExternal(plan)
 }
 
-// isReview says whether the rule is a review rule: a rule of the `assessment-currency` family (`review-currency` pack).
-func isReview(plan *policy.RulePlan) bool {
+// IsReview says whether the rule is a review rule: a rule of the `assessment-currency` family (`review-currency` pack).
+func IsReview(plan *policy.RulePlan) bool {
 	return plan.Predicate.Family == policy.FamilyAssessmentCurrency
 }
 
@@ -102,7 +93,7 @@ func isReview(plan *policy.RulePlan) bool {
 // typed obligations, of the `decision-governance` family, and of the `assessment-currency` family (the review rules).
 // The code families and `view-currency` keep their mode.
 func rolledBack(plan *policy.RulePlan) bool {
-	return isTyped(plan) || plan.Predicate.Family == policy.FamilyDecisionGovernance || isReview(plan)
+	return isTyped(plan) || plan.Predicate.Family == policy.FamilyDecisionGovernance || IsReview(plan)
 }
 
 // matches says whether the entry selects the rule in the environment. The selectors that the entry gives must all match.
@@ -132,7 +123,7 @@ func (c *EnforcementConfig) Resolve(plan *policy.RulePlan, environment string) R
 		return ResolvedMode{Mode: plan.Enforcement, Source: SourceRule, Entry: -1}
 	}
 
-	if isTyped(plan) || isReview(plan) {
+	if isTyped(plan) || IsReview(plan) {
 		return ResolvedMode{Mode: policy.EnforcementAdvisory, Source: SourceDefault, Entry: -1}
 	}
 
@@ -280,23 +271,25 @@ func (c *EnforcementConfig) validatePlan(plan *policy.RulePlan, have *Enforcemen
 			continue
 		}
 
-		shown := env
-		if shown == "" {
-			shown = noEnvironment
-		}
-
-		if isReview(plan) && !reviewChecked {
-			reviewChecked = true
-
-			for _, missing := range missingReviewGuarantees(have) {
-				found.add(diag.ASM004, diag.Detail("rule "+plan.RuleID+" is mandatory in "+shown+", but "+missing), plan.RuleID)
-			}
-		}
+		shown := cmp.Or(env, noEnvironment)
+		reviewChecked = found.recordReviewGuarantees(plan, shown, reviewChecked, have)
 
 		for _, absent := range absentGuarantees(plan, env, have) {
 			found.add(diag.POL018, diag.Params{"rule": plan.RuleID, "environment": shown, "guarantee": absent}, plan.RuleID)
 		}
 	}
+}
+
+func (found *enforcementProblems) recordReviewGuarantees(plan *policy.RulePlan, shown string, checked bool, have *EnforcementGuarantees) bool {
+	if checked || !IsReview(plan) {
+		return checked
+	}
+
+	for _, missing := range missingReviewGuarantees(have) {
+		found.add(diag.ASM004, diag.Detail("rule "+plan.RuleID+" is mandatory in "+shown+", but "+missing), plan.RuleID)
+	}
+
+	return true
 }
 
 // missingReviewGuarantees says what a mandatory review rule lacks in the workspace: an authority and a trust anchor.
@@ -318,27 +311,7 @@ func missingReviewGuarantees(have *EnforcementGuarantees) []string {
 // typed rule scopes to, else the selected declared environments plus the environments that entries name for the
 // rule. "" stands for a rule with no environment (no environment is declared).
 func (c *EnforcementConfig) environmentsOf(plan *policy.RulePlan, have *EnforcementGuarantees) []string {
-	set := map[string]struct{}{}
-
-	if plan.Obligation != nil && len(plan.Obligation.Scope.Environments) > 0 {
-		for _, e := range plan.Obligation.Scope.Environments {
-			set[e] = struct{}{}
-		}
-	} else {
-		for _, e := range have.Environments.Selected {
-			set[e] = struct{}{}
-		}
-
-		for i := range c.Entries {
-			if e := c.Entries[i].Environment; e != "" && matches(&c.Entries[i], plan, e) {
-				set[e] = struct{}{}
-			}
-		}
-
-		if len(set) == 0 {
-			set[""] = struct{}{}
-		}
-	}
+	set := c.environmentSet(plan, have.Environments.Selected)
 
 	out := make([]string, 0, len(set))
 
@@ -353,15 +326,42 @@ func (c *EnforcementConfig) environmentsOf(plan *policy.RulePlan, have *Enforcem
 	return out
 }
 
+func (c *EnforcementConfig) environmentSet(plan *policy.RulePlan, selected []string) map[string]struct{} {
+	if plan.Obligation != nil && len(plan.Obligation.Scope.Environments) > 0 {
+		return environmentNames(plan.Obligation.Scope.Environments)
+	}
+
+	set := environmentNames(selected)
+
+	for i := range c.Entries {
+		if env := c.Entries[i].Environment; env != "" && matches(&c.Entries[i], plan, env) {
+			set[env] = struct{}{}
+		}
+	}
+
+	if len(set) == 0 {
+		set[""] = struct{}{}
+	}
+
+	return set
+}
+
+func environmentNames(names []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(names))
+
+	for _, name := range names {
+		set[name] = struct{}{}
+	}
+
+	return set
+}
+
 // absentGuarantees gives the guarantees that a mandatory rule needs in the environment and the run does not have.
 func absentGuarantees(plan *policy.RulePlan, env string, have *EnforcementGuarantees) []string {
 	var absent []string
 
-	switch {
-	case env == "" && (isTyped(plan) || isReview(plan)):
-		absent = append(absent, "environment attribution missing: the workspace declares no environment")
-	case env != "" && !slices.Contains(have.Declared, env):
-		absent = append(absent, "environment attribution missing: '"+env+"' is not declared under `environments`")
+	if missing := missingEnvironment(plan, env, have.Declared); missing != "" {
+		absent = append(absent, missing)
 	}
 
 	// A rule of the assurance families is advisory in its maturity: no claim is stable until its fixture suite passes
@@ -370,7 +370,7 @@ func absentGuarantees(plan *policy.RulePlan, env string, have *EnforcementGuaran
 		absent = append(absent, fmt.Sprintf("family %s has maturity %s", plan.Predicate.Family, plan.Predicate.Maturity))
 	}
 
-	needsCoverage := plan.Obligation == nil || plan.Obligation.Completeness != policy.CompletenessAny || plan.Obligation.PassNeed() != policy.CompletenessAny
+	needsCoverage := requiresCoverage(plan)
 
 	for _, family := range RuleFamilies(plan) {
 		if _, maturity, ok := FamilyMaturity(have.Families, observation.CanonicalEdgeKind(family)); ok && maturity != observation.MaturityStable {
@@ -383,6 +383,26 @@ func absentGuarantees(plan *policy.RulePlan, env string, have *EnforcementGuaran
 	}
 
 	return absent
+}
+
+func missingEnvironment(plan *policy.RulePlan, env string, declared []string) string {
+	if env == "" {
+		if isTyped(plan) || IsReview(plan) {
+			return "environment attribution missing: the workspace declares no environment"
+		}
+
+		return ""
+	}
+
+	if !slices.Contains(declared, env) {
+		return "environment attribution missing: '" + env + "' is not declared under `environments`"
+	}
+
+	return ""
+}
+
+func requiresCoverage(plan *policy.RulePlan) bool {
+	return plan.Obligation == nil || plan.Obligation.Completeness != policy.CompletenessAny || plan.Obligation.PassNeed() != policy.CompletenessAny
 }
 
 // hasPredicate says whether the run has a coverage record for the family that applies in the environment: a project-scope
@@ -401,8 +421,8 @@ func Visible(f *Finding) bool { return f.Enforcement != policy.EnforcementShadow
 // to `results.json` and the manifest only. A rule with no mode shows.
 func RuleVisible(r *RuleResult) bool { return r.Enforcement != policy.EnforcementShadow }
 
-// declaredEnvironments gives the IDs of the environments that the workspace declares, in declaration order.
-func declaredEnvironments(ws *workspace.Workspace) []string {
+// DeclaredEnvironments gives the IDs of the environments that the workspace declares, in declaration order.
+func DeclaredEnvironments(ws *workspace.Workspace) []string {
 	out := make([]string, len(ws.Environments))
 	for i := range ws.Environments {
 		out[i] = ws.Environments[i].ID
@@ -411,8 +431,8 @@ func declaredEnvironments(ws *workspace.Workspace) []string {
 	return out
 }
 
-// authorityCount gives the number of authorities that the workspace configures for review approvals.
-func authorityCount(ws *workspace.Workspace) int {
+// AuthorityCount gives the number of authorities that the workspace configures for review approvals.
+func AuthorityCount(ws *workspace.Workspace) int {
 	if ws.Assessments == nil {
 		return 0
 	}

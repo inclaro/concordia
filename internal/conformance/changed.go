@@ -52,7 +52,7 @@ func freezeChanged(ctx context.Context, state *frozen, ref string) error {
 
 // reduceToChangedFiles keeps the rules and findings of the changed files when the run is a `--changed` run, and
 // notes the rules of full scope and the empty change set. Without a change set it returns its input.
-func reduceToChangedFiles(state *frozen, ruleResults []RuleResult, findings []Finding) ([]RuleResult, []Finding, []diag.Diagnostic) {
+func reduceToChangedFiles(state *frozen, ruleResults []RuleResult, findings []Finding) (resultRules []RuleResult, resultFindings []Finding, resultDiagnostics []diag.Diagnostic) {
 	if state.changed == nil {
 		return ruleResults, findings, nil
 	}
@@ -78,7 +78,7 @@ func reduceToChangedFiles(state *frozen, ruleResults []RuleResult, findings []Fi
 }
 
 // reduceToChanged limits the rules with edge findings to the findings that touch the changed files.
-func reduceToChanged(rules []RuleResult, findings []Finding, changed map[string]struct{}) ([]RuleResult, []Finding) {
+func reduceToChanged(rules []RuleResult, findings []Finding, changed map[string]struct{}) (resultRules []RuleResult, resultFindings []Finding) {
 	out := slices.Clone(rules)
 	reduced := map[string]bool{}
 

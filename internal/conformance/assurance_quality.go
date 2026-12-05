@@ -33,7 +33,6 @@ import (
 // The ids of the rules that quality scenarios make. A rule id of a policy never contains a colon, so they cannot
 // clash.
 const (
-	qualityRulePrefix = "quality:"
 	qualityAreaPrefix = qualityRulePrefix + "area:"
 )
 
@@ -46,9 +45,6 @@ const (
 	ownerFinding       = "finding"
 	evidenceAssessment = "assessment"
 )
-
-// isQualityRule says whether the rule was made for a quality scenario or a required area.
-func isQualityRule(ruleID string) bool { return strings.HasPrefix(ruleID, qualityRulePrefix) }
 
 // qualityOutcome is the result of one scenario with what the report and the rule need besides the verdict.
 type qualityOutcome struct {
@@ -426,7 +422,7 @@ func claimPredicate(environment string) policy.Predicate {
 // scenarioRule makes the rule result and the finding of one scenario.
 func scenarioRule(
 	out *qualityOutcome, links []quality.Link, input *EvaluateInput, nodesByID map[string]*intent.NodeDeclaration,
-) (RuleResult, []Finding) {
+) (resultRule RuleResult, resultFindings []Finding) {
 	scenario, res := out.scenario, &out.result
 	plan := scenarioPlan(scenario)
 
@@ -485,7 +481,7 @@ func isInactiveDecisionLinkOf(link *quality.Link, scenarioID string) bool {
 
 // requiredAreaRule makes the violation of a required area that no scenario covers. It is mandatory: the workspace
 // requires the area, and nothing that a scenario could say removes the requirement.
-func requiredAreaRule(row *quality.AreaCoverage, input *EvaluateInput, nodesByID map[string]*intent.NodeDeclaration) (RuleResult, []Finding) {
+func requiredAreaRule(row *quality.AreaCoverage, input *EvaluateInput, nodesByID map[string]*intent.NodeDeclaration) (resultRule RuleResult, resultFindings []Finding) {
 	plan := policy.RulePlan{
 		RuleID: qualityAreaPrefix + row.Area, Name: "Quality area " + row.Area, Severity: policy.SeverityError,
 		Pack: qualityPack, Predicate: claimPredicate(""), Enforcement: policy.EnforcementMandatory,

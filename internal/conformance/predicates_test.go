@@ -17,7 +17,7 @@ var (
 	allObs    = []*observation.ObservedNode{inv, store, contract, notify, ledgerAPI, helper}
 )
 
-func evaluateOne(t *testing.T, s *scenario) (*conformance.RuleResult, []conformance.Finding) {
+func evaluateOne(t *testing.T, s *scenario) (resultRule *conformance.RuleResult, resultFindings []conformance.Finding) {
 	t.Helper()
 
 	if s.observed == nil {

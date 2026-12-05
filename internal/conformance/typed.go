@@ -198,7 +198,7 @@ func unsupportedFamilyDiagnostics(families map[string]struct{}) []diag.Diagnosti
 // ruleResult gives the result of a typed rule and its findings. The verdict of the rule is the worst verdict of its
 // obligations that no precedence entry supersedes (error, violation, unknown, pass); it is `not-applicable` when
 // every obligation is not applicable, there is none, or all are superseded. Every obligation result stays in the result.
-func (t *typedEvaluation) ruleResult(plan *policy.RulePlan, input *EvaluateInput, nodesByID map[string]*intent.NodeDeclaration) (RuleResult, []Finding) {
+func (t *typedEvaluation) ruleResult(plan *policy.RulePlan, input *EvaluateInput, nodesByID map[string]*intent.NodeDeclaration) (resultRule RuleResult, resultFindings []Finding) {
 	obligations := t.byRule[plan.RuleID]
 	base := RuleResult{
 		RuleID: plan.RuleID, Name: plan.Name, Severity: plan.Severity, Policy: plan.Pack, Family: plan.Predicate.Family,
@@ -331,7 +331,7 @@ func isDecisiveViolation(occ *OccurrenceResult) bool {
 
 // isBoundGap says whether the occurrence result is a binding gap of a fact that has a bound edge.
 func isBoundGap(occ *OccurrenceResult) bool {
-	return occ.Class == OccurrenceBindingGap && occ.Reason == ReasonBindingGap && occ.bound != nil
+	return occ.Class == OccurrenceBindingGap && occ.Reason == ReasonBindingGap && occ.Bound != nil
 }
 
 // unknownFinding makes the finding of an obligation with no definite result. Its severity is `info` and its
@@ -434,7 +434,7 @@ func classifyOccurrence(finding *Finding, parts *Parts, occ *OccurrenceResult) {
 // attachOccurrenceEvidence sets the endpoints, the edge, and the evidence path of the finding from the bound
 // edge of the occurrence, or else the observed node that anchors it.
 func attachOccurrenceEvidence(finding *Finding, parts *Parts, occ *OccurrenceResult, input *EvaluateInput) {
-	if bound := occ.bound; bound != nil {
+	if bound := occ.Bound; bound != nil {
 		finding.Source = Endpoint{ArchitectureID: cmp.Or(firstOrEmpty(bound.FromIDs), finding.Source.ArchitectureID), Observed: observedRef(&bound.From)}
 		finding.Target = Endpoint{ArchitectureID: cmp.Or(firstOrEmpty(bound.ToIDs), finding.Target.ArchitectureID), Observed: observedRef(&bound.To)}
 		finding.Edge = edgeRef(bound)

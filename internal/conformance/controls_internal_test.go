@@ -253,12 +253,12 @@ func TestUnknownDispositionOfAControlDecidesWhetherAnUnknownCheckFailsTheRun(t *
 func TestCheckVerdictWithAnOpenReasonIsAnError(t *testing.T) {
 	t.Parallel()
 
-	got := (*ExternalEvaluation)(nil).checkVerdict("x")
+	got := externalCheckVerdict(nil, "x")
 	if got.Verdict != VerdictUnknown || got.Reason != ReasonNoEvidenceSupplied {
 		t.Fatalf("no evidence: %+v", got)
 	}
 
-	bad := checksOf(map[string]ExternalCheck{"x": {Verdict: VerdictUnknown, Reason: "stale"}}).checkVerdict("x")
+	bad := externalCheckVerdict(checksOf(map[string]ExternalCheck{"x": {Verdict: VerdictUnknown, Reason: "stale"}}), "x")
 	if bad.Verdict != VerdictError {
 		t.Errorf("open reason: %+v", bad)
 	}

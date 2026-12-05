@@ -1,4 +1,4 @@
-package conformance
+package core
 
 import "github.com/inclaro/concordia/internal/policy"
 
@@ -111,7 +111,7 @@ func AreaOfFamily(family policy.PredicateFamily) Area {
 // AreaOfRule gives the area of a rule result: `qualityEvaluation` for the rules that quality scenarios and required
 // areas make (their ids start with `quality:`), else the area of the family of the rule.
 func AreaOfRule(rule *RuleResult) Area {
-	if isQualityRule(rule.RuleID) {
+	if IsQualityRule(rule.RuleID) {
 		return AreaQualityEvaluation
 	}
 

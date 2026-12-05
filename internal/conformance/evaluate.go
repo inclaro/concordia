@@ -15,44 +15,6 @@ import (
 	"github.com/inclaro/concordia/internal/policy"
 )
 
-// Snapshot names the frozen graph of a run.
-type Snapshot struct {
-	Project         string
-	GraphGeneration string
-}
-
-// EvaluateInput is the input of Evaluate.
-type EvaluateInput struct {
-	// Profile is the capability profile of the build. Findings name it in their provider limits. nil: no profile applies.
-	Profile *observation.ProfileRef
-	// External gives the results of the rules of the families `effective-access`, `check-result`, and `assurance-claim`
-	// (see external.go). nil: no assurance evidence exists, and every such rule is `unknown`.
-	External *ExternalEvaluation
-	Snapshot Snapshot
-	// Typed is what the obligations of the typed rules need besides the evidence (environments, bindings, capability state, precedence).
-	Typed TypedContext
-	// Enforcement resolves the enforcement mode of each rule and environment (`check.enforcement`, `check.rollback`).
-	// The zero value sets nothing: the rule's own mode, then the defaults.
-	Enforcement EnforcementConfig
-	Plans       []policy.RulePlan
-	ReconcileInput
-	// Scope is what the run knows about predicate coverage, failed scopes and limits. The zero value blocks nothing.
-	Scope ScopeContext
-}
-
-// EvaluateOutput is the result of Evaluate.
-type EvaluateOutput struct {
-	// RuleResults are sorted by rule ID.
-	RuleResults []RuleResult
-	// Findings are sorted by (ruleId, fingerprint).
-	Findings       []Finding
-	Reconciliation []ReconciliationEntry
-	// Diagnostics are the warnings of the evaluation: a traversal that stopped at its limit (CO-CON-030).
-	Diagnostics []diag.Diagnostic
-	// Skipped counts, over all fact kinds, the edges that no evaluation can read. Facts are never removed.
-	Skipped SkipCounts
-}
-
 // candidate is a finding before aggregation. Edge is set for edge-based findings.
 // EndNode, when set, is the observed target of a finding that spans more than one edge.
 type candidate struct {
@@ -168,14 +130,6 @@ func toFixed3(x float64) string {
 	return out
 }
 
-func nonNilStrings(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-
-	return s
-}
-
 // Evaluate evaluates all plans and reconciles the declared and observed architecture.
 func Evaluate(input *EvaluateInput) EvaluateOutput {
 	nodesByID := make(map[string]*intent.NodeDeclaration, len(input.Model.Nodes))
@@ -210,7 +164,7 @@ func Evaluate(input *EvaluateInput) EvaluateOutput {
 		if isExternal(plan) {
 			// The assurance evaluators give the results of these rules (see external.go); the predicate evaluators
 			// never see them.
-			result, found := input.External.ruleResult(plan, input, nodesByID)
+			result, found := evaluateExternalRule(input.External, plan, input, nodesByID)
 			results = append(results, result)
 			findings = append(findings, found...)
 
@@ -458,7 +412,7 @@ func evaluatePlan(plan *policy.RulePlan, input *EvaluateInput, nodesByID map[str
 	gaps := observation.LanguageGaps(&files, input.CoverageInputs.CbmFiles, req.LanguageThreshold())
 	bytesOK := req.MinimumByteCoverage == nil || files.Bytes.Ratio >= *req.MinimumByteCoverage
 	subjects := stringSet(plan.Subjects)
-	scope := input.Scope.forPlan(plan)
+	scope := scopeForPlan(&input.Scope, plan)
 
 	run := &planRun{
 		plan: plan, input: input, nodesByID: nodesByID, bound: scan.Bound, req: &req,

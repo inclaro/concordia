@@ -33,15 +33,6 @@ import (
 //     `assurance.evaluators[].assumes`, else `unknown` with `enforcement-not-declared`. A result that is `allowed`
 //     (or `granted`) needs no assumption: an unenforced policy only allows more.
 
-// EvaluatorIdentity is the identity of a built-in evaluator that the run used: the manifest toolchain and the bundle
-// record it, so that an evaluator upgrade that changes results is visible.
-type EvaluatorIdentity struct {
-	ID      string `json:"id"`
-	Version string `json:"version"`
-	// ContractDigest is the digest of the evaluator contract (`sha256:<hex>`).
-	ContractDigest string `json:"contractDigest"`
-}
-
 // builtinEvaluators are the built-in evaluators by workspace kind, in the order of evaluatorIdentities.
 var builtinEvaluators = []struct {
 	contract func() evaluate.Contract
@@ -71,37 +62,6 @@ func evaluatorIdentities(cfg *workspace.Assurance) []EvaluatorIdentity {
 	slices.SortFunc(out, func(a, b EvaluatorIdentity) int { return canonjson.CompareUTF16(a.ID, b.ID) })
 
 	return out
-}
-
-// EvaluationEntry is one effective-policy evaluation of `assurance.evaluations`: one query that a rule used, with the
-// evaluator that answered it and what the answer rests on.
-type EvaluationEntry struct {
-	Environment string `json:"environment"`
-	// Kind is the evaluator kind: `network-policy`, `rbac`, or `cloud-firewall`.
-	Kind string `json:"kind"`
-	// Query says what was asked, for example `tcp/8080 from shop/web to shop/db` or
-	// `get secrets/db in shop for ServiceAccount shop/api`.
-	Query string `json:"query"`
-	// Verdict is the answer of the evaluator: `allowed`, `denied`, `granted`, `not-granted`, or `unknown`.
-	Verdict string `json:"verdict"`
-	// Reason is the reason of the evaluator for an `unknown` answer.
-	Reason string `json:"reason,omitempty"`
-	// Evaluator, EvaluatorVersion, and InputDigest identify the evaluator and the rendered input that it read.
-	Evaluator        string `json:"evaluator"`
-	EvaluatorVersion string `json:"evaluatorVersion"`
-	InputDigest      string `json:"inputDigest"`
-	// Integrity is the integrity of the input binding (`cloud-firewall` only): `content not verified`, or `producer
-	// authenticated` when a verified statement binds the plan.
-	Integrity string `json:"integrity,omitempty"`
-	// Policies are the policies, bindings, and roles that decided the answer, sorted.
-	Policies []string `json:"policies"`
-	// Assumptions are the enforcement assumptions that the answer rests on, and DeclaredAssumptions the ones of them that
-	// the workspace declares for the environment.
-	Assumptions         []string `json:"assumptions"`
-	DeclaredAssumptions []string `json:"declaredAssumptions"`
-	// Limits are what the evaluator does not evaluate.
-	Limits []string        `json:"limits"`
-	Gaps   []assurance.Gap `json:"gaps"`
 }
 
 // recordEvaluation adds an entry to the report. The list stays sorted by environment, kind, and query, and an entry
@@ -185,7 +145,7 @@ func accessEnvironments(input *assuranceIn) []string {
 
 // accessOutcomes evaluates a rule of the family `effective-access`: for each environment, each subject and target pair
 // (CALM elements mapped to rendered resources by the bindings), and each port (network) or verb (authorization).
-func accessOutcomes(input *assuranceIn, plan *policy.RulePlan) ([]ExternalOutcome, bool, []diag.Diagnostic) {
+func accessOutcomes(input *assuranceIn, plan *policy.RulePlan) (resultOutcomes []ExternalOutcome, resultAvailable bool, resultDiagnostics []diag.Diagnostic) {
 	run := input.assurance
 	if run == nil || run.ev == nil {
 		return nil, false, nil
@@ -369,7 +329,7 @@ type probe struct {
 // between the two elements exists when any query is open and is absent when every query is closed: `expect: denied`
 // is violated by one open port, `expect: allowed` is met by one open port. A closed answer is only as good as the
 // enforcement it assumes, so it needs the declaration (gate 3).
-func (a *accessAsk) judge(probes []probe) (RuleVerdict, UnknownReason, string) {
+func (a *accessAsk) judge(probes []probe) (resultVerdict RuleVerdict, resultReason UnknownReason, resultDetail string) {
 	open, unknown, closed := partitionProbes(probes)
 
 	switch {

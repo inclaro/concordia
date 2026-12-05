@@ -43,7 +43,7 @@ func (r *obligationRun) computeBlock(need policy.Completeness) *claimBlock {
 			family, reg.Was, reg.LockDigest, reg.Now, reg.CurrentDigest)}
 	}
 
-	projects := scope.projectsOfNodes(slices.Concat([]string{r.ob.Subject}, r.ob.Relation.Target))
+	projects := scope.ProjectsOfNodes(slices.Concat([]string{r.ob.Subject}, r.ob.Relation.Target))
 
 	if failed := scope.FailedScopesOf(projects); len(failed) > 0 {
 		return &claimBlock{ReasonCoverageIncomplete, fmt.Sprintf("the scope %s failed: %s", failed[0].Project, failed[0].Reason)}

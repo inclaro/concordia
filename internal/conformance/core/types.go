@@ -1,6 +1,5 @@
-// Package conformance evaluates policy rules against observed evidence, reconciles
-// the declared architecture with the observed one, and builds the check result.
-package conformance
+// Package core holds shared conformance results and evaluation contracts.
+package core
 
 import (
 	"github.com/inclaro/concordia/internal/exceptions"

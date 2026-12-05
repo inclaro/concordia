@@ -1,4 +1,4 @@
-package conformance
+package core
 
 import "github.com/inclaro/concordia/internal/impact"
 

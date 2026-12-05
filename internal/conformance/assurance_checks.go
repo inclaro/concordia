@@ -18,36 +18,6 @@ import (
 // for the checks of the controls, and for the `assurance.checkResults` list of the result. It never reads a test
 // association of the code graph: `TESTS` and `TESTS_FILE` are candidates only (assurance_candidates.go).
 
-// CheckResultEntry is one check result of `assurance.checkResults`: what the result says and why it is, or is not,
-// admissible. An inadmissible result stays in the list with every reason, and never gives a verdict.
-type CheckResultEntry struct {
-	Check string `json:"check"`
-	// Outcome is `passed`, `failed`, `errored`, or `skipped` as the producer wrote it. An invalid or missing value is
-	// kept as written (empty when missing); the reasons say so.
-	Outcome     string `json:"outcome"`
-	Revision    string `json:"revision"`
-	Environment string `json:"environment"`
-	// Evaluator and EvaluatorVersion name the program that ran the check.
-	Evaluator        string `json:"evaluator"`
-	EvaluatorVersion string `json:"evaluatorVersion"`
-	// Time is when the check ran (RFC 3339 UTC; the end of the window when the result gives a window).
-	Time string `json:"time,omitempty"`
-	// Producer is the id of the declared producer whose signature verified; empty when none did.
-	Producer  string              `json:"producer,omitempty"`
-	Integrity assurance.Integrity `json:"integrity"`
-	// Path is the workspace-relative statement file and Digest its `sha256:<hex>` digest.
-	Path   string `json:"path"`
-	Digest string `json:"statementDigest"`
-	// Reasons are every condition that makes the result inadmissible, sorted.
-	Reasons []assurance.Detail `json:"reasons"`
-	// Covers lists the control, node, and scenario ids that the result covers. CoversNothing is true when the producer
-	// stated an empty list, which is different from a missing field.
-	Covers []string `json:"covers,omitempty"`
-	// Admissible is true when the result may support a verdict. Reasons then is empty.
-	Admissible    bool `json:"admissible"`
-	CoversNothing bool `json:"coversNothing,omitempty"`
-}
-
 // checkResultEntries gives the entries of `assurance.checkResults`, sorted by check, environment, revision, path, and
 // digest in UTF-16 order.
 func checkResultEntries(ev *evidence.Evidence) []CheckResultEntry {
@@ -97,9 +67,9 @@ func checkResultEntries(ev *evidence.Evidence) []CheckResultEntry {
 }
 
 // checkVerdictOf maps the local verdict and reason strings of internal/assurance/checkresult/verdict onto the verdicts
-// and the closed reasons of the results. A reason outside the closed set becomes an `error` in ExternalOutcome.normalize,
+// and the closed reasons of the results. A reason outside the closed set becomes an `error` in ExternalOutcome.Normalize,
 // so the evidence packages cannot invent one.
-func checkVerdictOf(outcome *checkverdict.Outcome) (RuleVerdict, UnknownReason) {
+func checkVerdictOf(outcome *checkverdict.Outcome) (resultVerdict RuleVerdict, resultReason UnknownReason) {
 	switch outcome.Verdict {
 	case checkverdict.Pass:
 		return VerdictPass, ""

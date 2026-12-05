@@ -26,7 +26,7 @@ func importsRecord(status observation.CoverageStatus, modes ...string) observati
 	return rec
 }
 
-func evaluateWithScope(t *testing.T, s *scenario, scope *conformance.ScopeContext) (*conformance.RuleResult, conformance.EvaluateOutput) {
+func evaluateWithScope(t *testing.T, s *scenario, scope *conformance.ScopeContext) (resultRule *conformance.RuleResult, resultOutput conformance.EvaluateOutput) {
 	t.Helper()
 
 	if s.observed == nil {
@@ -454,7 +454,7 @@ func TestExceededLimitMakesPassUnknownAndKeepsViolations(t *testing.T) {
 	}
 }
 
-func evaluateCycleSearch(t *testing.T, maxVisited int) (*conformance.RuleResult, conformance.EvaluateOutput) {
+func evaluateCycleSearch(t *testing.T, maxVisited int) (resultRule *conformance.RuleResult, resultOutput conformance.EvaluateOutput) {
 	t.Helper()
 
 	p := acyclic(func(p *policy.RulePlan) { p.Subjects = []string{"billing", "fulfillment"} })

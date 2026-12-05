@@ -1,4 +1,4 @@
-package conformance
+package core
 
 import (
 	"slices"
@@ -187,7 +187,7 @@ func ViewAssessmentCurrencyOf(ev *assessment.Evaluation, subjects []string) View
 
 			out.Assessments = append(out.Assessments, ViewAssessment{
 				ID: current.ID, Version: current.Version, Type: string(current.Type), State: string(current.State),
-				Reasons: nonNilStrings(reasons), Approval: current.Approval,
+				Reasons: NonNilStrings(reasons), Approval: current.Approval,
 			})
 		}
 	}
@@ -279,22 +279,7 @@ func AreaOfViews(views []ViewResult, findings []Finding) AreaResult {
 	)
 
 	for i := range views {
-		for _, verdict := range views[i].Verdicts() {
-			verdicts = append(verdicts, verdict)
-
-			switch verdict {
-			case VerdictPass:
-				counts.Pass++
-			case VerdictViolation:
-				counts.Violation++
-			case VerdictUnknown:
-				counts.Unknown++
-			case VerdictNotApplicable:
-				counts.NotApplicable++
-			case VerdictError:
-				counts.Error++
-			}
-		}
+		verdicts = appendViewVerdicts(verdicts, &counts, &views[i])
 	}
 
 	count := 0
@@ -312,4 +297,13 @@ func AreaOfViews(views []ViewResult, findings []Finding) AreaResult {
 			"notApplicable": counts.NotApplicable, "error": counts.Error, "findings": count,
 		},
 	}
+}
+
+func appendViewVerdicts(out []RuleVerdict, counts *RuleCounts, view *ViewResult) []RuleVerdict {
+	for _, verdict := range view.Verdicts() {
+		out = append(out, verdict)
+		counts.Add(verdict)
+	}
+
+	return out
 }

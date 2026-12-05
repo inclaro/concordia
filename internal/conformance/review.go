@@ -361,7 +361,7 @@ func (t *reviewTally) raiseMode(unitMode policy.Enforcement) {
 }
 
 // result makes the rule result and the findings of the tally; a rule with no unit says that nothing is required.
-func (t *reviewTally) result(plan *policy.RulePlan) (RuleResult, []Finding) {
+func (t *reviewTally) result(plan *policy.RulePlan) (resultRule RuleResult, resultFindings []Finding) {
 	if len(t.verdicts) == 0 {
 		t.reasons = append(t.reasons, Reason{Code: "no-required-assessment", Message: "no assessment is required"})
 	}
@@ -381,7 +381,7 @@ func (t *reviewTally) result(plan *policy.RulePlan) (RuleResult, []Finding) {
 }
 
 // reviewRule makes the rule result of one review rule from its units, and its findings.
-func reviewRule(run *reviewRun, plan *policy.RulePlan, enforcement *EnforcementConfig) (RuleResult, []Finding) {
+func reviewRule(run *reviewRun, plan *policy.RulePlan, enforcement *EnforcementConfig) (resultRule RuleResult, resultFindings []Finding) {
 	units := reviewUnits(run, plan)
 	tally := newReviewTally(len(units))
 
