@@ -47,13 +47,13 @@ func WriteFileAtomicMode(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 
-	if err := os.Rename(tmp, path); err != nil {
+	if err := replaceFile(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 
 		return fmt.Errorf("rename %s to %s: %w", tmp, path, err)
 	}
 
-	return nil
+	return syncDirectory(filepath.Dir(path))
 }
 
 func writeSynced(path string, data []byte, mode os.FileMode) (err error) {
@@ -70,6 +70,10 @@ func writeSynced(path string, data []byte, mode os.FileMode) (err error) {
 
 	if _, err = file.Write(data); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
+	}
+
+	if err = file.Chmod(mode); err != nil {
+		return fmt.Errorf("chmod %s: %w", path, err)
 	}
 
 	if err = file.Sync(); err != nil {

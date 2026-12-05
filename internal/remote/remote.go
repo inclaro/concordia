@@ -143,11 +143,17 @@ func (r *Resolver) agreesWithLock(key string, data []byte) bool {
 
 // checkURI gives a diagnostic code and detail when uri is not fetched at all.
 func checkURI(uri string) (code, detail string) {
-	if !strings.HasPrefix(uri, httpsPrefix) {
-		return diag.INT012, uri + ": only https URLs are fetched; add an entry to architecture.urlMapping"
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		// A malformed URL cannot be safely sanitized by parsing it.
+		return diag.INT012, "not a valid URL"
 	}
 
-	if parsed, err := url.Parse(uri); err == nil && parsed.User != nil {
+	if !strings.HasPrefix(uri, httpsPrefix) {
+		return diag.INT012, workspace.SanitizeURI(uri) + ": only https URLs are fetched; add an entry to architecture.urlMapping"
+	}
+
+	if parsed.User != nil {
 		return diag.INT012, workspace.SanitizeURI(uri) + ": userinfo in URLs is not supported"
 	}
 

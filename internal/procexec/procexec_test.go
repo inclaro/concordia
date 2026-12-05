@@ -7,10 +7,12 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -38,7 +40,7 @@ func TestHelperProcess(t *testing.T) {
 	case "sleep":
 		time.Sleep(time.Minute)
 	case "big":
-		_, _ = fmt.Fprint(os.Stdout, strings.Repeat("x", 1<<20))
+		printForever()
 	case "env":
 		_, _ = fmt.Fprint(os.Stdout, os.Getenv("PROCEXEC_TEST_VALUE"))
 	case "cwd":
@@ -47,6 +49,15 @@ func TestHelperProcess(t *testing.T) {
 	}
 
 	os.Exit(0)
+}
+
+func printForever() {
+	signal.Ignore(syscall.SIGPIPE)
+
+	text := strings.Repeat("x", 4096)
+	for {
+		_, _ = fmt.Fprint(os.Stdout, text)
+	}
 }
 
 // helper gives the command that starts the test binary as a helper program. Under coverage each
@@ -213,6 +224,65 @@ func TestRunOutputLimit(t *testing.T) {
 
 	if res.Code != -1 {
 		t.Fatalf("result code %d", res.Code)
+	}
+}
+
+func TestRunOutputOverflowStopsTheProcess(t *testing.T) {
+	t.Parallel()
+
+	name, args, opts := helper(t, "big")
+	opts.MaxBuffer = 1024
+	opts.Timeout = 30 * time.Second
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	start := time.Now()
+
+	res, err := procexec.Run(ctx, name, args, opts)
+	if !errors.Is(err, procexec.ErrOutputTooLarge) {
+		t.Fatalf("error %v", err)
+	}
+
+	if res.TimedOut {
+		t.Fatal("output overflow reported as timeout")
+	}
+
+	if time.Since(start) >= 2*time.Second {
+		t.Fatalf("overflow took %s", time.Since(start))
+	}
+}
+
+func TestStartBusyRetryHonorsCancellation(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("ETXTBSY on exec is Linux behavior")
+	}
+
+	path := filepath.Join(t.TempDir(), "busy.sh")
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	if _, err := f.WriteString("#!/bin/sh\nprintf ready\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+
+	s, err := procexec.Start(ctx, path, nil, procexec.Options{})
+	if s != nil {
+		s.Kill()
+	}
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected cancellation, got %v", err)
 	}
 }
 

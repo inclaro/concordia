@@ -46,4 +46,8 @@ func TestOfFile(t *testing.T) {
 	if _, err := digest.OfFile(p + ".missing"); err == nil {
 		t.Error("expected an error")
 	}
+
+	if _, err := digest.OfFile(filepath.Dir(p)); err == nil {
+		t.Error("expected a directory read error")
+	}
 }

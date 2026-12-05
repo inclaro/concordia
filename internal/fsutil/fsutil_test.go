@@ -189,6 +189,7 @@ func TestConfineRefusesPathsThatLeaveTheRoot(t *testing.T) {
 	refused := []string{
 		"../outside.txt", "../../etc/passwd", "a/../../outside.txt", "/etc/passwd", `\etc\passwd`, `..\outside.txt`,
 		filepath.Join(base, "outside.txt"), "link-file", "link-dir/outside.txt", "", "ok.txt\x00",
+		".", "./", "C:/x", "c:x",
 	}
 
 	for _, rel := range refused {

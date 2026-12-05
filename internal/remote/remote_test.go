@@ -156,6 +156,27 @@ func TestResolveRejectsUserinfo(t *testing.T) {
 	}
 }
 
+func TestResolveRejectsInvalidURLsWithoutCredentials(t *testing.T) {
+	t.Parallel()
+
+	for _, uri := range []string{"http://user:pw@example.com/x", "https://[::1", "https://user:pw@[::1"} {
+		t.Run(uri, func(t *testing.T) {
+			t.Parallel()
+
+			r := &remote.Resolver{Root: t.TempDir()}
+			p, code, detail := r.Resolve(t.Context(), uri)
+
+			if p != "" || code != diag.INT012 {
+				t.Fatalf("path %q, code %q", p, code)
+			}
+
+			if strings.Contains(detail, "pw") {
+				t.Fatalf("credentials in detail %q", detail)
+			}
+		})
+	}
+}
+
 func pinResource(t *testing.T, r *remote.Resolver, uri string, data []byte) string {
 	t.Helper()
 

@@ -28,18 +28,9 @@ func Confine(root, rel string) (string, error) {
 
 // confinedPath retains the resolved root alongside the target for rooted operations.
 func confinedPath(root, rel string) (resolvedRoot, resolvedTarget string, err error) {
-	if rel == "" || strings.ContainsRune(rel, 0) {
-		return "", "", fmt.Errorf("%w: %q is not a file path", ErrOutsideRoot, rel)
-	}
-
-	unified := strings.ReplaceAll(rel, `\`, "/")
-
-	if isAbsoluteRel(rel, unified) {
-		return "", "", fmt.Errorf("%w: %q is an absolute path", ErrOutsideRoot, rel)
-	}
-
-	if hasDotDotElement(unified) {
-		return "", "", fmt.Errorf("%w: %q has a '..' element", ErrOutsideRoot, rel)
+	unified, err := filePath(rel)
+	if err != nil {
+		return "", "", err
 	}
 
 	realRoot, err := resolveRoot(root)
@@ -57,12 +48,6 @@ func confinedPath(root, rel string) (resolvedRoot, resolvedTarget string, err er
 	}
 
 	return realRoot, target, nil
-}
-
-// isAbsoluteRel reports whether rel names an absolute path on any platform. The argument unified
-// is rel with backslashes turned into slashes.
-func isAbsoluteRel(rel, unified string) bool {
-	return strings.HasPrefix(unified, "/") || filepath.IsAbs(filepath.FromSlash(rel)) || filepath.VolumeName(rel) != ""
 }
 
 // hasDotDotElement reports whether the "/"-separated path has a ".." element.

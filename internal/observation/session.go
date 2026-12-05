@@ -18,8 +18,10 @@ const (
 	protocolVersion = "2025-06-18"
 	clientName      = "concordia"
 	clientVersion   = "1"
-	// scanStartBytes is the first size of the line buffer. It grows up to procexec.DefaultMaxBuffer.
+	// scanStartBytes is the first size of the line buffer. It grows up to maxResponseBytes.
 	scanStartBytes = 64 * 1024
+	// CBM responses carry graph data, unlike bounded process version and error output.
+	maxResponseBytes = 512 * 1024 * 1024
 )
 
 // initializeParams are the parameters of `initialize`.
@@ -89,7 +91,7 @@ type session struct {
 // newSession wraps a started CBM process. It does not talk to it yet.
 func newSession(stream *procexec.Stream) *session {
 	lines := bufio.NewScanner(stream.Stdout)
-	lines.Buffer(make([]byte, 0, scanStartBytes), procexec.DefaultMaxBuffer)
+	lines.Buffer(make([]byte, 0, scanStartBytes), maxResponseBytes)
 
 	return &session{stream: stream, lines: lines}
 }
@@ -233,7 +235,7 @@ func (s *session) readFailure() error {
 	case err == nil:
 		return io.EOF
 	case errors.Is(err, bufio.ErrTooLong):
-		return fmt.Errorf("%w (limit %d bytes)", procexec.ErrOutputTooLarge, procexec.DefaultMaxBuffer)
+		return fmt.Errorf("%w (limit %d bytes)", procexec.ErrOutputTooLarge, maxResponseBytes)
 	default:
 		return fmt.Errorf("read the response: %w", err)
 	}

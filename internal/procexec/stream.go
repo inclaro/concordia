@@ -45,7 +45,7 @@ func Start(ctx context.Context, name string, args []string, opts Options) (*Stre
 
 	tail := &tailBuffer{max: stderrTailBytes}
 
-	cmd, grp, err := startCommand(context.WithoutCancel(ctx), name, args, &opts, func(cmd *exec.Cmd) {
+	cmd, grp, err := startCommand(ctx, context.WithoutCancel(ctx), name, args, &opts, func(cmd *exec.Cmd) {
 		cmd.Stdin = inRead
 		cmd.Stdout = outWrite
 		cmd.Stderr = tail

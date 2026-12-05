@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	// DefaultMaxBuffer is the default limit for each of stdout and stderr (512 MiB).
-	DefaultMaxBuffer = 512 * 1024 * 1024
+	// DefaultMaxBuffer is the default limit for each of stdout and stderr (16 MiB).
+	DefaultMaxBuffer = 16 * 1024 * 1024
 
 	// waitDelay is the time that Run waits for the output pipes after it kills a process.
 	waitDelay = 5 * time.Second
@@ -72,6 +72,7 @@ func (e *SpawnError) Unwrap() error {
 
 // limitedBuffer is a bytes.Buffer with a size limit.
 type limitedBuffer struct {
+	cancel   context.CancelFunc
 	buf      bytes.Buffer
 	max      int
 	overflow bool
@@ -80,6 +81,7 @@ type limitedBuffer struct {
 func (l *limitedBuffer) Write(p []byte) (int, error) {
 	if l.buf.Len()+len(p) > l.max {
 		l.overflow = true
+		l.cancel()
 
 		return 0, fmt.Errorf("%w (limit %d bytes)", ErrOutputTooLarge, l.max)
 	}
@@ -92,12 +94,13 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 // Result{Code: -1, TimedOut: true} and no error. When ctx stops first, Run
 // gives the result so far and the error of ctx.
 func Run(ctx context.Context, name string, args []string, opts Options) (Result, error) {
-	runCtx := ctx
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	if opts.Timeout > 0 {
 		var cancel context.CancelFunc
 
-		runCtx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		runCtx, cancel = context.WithTimeout(runCtx, opts.Timeout)
 		defer cancel()
 	}
 
@@ -106,10 +109,10 @@ func Run(ctx context.Context, name string, args []string, opts Options) (Result,
 		limit = DefaultMaxBuffer
 	}
 
-	stdout := &limitedBuffer{max: limit}
-	stderr := &limitedBuffer{max: limit}
+	stdout := &limitedBuffer{max: limit, cancel: cancel}
+	stderr := &limitedBuffer{max: limit, cancel: cancel}
 
-	cmd, grp, err := startCommand(runCtx, name, args, &opts, func(cmd *exec.Cmd) {
+	cmd, grp, err := startCommand(runCtx, runCtx, name, args, &opts, func(cmd *exec.Cmd) {
 		cmd.Stdout = stdout
 		cmd.Stderr = stderr
 	})
@@ -173,8 +176,12 @@ func newSpawnError(name string, err error) *SpawnError {
 // such a descriptor until its own exec, for a just-written program. The condition
 // clears within milliseconds, so the start is retried a few times with a new command
 // (an exec.Cmd whose Start failed must not be started again).
-func startCommand(ctx context.Context, name string, args []string, opts *Options, wire func(*exec.Cmd)) (*exec.Cmd, *group, error) {
+func startCommand(waitCtx, ctx context.Context, name string, args []string, opts *Options, wire func(*exec.Cmd)) (*exec.Cmd, *group, error) {
 	for attempt := 0; ; attempt++ {
+		if err := waitCtx.Err(); err != nil {
+			return nil, nil, err
+		}
+
 		cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // starting the given program without a shell is the function.
 		cmd.Dir = opts.Dir
 		cmd.Env = opts.Env
@@ -197,8 +204,8 @@ func startCommand(ctx context.Context, name string, args []string, opts *Options
 		}
 
 		select {
-		case <-ctx.Done():
-			return nil, nil, err
+		case <-waitCtx.Done():
+			return nil, nil, waitCtx.Err()
 		case <-time.After(busyBackoff * time.Duration(attempt+1)):
 		}
 	}
