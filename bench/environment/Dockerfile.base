@@ -8,7 +8,7 @@
 #
 # Do not set CI here: `assessment approve|revoke` and `baseline update --accept`
 # refuse to run under CI (CO-ASM-005, CO-EXC-008).
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 RUN apt-get update -qq \
     && apt-get install -y --no-install-recommends \
@@ -17,8 +17,8 @@ RUN apt-get update -qq \
     && rm -rf /var/lib/apt/lists/*
 
 # Renderers of the assurance adapters; Concordia accepts any version that matches its lock pin.
-ARG HELM_VERSION=v4.3.2
-ARG HELM_SHA256=d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+ARG HELM_VERSION=v4.3.1
+ARG HELM_SHA256=0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b
 ARG KUSTOMIZE_VERSION=v5.8.3
 ARG KUSTOMIZE_SHA256=cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61
 RUN curl -fsSLo /tmp/helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" \

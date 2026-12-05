@@ -10,7 +10,7 @@ dir = "{{config_root}}"
 
 [vars]
 go_version = "1.27.4"
-node_version = "24"
+node_version = "24.23.0"
 golangci_lint_version = "v2.15.0"
 gofumpt_version = "v0.12.0"
 goimports_version = "v0.52.0"
@@ -91,7 +91,7 @@ if [[ ! -x $bin/go/bin/go ]] || [[ $($bin/go/bin/go version 2>/dev/null) != "go 
   rm -rf "$bin/go"
   mv "$stage/go" "$bin/go"
 fi
-if [[ ! -x $bin/node/bin/node ]] || [[ $($bin/node/bin/node --version 2>/dev/null) != "v${node_version}."* ]]; then
+if [[ ! -x $bin/node/bin/node ]] || [[ $($bin/node/bin/node --version 2>/dev/null) != "v${node_version}" ]]; then
   "{{mise_bin}}" install-into "node@${node_version}" "$stage/node"
   rm -rf "$bin/node"
   mv "$stage/node" "$bin/node"
@@ -227,7 +227,7 @@ try {
     $installNode = -not (Test-Path -LiteralPath $nodeExecutable -PathType Leaf)
     if (-not $installNode) {
         $reportedNodeVersion = (& $nodeExecutable --version 2>$null) -join "`n"
-        $installNode = $LASTEXITCODE -ne 0 -or $reportedNodeVersion -notlike "v$nodeVersion.*"
+        $installNode = $LASTEXITCODE -ne 0 -or $reportedNodeVersion -ne "v$nodeVersion"
     }
     if ($installNode) {
         $stagedNode = Join-Path $stage 'node'
@@ -327,7 +327,7 @@ try {
     # npm.cmd delegates through cmd.exe, which cannot use UNC paths.
     # Install locally, then move only the completed package tree into .bin.
     $npmStage = Join-Path $env:TEMP (
-        'go-project-template-npm.' + [System.Guid]::NewGuid().ToString('N')
+        'concordia-npm.' + [System.Guid]::NewGuid().ToString('N')
     )
     Invoke-NativeCommand -Command $npmExecutable -Arguments @(
         'install',
@@ -750,7 +750,7 @@ description = "Tidy the application module."
 run = '''
 set -euo pipefail
 [[ -x .bin/go/bin/go ]] || { printf 'missing local Go; run mise run tools:install\n' >&2; exit 1; }
-.bin/go/bin/go mod tidy -compat=1.26
+.bin/go/bin/go mod tidy -compat=1.27
 '''
 run_windows = '''
 $ErrorActionPreference = 'Stop'
@@ -759,7 +759,7 @@ $go = Join-Path (Get-Location).ProviderPath '.bin\go\bin\go.exe'
 if (-not (Test-Path -LiteralPath $go -PathType Leaf)) {
     throw 'missing local Go; run mise run tools:install'
 }
-& $go mod tidy -compat=1.26
+& $go mod tidy -compat=1.27
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 '''
 
@@ -1443,7 +1443,7 @@ mapfile -t direct_modules < <(.bin/go/bin/go mod edit -json | jq -r '.Require //
 if [[ -n ${direct_modules[*]-} ]]; then
   .bin/go/bin/go get -u "${direct_modules[@]}"
 fi
-.bin/go/bin/go mod tidy -compat=1.26
+.bin/go/bin/go mod tidy -compat=1.27
 '''
 run_windows = '''
 $ErrorActionPreference = 'Stop'
@@ -1464,7 +1464,7 @@ if ($directModules.Count -gt 0) {
     & $go get -u @directModules
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
-& $go mod tidy -compat=1.26
+& $go mod tidy -compat=1.27
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 '''
 
