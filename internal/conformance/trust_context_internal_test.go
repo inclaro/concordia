@@ -54,13 +54,13 @@ func TestDeriveTrustGivesNothingWithoutTrustValues(t *testing.T) {
 		model.Nodes[i].Trust = nil
 	}
 
-	if res := deriveTrust(&trustInput{Model: model, Vocab: trust.NewVocabulary(nil, nil)}); res != nil {
+	if res := deriveTrust(&trustInput{Model: model, Vocab: trust.NewVocabulary(nil, nil)}).trust; res != nil {
 		t.Fatalf("trust = %+v, want nil", res)
 	}
 }
 
 func trustDefaultResult() *TrustResult {
-	return deriveTrust(&trustInput{Model: trustModel(), Vocab: trust.NewVocabulary(nil, nil)})
+	return deriveTrust(&trustInput{Model: trustModel(), Vocab: trust.NewVocabulary(nil, nil)}).trust
 }
 
 // Scenario: SEC-01 one flow with many boundaries.
@@ -130,7 +130,7 @@ func TestDeriveTrustTakesRelationshipClassificationAndKeepsMissingUnknown(t *tes
 	model := trustModel()
 	model.Relationships[0].Trust = &trust.Declaration{Classification: "restricted"}
 
-	res := deriveTrust(&trustInput{Model: model, Vocab: trust.NewVocabulary(nil, []string{"restricted"})})
+	res := deriveTrust(&trustInput{Model: model, Vocab: trust.NewVocabulary(nil, []string{"restricted"})}).trust
 
 	if got := crossingsOf(t, res, "web-to-api")["zone"].Classification; got != "restricted" {
 		t.Errorf("classification = %q", got)
@@ -154,7 +154,7 @@ func TestDeriveTrustMergesBindingEntryValues(t *testing.T) {
 			// Two entries for one node that disagree leave the dimension undeclared.
 			{ID: "b3", ArchitectureRef: "web", Trust: &trust.Declaration{Dimensions: map[string]string{"zone": "dmz"}}},
 		},
-	})
+	}).trust
 
 	if got := crossingsOf(t, res, "a-to-b")["zone"]; got.State != trust.StateSame {
 		t.Errorf("a-to-b zone = %+v, want same", got)
@@ -187,7 +187,7 @@ func observedFlowsResult() *TrustResult {
 				},
 			},
 		},
-	})
+	}).trust
 }
 
 // Scenario: SEC-02 observed flow without trust context.

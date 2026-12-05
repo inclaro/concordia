@@ -322,8 +322,7 @@ type checker struct {
 	viewsOut
 	assuranceOut
 	obligationsOut
-	// trust is the boundary-crossing section of the run; nil when no node, relationship, or binding declares trust.
-	trust *TrustResult
+	trustOut
 	diags []diag.Diagnostic
 	obligationsIn
 }
@@ -420,7 +419,7 @@ func RunCheck(ctx context.Context, opts *CheckOptions) (*Run, error) {
 		return nil, err
 	}
 
-	chk.trust = deriveTrust(&trustInput{Model: gathered.inp.model, Vocab: trust.FromWorkspace(wspace), Bindings: gathered.inp.bindings.Bindings, Reconcile: &evaluated.reconcile})
+	chk.trustOut = deriveTrust(&trustInput{Model: gathered.inp.model, Vocab: trust.FromWorkspace(wspace), Bindings: gathered.inp.bindings.Bindings, Reconcile: &evaluated.reconcile})
 
 	chk.phase("evaluate")
 

@@ -39,17 +39,22 @@ type trustInput struct {
 	Vocab     trust.Vocabulary
 }
 
+type trustOut struct {
+	// trust is nil when no node, relationship, or binding declares trust.
+	trust *TrustResult
+}
+
 // deriveTrust gives the trust section of a run: one crossing per dimension for each
 // `connects` and `interacts` relationship, each declared flow step, and each observed
 // remote call between bound nodes that no relationship declares, or to a destination
-// that no binding maps. It gives nil when no node, relationship, or binding declares
+// that no binding maps. Its trust result is nil when no node, relationship, or binding declares
 // any trust value, because then every crossing would be `unknown` and say nothing.
 //
 // The result depends on explicit values only: node names, namespaces, tags, and
 // paths never produce a value (SEC-02).
-func deriveTrust(input *trustInput) *TrustResult {
+func deriveTrust(input *trustInput) trustOut {
 	if input.Model == nil || !declaresTrust(input) {
-		return nil
+		return trustOut{}
 	}
 
 	derivation := &trustDerivation{input: input, ends: endpointTrust(input)}
@@ -73,7 +78,7 @@ func deriveTrust(input *trustInput) *TrustResult {
 
 	trust.Sort(crossings)
 
-	return &TrustResult{Crossings: crossings}
+	return trustOut{trust: &TrustResult{Crossings: crossings}}
 }
 
 // trustDerivation derives the crossings of one run from the trust of its endpoints.
