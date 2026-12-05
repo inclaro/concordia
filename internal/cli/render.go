@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/inclaro/concordia/internal/binding"
+	"github.com/inclaro/concordia/internal/bundle/export"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/fsutil"
@@ -424,7 +425,7 @@ func findingByPrefix(run *projection.RunView, wanted, hex string) (*conformance.
 
 	if len(hex) >= minPrefixLength {
 		for i := range run.Findings {
-			if strings.HasPrefix(hexOf(run.Findings[i].Fingerprint), hex) {
+			if strings.HasPrefix(export.HexOf(run.Findings[i].Fingerprint), hex) {
 				hits = append(hits, &run.Findings[i])
 			}
 		}
@@ -546,7 +547,7 @@ func dynamicSteps(finding *conformance.Finding, bindings []binding.Binding, buil
 // dynamicPathOf makes the dynamic view of the finding with the given fingerprint prefix.
 // It gives nil and no error when the path stays inside one element (PRJ008 is then in diagnostics).
 func dynamicPathOf(run *projection.RunView, wanted string, bindings []binding.Binding, buildFiles []string, diagnostics *[]diag.Diagnostic) (*projection.DynamicPath, error) {
-	hex := hexOf(wanted)
+	hex := export.HexOf(wanted)
 
 	finding, err := findingByPrefix(run, wanted, hex)
 	if err != nil {
@@ -574,7 +575,7 @@ func dynamicLabel(e *conformance.StepEdge) string {
 
 	label := e.NativeKind + " " + string(e.Confidence)
 	if e.Location != nil {
-		label += " " + locationText(e.Location)
+		label += " " + export.LocationText(e.Location)
 	}
 
 	return label

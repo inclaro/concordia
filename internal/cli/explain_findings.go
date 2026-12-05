@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/inclaro/concordia/internal/bundle/export"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/deployment"
 	"github.com/inclaro/concordia/internal/observation"
@@ -17,14 +18,6 @@ const (
 	lineNumberWidth          = 4
 	findingLinesCap          = 16
 )
-
-func locationText(l *conformance.Location) string {
-	if l.Line > 0 {
-		return l.Path + ":" + strconv.Itoa(l.Line)
-	}
-
-	return l.Path
-}
 
 func stepText(step *conformance.EvidenceStep) string {
 	if step.Node != nil {
@@ -39,7 +32,7 @@ func stepText(step *conformance.EvidenceStep) string {
 
 	where := ""
 	if e.Location != nil {
-		where = " at " + locationText(e.Location)
+		where = " at " + export.LocationText(e.Location)
 	}
 
 	return fmt.Sprintf("-[%s %s, %s]->%s", e.NativeKind, e.Confidence, e.ResolutionMethod, where)
@@ -136,7 +129,7 @@ type findingText struct {
 	allPaths   bool
 }
 
-func (t *findingText) lines(finding *conformance.Finding, decision *decisionExplanation, contexts []sourceContext) []string {
+func (t *findingText) lines(finding *conformance.Finding, decision *decisionExplanation, contexts []export.SourceContext) []string {
 	lines := t.headLines(finding)
 	lines = append(lines, t.evidenceLines(finding)...)
 	lines = append(lines, crossingLines(findingCrossings(t.run, finding))...)
@@ -173,7 +166,7 @@ func (t *findingText) headLines(finding *conformance.Finding) []string {
 	)
 
 	if finding.Location != nil {
-		lines = append(lines, "  Location: "+locationText(finding.Location))
+		lines = append(lines, "  Location: "+export.LocationText(finding.Location))
 	}
 
 	return lines
@@ -202,7 +195,7 @@ func (t *findingText) evidenceLines(finding *conformance.Finding) []string {
 
 	lines = append(lines, header)
 	for i := range finding.RelatedLocations {
-		lines = append(lines, "    "+locationText(&finding.RelatedLocations[i]))
+		lines = append(lines, "    "+export.LocationText(&finding.RelatedLocations[i]))
 	}
 
 	return lines
@@ -292,7 +285,7 @@ func traceEnvironment(run *conformance.Run, name string) *deployment.Environment
 	return env
 }
 
-func sourceLines(contexts []sourceContext) []string {
+func sourceLines(contexts []export.SourceContext) []string {
 	lines := []string{"  Source:"}
 	if len(contexts) == 0 {
 		lines = append(lines, "    (not available in the working tree)")
@@ -300,7 +293,7 @@ func sourceLines(contexts []sourceContext) []string {
 
 	for i := range contexts {
 		c := &contexts[i]
-		lines = append(lines, "    "+locationText(&c.Location))
+		lines = append(lines, "    "+export.LocationText(&c.Location))
 
 		for _, l := range c.Lines {
 			marker := " "

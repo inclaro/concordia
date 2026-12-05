@@ -1,17 +1,17 @@
-package cli
+package export
 
 import (
 	"github.com/inclaro/concordia/internal/bundle"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/redact"
-	"github.com/inclaro/concordia/internal/workspace"
 )
 
 // addReview adds the review evaluation of the run to the bundle (design D13): the assessment and assumption files
 // as `assessments/<path>`, the approval and revocation files as `approvals/<path>`, and the verification result
 // with the authority configuration and the trust anchor revision as `verification/assessments.json`. The files pass
 // through redaction, so no secret value reaches the bundle; the records say where a value was removed.
-func addReview(app *Context, wsp *workspace.Workspace, run *conformance.Run, byPath map[string][]byte) ([]redact.Record, error) {
+func (f *bundleFiles) addReview() ([]redact.Record, error) {
+	run := f.run
 	if run.ReviewEvidence == nil {
 		return nil, nil
 	}
@@ -23,7 +23,7 @@ func addReview(app *Context, wsp *workspace.Workspace, run *conformance.Run, byP
 		refs []conformance.InputRef
 	}{{bundle.AssessmentsDir, run.Inputs.Assessments}, {bundle.ApprovalsDir, run.Inputs.Approvals}} {
 		for _, ref := range group.refs {
-			data, ok, err := readConfined(app, wsp, ref.Path, "assessment document")
+			data, ok, err := f.readConfined(ref.Path, "assessment document")
 			if err != nil {
 				return nil, err
 			}
@@ -38,7 +38,7 @@ func addReview(app *Context, wsp *workspace.Workspace, run *conformance.Run, byP
 			}
 
 			records = append(records, recs...)
-			byPath[group.dir+ref.Path] = []byte(text)
+			f.byPath[group.dir+ref.Path] = []byte(text)
 		}
 	}
 
@@ -47,7 +47,7 @@ func addReview(app *Context, wsp *workspace.Workspace, run *conformance.Run, byP
 		return nil, err
 	}
 
-	byPath[bundle.AssessmentVerificationPath] = verification
+	f.byPath[bundle.AssessmentVerificationPath] = verification
 
 	return records, nil
 }

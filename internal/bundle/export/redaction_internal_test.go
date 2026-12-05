@@ -1,4 +1,4 @@
-package cli
+package export
 
 import (
 	"encoding/json"
@@ -84,22 +84,28 @@ func TestGraphJSONRedactsEdgePropertyValuesAndRecordsThem(t *testing.T) {
 		}
 	}
 
+	assertGraphRedactions(t, records)
+
+	if edge.Properties["api_token"] != "hunter2-not-token-shaped" {
+		t.Error("the run was changed")
+	}
+}
+
+func assertGraphRedactions(t *testing.T, records []redact.Record) {
+	t.Helper()
+
 	if len(records) != 2 {
 		t.Fatalf("records = %+v", records)
 	}
 
-	for _, r := range records {
-		redactionExpectEqual(t, "record output", r.Output, "graph/evidence.json")
-		redactionExpectEqual(t, "record file", r.File, "")
-		redactionExpectEqual(t, "record line", r.Line, 0)
+	for _, record := range records {
+		redactionExpectEqual(t, "record output", record.Output, "graph/evidence.json")
+		redactionExpectEqual(t, "record file", record.File, "")
+		redactionExpectEqual(t, "record line", record.Line, 0)
 
-		if r.Property == "" {
-			t.Errorf("record = %+v", r)
+		if record.Property == "" {
+			t.Errorf("record = %+v", record)
 		}
-	}
-
-	if edge.Properties["api_token"] != "hunter2-not-token-shaped" {
-		t.Error("the run was changed")
 	}
 }
 

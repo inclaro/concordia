@@ -1,4 +1,4 @@
-package cli
+package export
 
 import (
 	"cmp"
@@ -16,15 +16,19 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
-func bundleManifest(app *Context, run *conformance.Run, opts *exportBundleOptions, entries []bundle.Entry, records []redact.Record) (bundle.Manifest, error) {
+// Manifest describes the collected bytes and their provenance.
+func Manifest(input *Input, contents *Contents) (bundle.Manifest, error) {
+	run := input.Run
+	opts := &input.Options
+
 	toolchain, err := json.Marshal(run.Toolchain)
 	if err != nil {
 		return bundle.Manifest{}, fmt.Errorf("encode toolchain: %w", err)
 	}
 
 	runInfo, err := json.Marshal(map[string]any{
-		"id": run.Run.ID, keySourceRevision: run.Run.SourceRevision,
-		"dirtyTreeDigest": run.Run.DirtyTreeDigest, keyGraphGeneration: run.Run.GraphGeneration,
+		"id": run.Run.ID, "sourceRevision": run.Run.SourceRevision,
+		"dirtyTreeDigest": run.Run.DirtyTreeDigest, "graphGeneration": run.Run.GraphGeneration,
 	})
 	if err != nil {
 		return bundle.Manifest{}, fmt.Errorf("encode run: %w", err)
@@ -33,21 +37,21 @@ func bundleManifest(app *Context, run *conformance.Run, opts *exportBundleOption
 	return bundle.Manifest{
 		SchemaVersion: bundle.SchemaVersion, Kind: bundle.Kind, CreatedAt: run.Run.FinishedAt,
 		Concordia: run.Toolchain.Concordia, Toolchain: toolchain, Run: runInfo,
-		Options:    bundle.BundleOptions{IncludeGraph: opts.includeGraph, IncludeSourceSnippets: opts.snippets},
-		Provenance: bundleProvenance(app, run),
-		References: bundleReferences(run, opts, entries),
-		Redactions: manifestRedactions(records), RedactionRules: redact.Default().Version,
+		Options:    bundle.BundleOptions{IncludeGraph: opts.IncludeGraph, IncludeSourceSnippets: opts.Snippets},
+		Provenance: bundleProvenance(input.Profile, run),
+		References: bundleReferences(run, opts, contents.Entries),
+		Redactions: manifestRedactions(contents.Records), RedactionRules: redact.Default().Version,
 	}, nil
 }
 
 // bundleProvenance gives the OUT-04 R0 items of the run.
-func bundleProvenance(app *Context, run *conformance.Run) bundle.Provenance {
+func bundleProvenance(profile string, run *conformance.Run) bundle.Provenance {
 	sources, snapshots := provenanceSources(run)
 	envs := run.Inputs.Environments
 
 	return bundle.Provenance{
 		Calm:      bundle.CalmRef{Release: run.Toolchain.CalmSchema, Digest: run.Inputs.Architecture.Digest},
-		Workspace: bundle.WorkspaceRef{Profile: app.Opts.Profile, Path: run.Inputs.Workspace.Path, Digest: run.Inputs.Workspace.Digest},
+		Workspace: bundle.WorkspaceRef{Profile: profile, Path: run.Inputs.Workspace.Path, Digest: run.Inputs.Workspace.Digest},
 		Graph: bundle.GraphRef{
 			CBMVersion: run.Toolchain.Cbm.ExecutableVersion, CBMSHA256: run.Toolchain.Cbm.SHA256, AdapterSchema: run.Toolchain.Cbm.AdapterSchema,
 			Profile: bundle.ProfileRef(run.Toolchain.Cbm.Profile), Snapshots: snapshots,
@@ -170,7 +174,7 @@ type exportRefs struct {
 }
 
 // bundleReferences lists what the result depends on by digest and whether the bundle holds it.
-func bundleReferences(run *conformance.Run, opts *exportBundleOptions, entries []bundle.Entry) []bundle.Reference {
+func bundleReferences(run *conformance.Run, opts *Options, entries []bundle.Entry) []bundle.Reference {
 	have := make(map[string]bool, len(entries))
 
 	data := make(map[string][]byte, len(entries))
@@ -180,7 +184,7 @@ func bundleReferences(run *conformance.Run, opts *exportBundleOptions, entries [
 	}
 
 	list := &exportRefs{have: have, data: data}
-	list.addReference("graph-snapshot", run.Run.GraphGeneration, opts.includeGraph)
+	list.addReference("graph-snapshot", run.Run.GraphGeneration, opts.IncludeGraph)
 	list.add("workspace", run.Inputs.Workspace)
 	list.add("architecture", run.Inputs.Architecture)
 	list.addSingles(&run.Inputs)

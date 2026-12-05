@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/inclaro/concordia/internal/bundle/export"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/diag"
@@ -166,7 +167,7 @@ type explainReport struct {
 	run        *conformance.Run
 	rule       *conformance.RuleResult
 	decisions  map[string]*decisionExplanation
-	contexts   map[string][]sourceContext
+	contexts   map[string][]export.SourceContext
 	selected   []*conformance.Finding
 	withSource bool
 }
@@ -189,7 +190,7 @@ func explainHandler(ctx context.Context, app *Context, ruleID string, opts *expl
 
 	decisions, contexts, records := explainParts(run, root, selected, opts.source)
 	if opts.source {
-		root.report(app)
+		reportPathRefusals(app, root.TakeRefusals())
 	}
 
 	reportRedactions(app, uniqueRecords(records))

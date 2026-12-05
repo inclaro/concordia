@@ -1,7 +1,8 @@
-package cli
+package export
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -10,7 +11,6 @@ import (
 
 	"github.com/inclaro/concordia/internal/bundle"
 	"github.com/inclaro/concordia/internal/canonjson"
-	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/digest"
 	"github.com/inclaro/concordia/internal/views"
@@ -73,7 +73,8 @@ func viewNeeds(view *views.Definition) []viewNeed {
 // view, its artifacts at their repository paths, and the semantic projection of the run. The committed bytes are
 // read from the tracked revision, never from the working tree. A declared file that the tracked revision does not
 // hold has no content and is listed with the state `absent`. A workspace without declared views adds nothing.
-func addViews(ctx context.Context, app *Context, wsp *workspace.Workspace, run *conformance.Run, byPath map[string][]byte) ([]bundle.View, error) {
+func (f *bundleFiles) addViews(ctx context.Context, git workspace.GitPort) ([]bundle.View, error) {
+	wsp, run := f.wsp, f.run
 	if len(wsp.Views) == 0 {
 		return nil, nil
 	}
@@ -81,8 +82,6 @@ func addViews(ctx context.Context, app *Context, wsp *workspace.Workspace, run *
 	if run.ViewInput == nil {
 		return nil, diag.Fail(diag.REP004, diag.Detail("the run kept no view input for the declared views"))
 	}
-
-	git := app.Git(wsp.Root)
 
 	revision, err := git.Revision(ctx)
 	if err != nil {
@@ -94,9 +93,10 @@ func addViews(ctx context.Context, app *Context, wsp *workspace.Workspace, run *
 	slices.SortFunc(defs, func(a, b views.Definition) int { return canonjson.CompareUTF16(a.ID, b.ID) })
 
 	out := make([]bundle.View, 0, len(defs))
+	writer := viewWriter{files: f, git: git, revision: revision, inputs: inputs}
 
 	for i := range defs {
-		entry, err := addView(ctx, app, git, revision, inputs, &defs[i], byPath)
+		entry, err := writer.add(ctx, &defs[i])
 		if err != nil {
 			return nil, err
 		}
@@ -107,20 +107,27 @@ func addViews(ctx context.Context, app *Context, wsp *workspace.Workspace, run *
 	return out, nil
 }
 
-func addView(ctx context.Context, app *Context, git workspace.GitPort, revision string, inputs *views.Inputs, view *views.Definition, byPath map[string][]byte) (bundle.View, error) {
+type viewWriter struct {
+	git      workspace.GitPort
+	files    *bundleFiles
+	inputs   *views.Inputs
+	revision string
+}
+
+func (w *viewWriter) add(ctx context.Context, view *views.Definition) (bundle.View, error) {
 	entry := bundle.View{ID: view.ID, Origin: string(view.Origin), State: bundle.StatePresent, Files: []bundle.ViewFile{}}
 
 	for _, need := range viewNeeds(view) {
 		file := bundle.ViewFile{Role: need.role, Path: need.repoPath, State: bundle.StateAbsent}
 
-		data, found, err := committedViewFile(ctx, app, git, revision, need.repoPath)
+		data, found, err := w.committedFile(ctx, need.repoPath)
 		if err != nil {
 			return bundle.View{}, err
 		}
 
 		if found {
 			file.State, file.File, file.SHA256 = bundle.StatePresent, need.bundlePath, digest.OfBytes(data)
-			byPath[need.bundlePath] = data
+			w.files.byPath[need.bundlePath] = data
 		} else {
 			entry.State = bundle.StateAbsent
 		}
@@ -128,7 +135,7 @@ func addView(ctx context.Context, app *Context, git workspace.GitPort, revision 
 		entry.Files = append(entry.Files, file)
 	}
 
-	snapshot, err := views.SnapshotOf(inputs, view)
+	snapshot, err := views.SnapshotOf(w.inputs, view)
 	if err != nil {
 		return bundle.View{}, fmt.Errorf("export the view %s: %w", view.ID, err)
 	}
@@ -142,7 +149,7 @@ func addView(ctx context.Context, app *Context, git workspace.GitPort, revision 
 	}
 
 	file := bundle.ViewFile{Role: bundle.RoleProjection, State: bundle.StatePresent, File: bundle.ViewsDir + view.ID + "/" + viewProjectionFile, SHA256: digest.OfBytes(data)}
-	byPath[file.File] = data
+	w.files.byPath[file.File] = data
 	entry.Files = append(entry.Files, file)
 
 	return entry, nil
@@ -150,18 +157,20 @@ func addView(ctx context.Context, app *Context, git workspace.GitPort, revision 
 
 // committedViewFile reads a file of a view from the tracked revision. With no tracked revision, or for a path
 // that leaves the repository, nothing is committed: found is false (the second case also gives CO-REP-006).
-func committedViewFile(ctx context.Context, app *Context, git workspace.GitPort, revision, repoPath string) (data []byte, found bool, err error) {
+func (w *viewWriter) committedFile(ctx context.Context, repoPath string) (data []byte, found bool, err error) {
+	revision := w.revision
 	if revision == "" {
 		return nil, false, nil
 	}
 
-	if repoPath == ".." || strings.HasPrefix(repoPath, "../") || path.IsAbs(repoPath) {
-		app.Err(diag.FormatDiagnostic(diag.New(diag.REP006, diag.Params{keyPath: repoPath, keyDetail: "the path of a view file is outside the workspace root"})) + "\n")
+	parentPath := repoPath == ".." || strings.HasPrefix(repoPath, "../")
+	if parentPath || path.IsAbs(repoPath) {
+		w.files.refusals = append(w.files.refusals, PathRefusalError{Path: repoPath, Cause: errors.New("the path of a view file is outside the workspace root")})
 
 		return nil, false, nil
 	}
 
-	data, found, err = git.ShowFile(ctx, revision, repoPath)
+	data, found, err = w.git.ShowFile(ctx, revision, repoPath)
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s at revision %s: %w", repoPath, revision, err)
 	}

@@ -1,4 +1,4 @@
-package cli
+package export
 
 import (
 	"bytes"
@@ -48,10 +48,9 @@ func TestBundleHoldsTheRegisterUnderInputs(t *testing.T) {
 
 	dir := t.TempDir()
 	run, wsp := decisionBundleRun(t, dir)
-	app := &Context{}
 	byPath := map[string][]byte{}
 
-	if err := addInputs(app, wsp, run, byPath); err != nil {
+	if err := (&bundleFiles{wsp: wsp, run: run, byPath: byPath}).addInputs(run); err != nil {
 		t.Fatal(err)
 	}
 
@@ -71,7 +70,7 @@ func TestBundleHoldsTheRegisterUnderInputs(t *testing.T) {
 		t.Errorf("file digest = %s, manifest digest = %s", got, want)
 	}
 
-	provenance := bundleProvenance(app, run)
+	provenance := bundleProvenance("", run)
 
 	want := []bundle.DigestRef{
 		{Path: decisionRegisterPath, Digest: run.Inputs.Decisions[0].Digest},
@@ -86,7 +85,7 @@ func TestBundleReferencesTheRegisterAndTheLifecycleProfile(t *testing.T) {
 	t.Parallel()
 
 	run, _ := decisionBundleRun(t, t.TempDir())
-	opts := &exportBundleOptions{}
+	opts := &Options{}
 
 	kinds := func(entries []bundle.Entry) map[string]bundle.Reference {
 		out := map[string]bundle.Reference{}
@@ -124,10 +123,9 @@ func TestBundleWithARegisterVerifies(t *testing.T) {
 
 	dir := t.TempDir()
 	run, wsp := decisionBundleRun(t, dir)
-	app := &Context{}
 	byPath := map[string][]byte{"results/results.json": []byte("{}")}
 
-	if err := addInputs(app, wsp, run, byPath); err != nil {
+	if err := (&bundleFiles{wsp: wsp, run: run, byPath: byPath}).addInputs(run); err != nil {
 		t.Fatal(err)
 	}
 
@@ -136,7 +134,7 @@ func TestBundleWithARegisterVerifies(t *testing.T) {
 		entries = append(entries, bundle.Entry{Path: p, Data: data})
 	}
 
-	manifest, err := bundleManifest(app, run, &exportBundleOptions{}, entries, nil)
+	manifest, err := Manifest(&Input{Run: run}, &Contents{Entries: entries})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,13 +164,12 @@ func TestBundleWithoutARegisterHasNoDecisionEntries(t *testing.T) {
 	t.Parallel()
 
 	run := testutil.SampleRun()
-	app := &Context{}
 
-	if got := bundleProvenance(app, run).Decisions; len(got) != 0 {
+	if got := bundleProvenance("", run).Decisions; len(got) != 0 {
 		t.Errorf("provenance decisions = %+v", got)
 	}
 
-	for _, r := range bundleReferences(run, &exportBundleOptions{}, nil) {
+	for _, r := range bundleReferences(run, &Options{}, nil) {
 		if strings.HasPrefix(r.Kind, "decision") {
 			t.Errorf("reference %+v", r)
 		}

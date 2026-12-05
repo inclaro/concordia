@@ -1,4 +1,4 @@
-package cli
+package export
 
 import (
 	"strings"
@@ -24,15 +24,15 @@ func scopedBundleFiles(t *testing.T, run *conformance.Run) map[string]string {
 
 	testutil.WriteTree(t, dir, tree)
 
-	job := &exportJob{app: &Context{}, wsp: &workspace.Workspace{Root: dir}, run: run, opts: &exportBundleOptions{snippets: snippetsNone}}
+	input := &Input{Workspace: &workspace.Workspace{Root: dir}, Run: run, Options: Options{Snippets: SnippetsNone}}
 
-	entries, _, _, err := bundleEntries(t.Context(), job)
+	contents, err := Collect(t.Context(), input)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	out := map[string]string{}
-	for _, e := range entries {
+	for _, e := range contents.Entries {
 		out[e.Path] = string(e.Data)
 	}
 

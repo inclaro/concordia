@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/inclaro/concordia/internal/bundle/export"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/deployment"
@@ -124,13 +125,13 @@ func traceHandler(ctx context.Context, app *Context, subject string, opts *trace
 		trace:      &run.DeploymentTrace,
 		subject:    subject,
 		selected:   selected,
-		source:     &traceSource{roots: roots, contexts: map[string]*sourceContext{}},
+		source:     &traceSource{roots: roots, contexts: map[string]*export.SourceContext{}},
 		withSource: opts.source,
 		verbose:    app.Opts.Verbose,
 	}
 	out, err := req.output(format)
 
-	roots.report(app)
+	reportPathRefusals(app, roots.TakeRefusals())
 	reportRedactions(app, uniqueRecords(req.source.records))
 
 	if err != nil {
@@ -177,8 +178,8 @@ func (r *traceRequest) jsonSource() *traceSource {
 // traceSource reads the lines around the locations of a trace through readContext: confined to the workspace
 // roots and redacted. It keeps each context once and the redaction records of the reads.
 type traceSource struct {
-	contexts map[string]*sourceContext
-	roots    sourceRoots
+	contexts map[string]*export.SourceContext
+	roots    export.SourceRoots
 	records  []redact.Record
 }
 
@@ -187,7 +188,7 @@ func (s *traceSource) lines(loc deployment.Location) []string {
 
 	read, seen := s.contexts[key]
 	if !seen {
-		read = readContext(s.roots, &conformance.Location{Path: loc.Path, Line: loc.Line})
+		read = export.ReadContext(s.roots, &conformance.Location{Path: loc.Path, Line: loc.Line})
 		s.contexts[key] = read
 
 		if read != nil {
@@ -255,14 +256,14 @@ func traceSubjects(trace *deployment.Trace, subject string, selected []string) [
 
 // traceSourceContexts reads the source lines of every location of the traces and gives the contexts that were
 // read, in key order.
-func traceSourceContexts(traces []tracedSubject, source *traceSource) []sourceContext {
+func traceSourceContexts(traces []tracedSubject, source *traceSource) []export.SourceContext {
 	for i := range traces {
 		for _, loc := range traceLocations(&traces[i].SubjectTrace) {
 			source.lines(loc)
 		}
 	}
 
-	contexts := []sourceContext{}
+	contexts := []export.SourceContext{}
 
 	for _, key := range slices.Sorted(maps.Keys(source.contexts)) {
 		if read := source.contexts[key]; read != nil {

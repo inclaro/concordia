@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/inclaro/concordia/internal/bundle"
+	"github.com/inclaro/concordia/internal/bundle/export"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/cosign"
 	"github.com/inclaro/concordia/internal/diag"
@@ -19,24 +20,11 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
-const (
-	snippetsNone       = "none"
-	snippetsViolations = "violations"
-	defaultBundlePath  = "build/concordia/conformance.tar.gz"
-	snippetNumberWidth = 4
-	graphEvidencePath  = "graph/evidence.json"
-)
-
-type exportBundleOptions struct {
-	snippets     string
-	signKey      string
-	includeGraph bool
-	sign         bool
-}
+const defaultBundlePath = "build/concordia/conformance.tar.gz"
 
 func newExportCmd(host *Host) *cobra.Command {
-	export := &cobra.Command{Use: "export", Short: "Export conformance results"}
-	opts := exportBundleOptions{snippets: snippetsNone}
+	command := &cobra.Command{Use: "export", Short: "Export conformance results"}
+	opts := export.Options{Snippets: export.SnippetsNone}
 
 	cmd := &cobra.Command{
 		Use:   "bundle",
@@ -46,18 +34,18 @@ func newExportCmd(host *Host) *cobra.Command {
 			return diag.OK, exportBundle(ctx, app, &opts)
 		}),
 	}
-	cmd.Flags().BoolVar(&opts.includeGraph, "include-graph", false, "add the observed nodes and edges of the run")
-	addChoiceFlag(cmd, false, &opts.snippets, "include-source-snippets", "add source lines around live violations",
-		snippetsNone, snippetsViolations)
-	cmd.Flags().BoolVar(&opts.sign, "sign", false, "sign the bundle with cosign")
-	cmd.Flags().StringVar(&opts.signKey, "sign-key", "", "cosign key reference (default: keyless signing)")
+	cmd.Flags().BoolVar(&opts.IncludeGraph, "include-graph", false, "add the observed nodes and edges of the run")
+	addChoiceFlag(cmd, false, &opts.Snippets, "include-source-snippets", "add source lines around live violations",
+		export.SnippetsNone, export.SnippetsViolations)
+	cmd.Flags().BoolVar(&opts.Sign, "sign", false, "sign the bundle with cosign")
+	cmd.Flags().StringVar(&opts.SignKey, "sign-key", "", "cosign key reference (default: keyless signing)")
 
-	export.AddCommand(cmd, newExportVerifyCmd(host))
+	command.AddCommand(cmd, newExportVerifyCmd(host))
 
-	return export
+	return command
 }
 
-func exportBundle(ctx context.Context, app *Context, opts *exportBundleOptions) error {
+func exportBundle(ctx context.Context, app *Context, opts *export.Options) error {
 	cosignExe, err := exportSigner(app, opts)
 	if err != nil {
 		return err
@@ -85,11 +73,11 @@ func exportBundle(ctx context.Context, app *Context, opts *exportBundleOptions) 
 
 // exportSign signs the written bundle with cosign when the options ask for it, and reports the signature path.
 func exportSign(ctx context.Context, job *exportJob, cosignExe, out string) error {
-	if !job.opts.sign {
+	if !job.opts.Sign {
 		return nil
 	}
 
-	sig, err := cosign.SignBlob(ctx, cosignExe, out, job.opts.signKey)
+	sig, err := cosign.SignBlob(ctx, cosignExe, out, job.opts.SignKey)
 	if err != nil {
 		return err
 	}
@@ -100,8 +88,8 @@ func exportSign(ctx context.Context, job *exportJob, cosignExe, out string) erro
 }
 
 // exportSigner gives the cosign executable when the bundle is to be signed, and the empty string otherwise.
-func exportSigner(app *Context, opts *exportBundleOptions) (string, error) {
-	if !opts.sign {
+func exportSigner(app *Context, opts *export.Options) (string, error) {
+	if !opts.Sign {
 		return "", nil
 	}
 
@@ -152,27 +140,34 @@ type exportJob struct {
 	app  *Context
 	wsp  *workspace.Workspace
 	run  *conformance.Run
-	opts *exportBundleOptions
+	opts *export.Options
 }
 
 // exportArchive gives the bytes of the bundle of the run.
 func exportArchive(ctx context.Context, job *exportJob) ([]byte, error) {
-	entries, records, viewEntries, err := bundleEntries(ctx, job)
+	input := export.Input{Workspace: job.wsp, Run: job.run, Options: *job.opts, Profile: job.app.Opts.Profile}
+	if len(job.wsp.Views) > 0 {
+		input.Git = job.app.Git(job.wsp.Root)
+	}
+
+	contents, err := export.Collect(ctx, &input)
+	reportPathRefusals(job.app, contents.Refusals)
+
 	if err != nil {
 		return nil, err
 	}
 
-	reportRedactions(job.app, records)
+	reportRedactions(job.app, contents.Records)
 
-	manifest, err := bundleManifest(job.app, job.run, job.opts, entries, records)
+	manifest, err := export.Manifest(&input, &contents)
 	if err != nil {
 		return nil, err
 	}
 
-	manifest.Views = viewEntries
+	manifest.Views = contents.Views
 
 	var buf bytes.Buffer
-	if err := bundle.Write(&buf, &manifest, entries); err != nil {
+	if err := bundle.Write(&buf, &manifest, contents.Entries); err != nil {
 		return nil, err
 	}
 

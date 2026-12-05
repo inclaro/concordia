@@ -1,4 +1,4 @@
-package cli
+package export
 
 import (
 	"context"
@@ -13,7 +13,6 @@ import (
 
 	"github.com/inclaro/concordia/internal/bundle"
 	"github.com/inclaro/concordia/internal/conformance"
-	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/redact"
 	"github.com/inclaro/concordia/internal/remote"
@@ -23,18 +22,26 @@ import (
 
 const resultsBundlePath = "results/results.json"
 
+// bundleFiles collects the files of a bundle by their path in it.
+type bundleFiles struct {
+	wsp      *workspace.Workspace
+	run      *conformance.Run
+	byPath   map[string][]byte
+	refusals []PathRefusalError
+}
+
 // readConfined reads the workspace-relative "/" path of a bundle input. A path that leaves the
 // workspace root (absolute, "..", or a symbolic link out of it) is refused: it gives no content
-// and a CO-REP-006 diagnostic on stderr, and ok is false. A path that is not a file of the
+// and a returned path refusal, and ok is false. A path that is not a file of the
 // workspace (a built-in pack) is skipped silently.
-func readConfined(app *Context, wsp *workspace.Workspace, rel, what string) (data []byte, ok bool, err error) {
+func (f *bundleFiles) readConfined(rel, what string) (data []byte, ok bool, err error) {
 	if rel == "" || strings.HasPrefix(rel, "builtin:") {
 		return nil, false, nil
 	}
 
-	abs, err := fsutil.Confine(wsp.Root, rel)
+	abs, err := fsutil.Confine(f.wsp.Root, rel)
 	if errors.Is(err, fsutil.ErrOutsideRoot) {
-		app.Err(diag.FormatDiagnostic(diag.New(diag.REP006, diag.Params{keyPath: rel, keyDetail: err.Error()})) + "\n")
+		f.refusals = append(f.refusals, PathRefusalError{Path: rel, Cause: err})
 
 		return nil, false, nil
 	}
@@ -52,14 +59,14 @@ func readConfined(app *Context, wsp *workspace.Workspace, rel, what string) (dat
 }
 
 // addConfined adds the confined file of a bundle input as `inputs/<path>`, unless it is refused or skipped.
-func addConfined(app *Context, wsp *workspace.Workspace, rel, what string, byPath map[string][]byte) error {
-	data, ok, err := readConfined(app, wsp, rel, what)
+func (f *bundleFiles) addConfined(rel, what string) error {
+	data, ok, err := f.readConfined(rel, what)
 	if err != nil {
 		return err
 	}
 
 	if ok {
-		byPath["inputs/"+rel] = data
+		f.byPath["inputs/"+rel] = data
 	}
 
 	return nil
@@ -67,23 +74,23 @@ func addConfined(app *Context, wsp *workspace.Workspace, rel, what string, byPat
 
 // addInputs adds the inputs of the run, the URL mapping of the architecture with its mapped files, and the locked
 // cache files as `inputs/<path>` entries. A path that leaves the workspace root is refused (CO-REP-006) and left out.
-func addInputs(app *Context, wsp *workspace.Workspace, run *conformance.Run, byPath map[string][]byte) error {
+func (f *bundleFiles) addInputs(run *conformance.Run) error {
 	for _, ref := range inputRefsOf(&run.Inputs) {
-		if err := addConfined(app, wsp, ref.Path, "input", byPath); err != nil {
+		if err := f.addConfined(ref.Path, "input"); err != nil {
 			return err
 		}
 	}
 
-	if err := addURLMapping(app, wsp, byPath); err != nil {
+	if err := f.addURLMapping(); err != nil {
 		return err
 	}
 
-	if err := addLockedResources(app, wsp, byPath); err != nil {
+	if err := f.addLockedResources(); err != nil {
 		return err
 	}
 
-	redactInputFiles(run.Inputs.Traces, byPath)
-	redactInputFiles(run.Inputs.Decisions, byPath)
+	redactInputFiles(run.Inputs.Traces, f.byPath)
+	redactInputFiles(run.Inputs.Decisions, f.byPath)
 
 	return nil
 }
@@ -103,20 +110,20 @@ func redactInputFiles(refs []conformance.InputRef, byPath map[string][]byte) {
 // `inputs/<path>`, so that `diff` loads the architecture of the bundle with the same mapping. An entry resolves
 // against the directory of the mapping file, as intent.LoadURLMapping does. An absolute entry, an entry that leaves
 // the workspace, and a mapped file that does not exist are left out.
-func addURLMapping(app *Context, wsp *workspace.Workspace, byPath map[string][]byte) error {
-	name := wsp.Architecture.URLMapping
+func (f *bundleFiles) addURLMapping() error {
+	name := f.wsp.Architecture.URLMapping
 	if name == "" {
 		return nil
 	}
 
 	name = path.Clean(filepath.ToSlash(name))
 
-	data, ok, err := readConfined(app, wsp, name, "url mapping")
+	data, ok, err := f.readConfined(name, "url mapping")
 	if err != nil || !ok {
 		return err
 	}
 
-	byPath["inputs/"+name] = data
+	f.byPath["inputs/"+name] = data
 
 	var entries map[string]string
 	if err := json.Unmarshal(data, &entries); err != nil {
@@ -129,7 +136,7 @@ func addURLMapping(app *Context, wsp *workspace.Workspace, byPath map[string][]b
 			continue
 		}
 
-		if err := addMappedFile(app, wsp, rel, byPath); err != nil {
+		if err := f.addMappedFile(rel); err != nil {
 			return err
 		}
 	}
@@ -152,8 +159,8 @@ func mappedPath(dir, entry string) (string, bool) {
 }
 
 // addMappedFile adds one mapped file of the URL mapping; a file that does not exist is left out.
-func addMappedFile(app *Context, wsp *workspace.Workspace, rel string, byPath map[string][]byte) error {
-	err := addConfined(app, wsp, rel, "mapped file", byPath)
+func (f *bundleFiles) addMappedFile(rel string) error {
+	err := f.addConfined(rel, "mapped file")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -162,8 +169,8 @@ func addMappedFile(app *Context, wsp *workspace.Workspace, rel string, byPath ma
 }
 
 // addLockedResources adds the cache files that the lock lists as `inputs/<path>` entries.
-func addLockedResources(app *Context, wsp *workspace.Workspace, byPath map[string][]byte) error {
-	lock, found, err := workspace.ReadLock(workspace.LockPathFor(wsp.Root))
+func (f *bundleFiles) addLockedResources() error {
+	lock, found, err := workspace.ReadLock(workspace.LockPathFor(f.wsp.Root))
 	if err != nil {
 		return err
 	}
@@ -177,7 +184,7 @@ func addLockedResources(app *Context, wsp *workspace.Workspace, byPath map[strin
 			continue
 		}
 
-		if err := addConfined(app, wsp, res.Path, "locked resource", byPath); err != nil {
+		if err := f.addConfined(res.Path, "locked resource"); err != nil {
 			return err
 		}
 	}
@@ -185,40 +192,37 @@ func addLockedResources(app *Context, wsp *workspace.Workspace, byPath map[strin
 	return nil
 }
 
-// bundleFiles collects the files of a bundle by their path in it.
-type bundleFiles struct {
-	app    *Context
-	wsp    *workspace.Workspace
-	run    *conformance.Run
-	byPath map[string][]byte
+// Collect gives the files of the bundle of the job, the records of the values that were removed from them, and
+// the views of the bundle.
+func Collect(ctx context.Context, input *Input) (Contents, error) {
+	files := &bundleFiles{wsp: input.Workspace, run: input.Run, byPath: map[string][]byte{}}
+	contents, err := files.collect(ctx, input)
+	contents.Refusals = files.refusals
+
+	return contents, err
 }
 
-// bundleEntries gives the files of the bundle of the job, the records of the values that were removed from them, and
-// the views of the bundle.
-func bundleEntries(ctx context.Context, job *exportJob) ([]bundle.Entry, []redact.Record, []bundle.View, error) {
-	files := &bundleFiles{app: job.app, wsp: job.wsp, run: job.run, byPath: map[string][]byte{}}
-
-	if err := files.addResultFiles(); err != nil {
-		return nil, nil, nil, err
+func (f *bundleFiles) collect(ctx context.Context, input *Input) (Contents, error) {
+	if err := f.addResultFiles(); err != nil {
+		return Contents{}, err
 	}
 
-	viewEntries, err := addViews(ctx, job.app, job.wsp, job.run, files.byPath)
+	viewEntries, err := f.addViews(ctx, input.Git)
 	if err != nil {
-		return nil, nil, nil, err
+		return Contents{}, err
 	}
 
-	// The titles of the decisions in results.json and results.sarif were redacted by the governance evaluation.
-	records, err := files.addEvaluationFiles()
+	records, err := f.addEvaluationFiles()
 	if err != nil {
-		return nil, nil, nil, err
+		return Contents{}, err
 	}
 
-	optional, err := files.addOptionalFiles(job.opts)
+	optional, err := f.addOptionalFiles(&input.Options)
 	if err != nil {
-		return nil, nil, nil, err
+		return Contents{}, err
 	}
 
-	return files.entries(), append(records, optional...), viewEntries, nil
+	return Contents{Entries: f.entries(), Records: append(records, optional...), Views: viewEntries}, nil
 }
 
 // addResultFiles adds the results, the coverage files, the inputs, and the scoped waivers of the run.
@@ -241,7 +245,7 @@ func (f *bundleFiles) addResultFiles() error {
 		return err
 	}
 
-	if err := addInputs(f.app, f.wsp, f.run, f.byPath); err != nil {
+	if err := f.addInputs(f.run); err != nil {
 		return err
 	}
 
@@ -265,7 +269,7 @@ func (f *bundleFiles) addCoverage() error {
 			continue
 		}
 
-		data, ok, err := readConfined(f.app, f.wsp, "build/concordia/"+name, "coverage file")
+		data, ok, err := f.readConfined("build/concordia/"+name, "coverage file")
 		if err != nil {
 			return err
 		}
@@ -297,7 +301,7 @@ func (f *bundleFiles) addScopedWaivers() error {
 // addEvaluationFiles adds the review and assurance files of the run and gives the records of the values that were
 // removed from them, after those of the decision titles.
 func (f *bundleFiles) addEvaluationFiles() ([]redact.Record, error) {
-	reviewRecords, err := addReview(f.app, f.wsp, f.run, f.byPath)
+	reviewRecords, err := f.addReview()
 	if err != nil {
 		return nil, err
 	}
@@ -315,10 +319,10 @@ func (f *bundleFiles) addEvaluationFiles() ([]redact.Record, error) {
 }
 
 // addOptionalFiles adds the evidence graph and the source snippets that the options ask for.
-func (f *bundleFiles) addOptionalFiles(opts *exportBundleOptions) ([]redact.Record, error) {
+func (f *bundleFiles) addOptionalFiles(opts *Options) ([]redact.Record, error) {
 	var records []redact.Record
 
-	if opts.includeGraph {
+	if opts.IncludeGraph {
 		data, recs, err := graphJSON(f.run)
 		if err != nil {
 			return nil, err
@@ -328,10 +332,10 @@ func (f *bundleFiles) addOptionalFiles(opts *exportBundleOptions) ([]redact.Reco
 		records = recs
 	}
 
-	if opts.snippets == snippetsViolations {
-		roots := sourceRootsOf(f.wsp)
+	if opts.Snippets == SnippetsViolations {
+		roots := SourceRootsOf(f.wsp)
 		records = append(records, addSnippets(f.byPath, roots, f.run)...)
-		roots.report(f.app)
+		f.refusals = append(f.refusals, roots.TakeRefusals()...)
 	}
 
 	return records, nil
@@ -349,7 +353,7 @@ func (f *bundleFiles) entries() []bundle.Entry {
 
 // addSnippets adds the redacted snippet of each live violation as `snippets/<fingerprint>.txt` and gives
 // the records of the values that it removed (with the output set).
-func addSnippets(byPath map[string][]byte, roots sourceRoots, run *conformance.Run) []redact.Record {
+func addSnippets(byPath map[string][]byte, roots SourceRoots, run *conformance.Run) []redact.Record {
 	violating := violatingRuleIDs(run)
 
 	var records []redact.Record
@@ -365,13 +369,13 @@ func addSnippets(byPath map[string][]byte, roots sourceRoots, run *conformance.R
 
 // addSnippet adds the snippet of a finding with a location, when its source can be read, and gives the records of
 // the values that it removed (with the output set).
-func addSnippet(byPath map[string][]byte, roots sourceRoots, fnd *conformance.Finding) []redact.Record {
-	snip := readContext(roots, fnd.Location)
+func addSnippet(byPath map[string][]byte, roots SourceRoots, fnd *conformance.Finding) []redact.Record {
+	snip := ReadContext(roots, fnd.Location)
 	if snip == nil {
 		return nil
 	}
 
-	output := "snippets/" + hexOf(fnd.Fingerprint) + ".txt"
+	output := "snippets/" + HexOf(fnd.Fingerprint) + ".txt"
 	byPath[output] = []byte(snippetText(fnd.Location, snip))
 
 	records := make([]redact.Record, 0, len(snip.Redactions))
@@ -405,10 +409,10 @@ func hasLiveViolation(violating map[string]struct{}, fnd *conformance.Finding) b
 }
 
 // snippetText renders the numbered source lines of a snippet below the text of its location.
-func snippetText(loc *conformance.Location, snip *sourceContext) string {
+func snippetText(loc *conformance.Location, snip *SourceContext) string {
 	var b strings.Builder
 
-	b.WriteString(locationText(loc) + "\n")
+	b.WriteString(LocationText(loc) + "\n")
 
 	for _, l := range snip.Lines {
 		fmt.Fprintf(&b, "%*d  %s\n", snippetNumberWidth, l.Line, l.Text)
