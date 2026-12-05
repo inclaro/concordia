@@ -113,7 +113,7 @@ func newScope(wspace *workspace.Workspace, opts []LoadOption) scope {
 // Load loads the BindingSet files (`bindings.files` globs) and the CALM
 // `concordia.bindings` items. Problems are diagnostics (CO-BND-001, -002, -006,
 // -007, and CO-SEC-001 for a `trust` value outside the workspace vocabulary);
-// a binding with a bad match is dropped. An error is a failure to read the
+// a binding whose declared matches are all invalid is dropped. An error is a failure to read the
 // workspace.
 func Load(wspace *workspace.Workspace, model *intent.ArchitectureModel, opts ...LoadOption) (Loaded, error) {
 	files, err := ExpandFileGlobs(wspace.Root, wspace.Bindings.Files)
@@ -132,6 +132,7 @@ func Load(wspace *workspace.Workspace, model *intent.ArchitectureModel, opts ...
 	bindings := fromFiles(wspace.Root, files, nodeIDs, &scp, &loaded.Diagnostics)
 	bindings = append(bindings, fromModel(model, &scp, &loaded.Diagnostics)...)
 	loaded.Diagnostics = append(loaded.Diagnostics, duplicateIDProblems(bindings)...)
+	bindings = slices.DeleteFunc(bindings, func(b Binding) bool { return b.rejected })
 
 	slices.SortStableFunc(bindings, func(a, b Binding) int { return canonjson.CompareUTF16(a.ID, b.ID) })
 
@@ -208,6 +209,7 @@ func fromRaw(raw *rawBinding, nodeIDs map[string]struct{}, site matchSite) Bindi
 		Projection:      raw.Projection,
 		Trust:           trustOf(raw.Trust, site.at("/trust")),
 		Source:          site.source,
+		rejected:        len(raw.Match.Any) > 0 && len(matches) == 0,
 	}
 }
 

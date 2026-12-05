@@ -99,14 +99,14 @@ func TestLoadDeployedResourceMatchKinds(t *testing.T) {
 		}
 	}
 
-	// The workspace environments are the default; a bad match drops the match (not the binding).
+	// The workspace environments are the default; an all-invalid binding is dropped.
 	got := loadWith(t, deployedBody("{kind: route, environment: qa, name: x}"), modelWith(calmNode()))
 	if len(got.Diagnostics) != 1 {
 		t.Errorf("default environments: %+v", got.Diagnostics)
 	}
 
 	got = loadWith(t, deployedBody("{kind: route, environment: qa, name: x}"), modelWith(calmNode()), binding.WithEnvironments(nil))
-	if len(got.Bindings) != 1 || len(got.Bindings[0].Match) != 0 {
+	if len(got.Bindings) != 0 {
 		t.Errorf("undeclared env: %+v", got.Bindings)
 	}
 }

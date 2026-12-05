@@ -48,6 +48,17 @@ func TestALongerSourceRootWinsAgainstAShorterOne(t *testing.T) {
 	}
 }
 
+func TestResolveCompactsRepeatedBindingIDs(t *testing.T) {
+	t.Parallel()
+
+	b := bind("b", "billing", binding.MatchSourceRoot, "services/**")
+
+	set := binding.Resolve([]binding.Binding{b, b}, []observation.ObservedNode{invoice}, nil)
+	if got := set.UsedBy[invoice.ObservedID]; !slices.Equal(got, []string{"b"}) {
+		t.Errorf("binding IDs = %v, want [b]", got)
+	}
+}
+
 func TestQualifiedNameBeatsPackageBeatsSourceRoot(t *testing.T) {
 	t.Parallel()
 

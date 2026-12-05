@@ -73,6 +73,7 @@ func modelBinding(node *intent.NodeDeclaration, i int, site matchSite) (Binding,
 		Authority:       extBinding.Authority,
 		Match:           matches,
 		Source:          site.source + "#" + site.pointer,
+		rejected:        len(matches) == 0,
 	}, true
 }
 

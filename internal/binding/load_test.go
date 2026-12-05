@@ -168,9 +168,49 @@ func TestLoadReportsEmbeddedProblemsAndDuplicateIDs(t *testing.T) {
 		t.Fatalf("codes = %v (%+v)", codesOf(&got), got.Diagnostics)
 	}
 
-	// Bindings with a bad match stay, with no match.
-	if len(got.Bindings) != 3 {
+	// Invalid embedded matches are dropped after duplicate IDs are reported.
+	if len(got.Bindings) != 1 {
 		t.Fatalf("bindings = %+v", got.Bindings)
+	}
+}
+
+func TestLoadInvalidRequiredMatchesDoNotReportUnmatched(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		files map[string]string
+		model *intent.ArchitectureModel
+		name  string
+	}{
+		{
+			name: "file",
+			files: map[string]string{
+				"bindings/a.yaml": header + "  - id: bad\n    architectureRef: calm:node:billing\n    required: true\n    match: {any: [{package: nope}, {buildTarget: invalid}]}\n",
+			},
+			model: modelWith(calmNode()),
+		},
+		{
+			name:  "model",
+			model: modelWith(calmNode(intent.ExtBinding{Kind: "package", Value: "nope"})),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := loadFiles(t, tc.files, tc.model)
+			if !slices.Contains(codesOf(&got), diag.BND002) {
+				t.Fatalf("missing invalid-match diagnostic: %+v", got.Diagnostics)
+			}
+
+			set := binding.Resolve(got.Bindings, nil, nil)
+
+			problems := binding.Problems(&got, &set)
+			if slices.ContainsFunc(problems, func(d diag.Diagnostic) bool { return d.Code == diag.BND004 }) {
+				t.Errorf("invalid binding reported as unmatched: %+v", problems)
+			}
+		})
 	}
 }
 

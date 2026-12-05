@@ -87,6 +87,7 @@ type Binding struct {
 	Match           []Match            `json:"match"`
 	Exclusive       bool               `json:"exclusive"`
 	Required        bool               `json:"required"`
+	rejected        bool
 }
 
 // Conflict is an observed node that two or more CALM nodes claim with an exclusive binding.
@@ -290,7 +291,7 @@ func bestMatch(matchers []matcher, node *observation.ObservedNode, segments []st
 }
 
 // topClaim is what the hits at the top specificity of a node claim: their
-// CALM IDs (sorted, with no duplicate), their binding IDs (sorted), and
+// CALM IDs and binding IDs (sorted, with no duplicates), and
 // whether one of the bindings is exclusive.
 type topClaim struct {
 	calmIDs    []string
@@ -328,6 +329,7 @@ func claimOf(hits []hit, top specificity) topClaim {
 	claim.calmIDs = slices.Compact(claim.calmIDs)
 
 	slices.SortFunc(claim.bindingIDs, canonjson.CompareUTF16)
+	claim.bindingIDs = slices.Compact(claim.bindingIDs)
 
 	return claim
 }
