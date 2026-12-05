@@ -71,23 +71,31 @@ func reviewPlans(plans []policy.RulePlan) []policy.RulePlan {
 	return out
 }
 
-// reviewAnchor reads the trust anchor once per run. A workspace with no `assessments.trustAnchor` has an
-// unreadable anchor (`no trust anchor is configured`).
-func (c *checker) reviewAnchor(ctx context.Context, wspace *workspace.Workspace) *assessment.Anchor {
-	if c.anchor != nil {
-		return c.anchor
+type anchorIn struct {
+	workspace *workspace.Workspace
+	cached    *assessment.Anchor
+}
+
+type anchorOut struct {
+	anchor *assessment.Anchor
+}
+
+// readRunAnchor reads the trust anchor only when no earlier phase has read it.
+// Its diagnostic belongs to review, not scoped-waiver verification.
+func readRunAnchor(ctx context.Context, env *runEnv, input anchorIn) anchorOut {
+	if input.cached != nil {
+		return anchorOut{anchor: input.cached}
 	}
 
 	ref := ""
-	if wspace.Assessments != nil && wspace.Assessments.TrustAnchor != nil {
-		ref = wspace.Assessments.TrustAnchor.Ref
+	if cfg := input.workspace.Assessments; cfg != nil && cfg.TrustAnchor != nil {
+		ref = cfg.TrustAnchor.Ref
 	}
 
-	c.anchor = assessment.ReadAnchor(ctx, &assessment.AnchorSource{
-		Git: c.newGit(wspace.Root), Ref: ref, WorkspacePath: c.opts.Env.WorkspacePath, Profile: c.opts.Env.Profile,
-	})
-
-	return c.anchor
+	return anchorOut{anchor: assessment.ReadAnchor(ctx, &assessment.AnchorSource{
+		Git: env.newGit(input.workspace.Root), Ref: ref,
+		WorkspacePath: env.opts.Env.WorkspacePath, Profile: env.opts.Env.Profile,
+	})}
 }
 
 // runReview loads the assessments, builds the fact source once, and evaluates the currency. It runs after the
@@ -113,7 +121,7 @@ func (c *checker) runReview(ctx context.Context, wspace *workspace.Workspace, in
 	}
 
 	run.set = set
-	run.anchor = c.reviewAnchor(ctx, wspace)
+	run.anchor = c.loadAnchorPhase(ctx, wspace)
 	run.anchorConfigured = cfg.TrustAnchor != nil
 
 	if run.anchorConfigured && run.anchor.Diagnostic != nil {
@@ -480,9 +488,9 @@ func (c *checker) currencyEvaluation() *assessment.Evaluation {
 
 // getenv gives the environment reader of the run: Deps.Getenv, else the process environment. Every signature check
 // (approval records and scoped waivers) uses it, so `$COSIGN` is honored the same way everywhere.
-func (c *checker) getenv() func(string) string {
-	if c.opts.Deps.Getenv != nil {
-		return c.opts.Deps.Getenv
+func (env *runEnv) getenv() func(string) string {
+	if env.opts.Deps.Getenv != nil {
+		return env.opts.Deps.Getenv
 	}
 
 	return os.Getenv

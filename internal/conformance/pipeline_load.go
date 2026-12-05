@@ -151,7 +151,7 @@ func (c *checker) loadInputs(ctx context.Context, wspace *workspace.Workspace, s
 		// Baseline and waivers are loaded before any query, so an invalid file stops the run early.
 		func() error { return c.loadExceptions(wspace, inp) },
 		// A scoped waiver counts only when its approver is verified at the trust anchor.
-		func() error { return c.verifyScopedWaivers(ctx, wspace, inp) },
+		func() error { return c.runScopedWaiverPhase(ctx, wspace, inp) },
 	}
 
 	for _, step := range steps {

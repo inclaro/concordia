@@ -188,12 +188,12 @@ func SelectEnvironments(wspace *workspace.Workspace, ids []string) (RunEnvironme
 }
 
 //nolint:ireturn // a factory for the replaceable git port.
-func (c *checker) newGit(root string) workspace.GitPort {
+func (env *runEnv) newGit(root string) workspace.GitPort {
 	switch {
-	case c.opts.Deps.Git != nil:
-		return c.opts.Deps.Git
-	case c.opts.Deps.CreateGit != nil:
-		return c.opts.Deps.CreateGit(root)
+	case env.opts.Deps.Git != nil:
+		return env.opts.Deps.Git
+	case env.opts.Deps.CreateGit != nil:
+		return env.opts.Deps.CreateGit(root)
 	default:
 		return workspace.NewCliGit(root)
 	}

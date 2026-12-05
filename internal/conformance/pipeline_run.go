@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/inclaro/concordia/internal/assessment"
 	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/clock"
 	"github.com/inclaro/concordia/internal/deployment"
@@ -19,6 +20,34 @@ import (
 	"github.com/inclaro/concordia/internal/policy"
 	"github.com/inclaro/concordia/internal/workspace"
 )
+
+func (c *checker) loadAnchorPhase(ctx context.Context, wspace *workspace.Workspace) *assessment.Anchor {
+	c.anchorOut = readRunAnchor(ctx, &c.runEnv, anchorIn{workspace: wspace, cached: c.anchor})
+
+	return c.anchor
+}
+
+func (c *checker) runScopedWaiverPhase(ctx context.Context, wspace *workspace.Workspace, inp *inputs) error {
+	options := &WaiverVerifyOptions{
+		Workspace: wspace, Git: c.newGit(wspace.Root), Getenv: c.getenv(), Offline: c.opts.Env.Offline,
+	}
+	if slices.ContainsFunc(inp.waivers, func(w exceptions.Waiver) bool { return w.IsScoped() }) {
+		options.Anchor = c.loadAnchorPhase(ctx, wspace)
+	}
+
+	out, diagnostics, err := verifyScopedWaivers(ctx, scopedWaiversIn{
+		options: options, register: inp.waiversPath, waivers: inp.waivers,
+	})
+	c.diags = append(c.diags, diagnostics...)
+
+	if err != nil {
+		return err
+	}
+
+	inp.scoped = out.scoped
+
+	return nil
+}
 
 // runDecisionPhase loads governance before rule evaluation. Its diagnostics are
 // merged after views, where they have always appeared in the run.

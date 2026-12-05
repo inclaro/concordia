@@ -9,6 +9,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/assessment"
 	"github.com/inclaro/concordia/internal/canonjson"
+	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/exceptions"
 	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/redact"
@@ -107,52 +108,54 @@ type scopedState struct {
 	evidence      map[string][]exceptions.EvidenceResult
 }
 
+type scopedWaiversIn struct {
+	options  *WaiverVerifyOptions
+	register string
+	waivers  []exceptions.Waiver
+}
+
+type scopedWaiversOut struct {
+	scoped *scopedState
+}
+
 // verifyScopedWaivers verifies the approver of each scoped waiver and resolves its compensating evidence before the
 // dispositions are applied. A failed verification is the warning CO-EXC-009, and an evidence problem is the warning
 // CO-EXC-011. It does nothing when the register has no scoped waiver.
-func (c *checker) verifyScopedWaivers(ctx context.Context, wspace *workspace.Workspace, inp *inputs) error {
-	opts := &WaiverVerifyOptions{
-		Workspace: wspace, Git: c.newGit(wspace.Root), Getenv: c.getenv(), Offline: c.opts.Env.Offline,
-	}
-
-	if slices.ContainsFunc(inp.waivers, func(w exceptions.Waiver) bool { return w.IsScoped() }) {
-		opts.Anchor = c.reviewAnchor(ctx, wspace)
-	}
-
-	results, err := VerifyScopedWaivers(ctx, opts, inp.waiversPath, inp.waivers)
+func verifyScopedWaivers(ctx context.Context, input scopedWaiversIn) (scopedWaiversOut, []diag.Diagnostic, error) {
+	results, err := VerifyScopedWaivers(ctx, input.options, input.register, input.waivers)
 	if err != nil {
-		return err
+		return scopedWaiversOut{}, nil, err
 	}
 
 	if len(results) == 0 {
-		return nil
+		return scopedWaiversOut{}, nil, nil
 	}
 
 	state := &scopedState{verifications: make(map[string]exceptions.Verification, len(results)), evidence: map[string][]exceptions.EvidenceResult{}}
+
+	var diagnostics []diag.Diagnostic
 
 	for i := range results {
 		state.verifications[results[i].WaiverID] = results[i]
 
 		if d := results[i].Diagnostic; d != nil {
-			c.diags = append(c.diags, *d)
+			diagnostics = append(diagnostics, *d)
 		}
 	}
 
-	for i := range inp.waivers {
-		entry := &inp.waivers[i]
+	for i := range input.waivers {
+		entry := &input.waivers[i]
 		if !entry.IsScoped() {
 			continue
 		}
 
-		found, warnings := exceptions.ResolveEvidence(wspace.Root, entry)
+		found, warnings := exceptions.ResolveEvidence(input.options.Workspace.Root, entry)
 		state.evidence[entry.ID] = found
 
-		c.diags = append(c.diags, warnings...)
+		diagnostics = append(diagnostics, warnings...)
 	}
 
-	inp.scoped = state
-
-	return nil
+	return scopedWaiversOut{scoped: state}, diagnostics, nil
 }
 
 // applicable gives the waivers that may be applied: every finding waiver, and the scoped waivers whose approver

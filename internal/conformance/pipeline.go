@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/inclaro/concordia/internal/assessment"
 	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/clock"
@@ -290,6 +289,7 @@ type runEnv struct {
 type checker struct {
 	runEnv
 	decisionsOut
+	anchorOut
 	// viewInput is the state for the view checks, set with CheckOptions.KeepViewInput or when the run evaluates views.
 	viewInput *ViewInput
 	// views are the results of the view checks and structurizr is the CLI version that verified an export.
@@ -297,8 +297,6 @@ type checker struct {
 	structurizr string
 	// review is the result of the review-currency hook; nil when the run did not evaluate assessments.
 	review *reviewRun
-	// anchor is the trust anchor, read once per run (see reviewAnchor).
-	anchor *assessment.Anchor
 	// external is the assurance evidence of the run: the results of the rules of the families `effective-access`,
 	// `check-result`, and `assurance-claim`, and the verdicts of the checks of the controls (see external.go). nil: the
 	// workspace has no `assurance` key, so those rules are `unknown` and every check has no result.
