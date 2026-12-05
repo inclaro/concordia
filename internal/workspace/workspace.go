@@ -413,12 +413,12 @@ func loadBytes(path, abs string, data []byte, profile string) (*Workspace, error
 		return nil, err
 	}
 
-	if err := checkProjectNames(root, path); err != nil {
+	merged, err := mergeProfile(root, profile, path)
+	if err != nil {
 		return nil, err
 	}
 
-	merged, err := mergeProfile(root, profile, path)
-	if err != nil {
+	if err := checkProjectNames(merged, path); err != nil {
 		return nil, err
 	}
 
@@ -583,8 +583,13 @@ func validate(root object, path string) *diag.Error {
 // profile), else CO-WRK-002. Both have exit code 2.
 func assuranceSchemaCode(errs []jsonschema.Error) string {
 	for _, schemaErr := range errs {
-		pointer := schemaErr.InstancePath
-		inAssurance := strings.HasPrefix(pointer, "/assurance") || (strings.HasPrefix(pointer, "/profiles/") && strings.Contains(pointer, "/assurance"))
+		segments := strings.Split(strings.TrimPrefix(schemaErr.InstancePath, "/"), "/")
+		for i, segment := range segments {
+			segments[i] = strings.ReplaceAll(strings.ReplaceAll(segment, "~1", "/"), "~0", "~")
+		}
+
+		inAssurance := segments[0] == "assurance" ||
+			(len(segments) >= 3 && segments[0] == "profiles" && segments[2] == "assurance")
 
 		if !inAssurance {
 			return diag.WRK002

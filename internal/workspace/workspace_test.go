@@ -221,6 +221,65 @@ func TestLoadDuplicateProjectNameGivesWRK002(t *testing.T) {
 	expectContains(t, "message", de.Diagnostic.Message, "appears two times")
 }
 
+func TestLoadDuplicateProfileProjectsGivesWRK002(t *testing.T) {
+	t.Parallel()
+
+	text := "observation:\n  projects:\n    - name: a\nprofiles:\n  ci:\n    observation:\n      projects:\n        - name: a\n        - name: a\n"
+	_, err := workspace.Load(writeWorkspace(t, text), "ci")
+	de := failure(t, err)
+	expectInvalidInputCode(t, de, codeWRK002)
+	expectContains(t, "message", de.Diagnostic.Message, "appears two times")
+}
+
+func TestLoadSchemaCodeUsesAssurancePathSegments(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		text string
+		code string
+	}{
+		{
+			name: "profile named assurance",
+			text: "profiles:\n  assurance:\n    observation:\n      projects: invalid\n",
+			code: codeWRK002,
+		},
+		{
+			name: "root assurance",
+			text: "assurance:\n  x: invalid\n",
+			code: "CO-PRV-001",
+		},
+		{
+			name: "escaped slash in profile name",
+			text: "profiles:\n  a/assurance:\n    observation:\n      projects: invalid\n",
+			code: codeWRK002,
+		},
+		{
+			name: "escaped tilde and slash in profile name",
+			text: "profiles:\n  a~1/assurance:\n    observation:\n      projects: invalid\n",
+			code: codeWRK002,
+		},
+		{
+			name: "assurance inside escaped profile",
+			text: "profiles:\n  a~/b:\n    assurance:\n      x: invalid\n",
+			code: "CO-PRV-001",
+		},
+		{
+			name: "assurance prefix is not assurance",
+			text: "profiles:\n  ci:\n    assuranceOther: invalid\n",
+			code: codeWRK002,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			text := "observation:\n  projects:\n    - name: a\n" + tt.text
+			expectInvalidInputCode(t, loadFailure(t, text), tt.code)
+		})
+	}
+}
+
 func TestLoadYAMLSyntaxErrorGivesWRK002WithLine(t *testing.T) {
 	t.Parallel()
 
