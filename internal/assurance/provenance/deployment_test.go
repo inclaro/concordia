@@ -472,6 +472,40 @@ func TestSucceededNeedsAnAdmissibleSucceededRecord(t *testing.T) {
 	}
 }
 
+func TestDeploymentSucceededCountsOnlyRejectedRecords(t *testing.T) {
+	t.Parallel()
+
+	occ := occurrence(t, "registry.example/shop:1.4")
+	evidence := provenance.Evidence{
+		Records: []provenance.Record{
+			record(t, &recordSpec{path: "record.json", environment: "staging"}),
+		},
+		Observations: []provenance.Observation{
+			observation(t, &recordSpec{path: "observation-a.json", environment: "staging"}),
+			observation(t, &recordSpec{path: "observation-b.json", environment: "staging"}),
+		},
+	}
+
+	got := provenance.Deployment(&occ, &evidence)
+	if got.DeploymentSucceeded.Verdict != provenance.VerdictUnknown {
+		t.Errorf("verdict = %s, want unknown", got.DeploymentSucceeded.Verdict)
+	}
+
+	const want = "no admissible deployment record for this workload container (1 statement not admissible)"
+	if got.DeploymentSucceeded.Detail != want {
+		t.Errorf("detail = %q, want %q", got.DeploymentSucceeded.Detail, want)
+	}
+
+	paths := make([]string, 0, len(got.Rejected))
+	for _, rejected := range got.Rejected {
+		paths = append(paths, rejected.Path)
+	}
+
+	if !slices.Equal(paths, []string{"observation-a.json", "observation-b.json", "record.json"}) {
+		t.Errorf("rejected paths = %v", paths)
+	}
+}
+
 func TestRecordForAnotherEnvironmentIsInadmissibleAndListed(t *testing.T) {
 	t.Parallel()
 

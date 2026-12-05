@@ -207,7 +207,7 @@ func Deployment(occ *render.ContainerOccurrence, evidence *Evidence) DeploymentR
 
 	return DeploymentResult{
 		Occurrence:          RefOf(occ),
-		DeploymentSucceeded: succeeded(latestRecords, len(rejected)),
+		DeploymentSucceeded: succeeded(latestRecords, len(rejectedRecords)),
 		DeployedDigest:      deployedDigest(occ, latestRecords),
 		RuntimeDrift:        runtimeDrift(occ, latestRecords, latestObservations),
 		Rejected:            rejected,
