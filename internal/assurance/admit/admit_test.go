@@ -68,8 +68,11 @@ func TestAdmitEachReasonAlone(t *testing.T) {
 			in.Verification = statement.Verification{Signature: statement.SignatureUnavailable, Subject: statement.SubjectUnchecked}
 		}, []assurance.Detail{assurance.DetailOfflineVerificationUnavailable}},
 		{"different revision", func(in *admit.Input) { in.Facts.Revision = "def" }, []assurance.Detail{assurance.DetailDifferentRevision}},
+		{"missing context revision", func(in *admit.Input) { in.Context.Revision = "" }, []assurance.Detail{assurance.MissingField("revision")}},
 		{"different environment", func(in *admit.Input) { in.Facts.Environment = "staging" }, []assurance.Detail{assurance.DetailDifferentEnvironment}},
 		{"stale", func(in *admit.Input) { in.Facts.Time = now.Add(-15 * 24 * time.Hour) }, []assurance.Detail{assurance.DetailStale}},
+		{"missing context clock", func(in *admit.Input) { in.Context.Now = time.Time{} }, []assurance.Detail{assurance.MissingField("now")}},
+		{"future statement time", func(in *admit.Input) { in.Facts.Time = now.Add(time.Hour) }, []assurance.Detail{assurance.DetailStale}},
 		{"failed run", func(in *admit.Input) { in.Facts.FailedRun = true }, []assurance.Detail{assurance.DetailFailedRun}},
 		{"invalid outcome", func(in *admit.Input) { in.Facts.InvalidOutcome = true }, []assurance.Detail{assurance.DetailInvalidOutcome}},
 		{"uncommitted changes", func(in *admit.Input) { in.Context.DirtyTree = true }, []assurance.Detail{assurance.DetailSubjectNotEvaluatedState}},
@@ -207,7 +210,7 @@ func TestAdmitTakesTheTimeFromTheContext(t *testing.T) {
 		0:                    true,
 		3 * 24 * time.Hour:   true,
 		5 * 24 * time.Hour:   false,
-		-20 * 24 * time.Hour: true, // an evaluation time before the statement is not stale
+		-20 * 24 * time.Hour: false,
 	} {
 		in.Context.Now = now.Add(offset)
 
@@ -226,15 +229,15 @@ func TestAdmitTakesTheTimeFromTheContext(t *testing.T) {
 	}
 }
 
-func TestAdmitDoesNotCheckWhatTheContextOrTheStatementDoesNotState(t *testing.T) {
+func TestAdmitAllowsUnspecifiedEnvironmentAndRevisionlessStatements(t *testing.T) {
 	t.Parallel()
 
 	in := good()
 	in.Context.Environment, in.Context.Revision = "", ""
-	in.Facts.Environment, in.Facts.Revision = "staging", "def"
+	in.Facts.Environment, in.Facts.Revision = "staging", ""
 
 	if got := admit.Admit(&in); !got.Admissible {
-		t.Errorf("no obligation environment or revision: details = %v", got.Details)
+		t.Errorf("no obligation environment or statement revision: details = %v", got.Details)
 	}
 
 	// A statement with no revision (provenance, records) does not fail for a dirty tree.
