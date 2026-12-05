@@ -3,8 +3,10 @@ package conformance
 import (
 	"context"
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/inclaro/concordia/internal/assessment"
 	"github.com/inclaro/concordia/internal/deployment"
@@ -66,7 +68,7 @@ func governanceState(wspace *workspace.Workspace) impact.GovernanceState {
 	state := impact.GovernanceState{Rules: []impact.RuleSetting{}, Enforcement: []impact.EnforcementSetting{}, Authorities: []impact.AuthoritySetting{}}
 
 	for i := range wspace.Policies.Packs {
-		if use := &wspace.Policies.Packs[i]; use.Use == reviewPackUse {
+		if use := &wspace.Policies.Packs[i]; isReviewPackUse(use.Use) {
 			state.Rules = append(state.Rules, reviewRuleSettings(wspace, use)...)
 		}
 	}
@@ -84,6 +86,17 @@ func governanceState(wspace *workspace.Workspace) impact.GovernanceState {
 	}
 
 	return state
+}
+
+func isReviewPackUse(use string) bool {
+	if use == reviewPackUse {
+		return true
+	}
+
+	name := path.Base(use)
+
+	return path.Dir(use) == "policies/vendor" &&
+		strings.HasPrefix(name, "review-currency@") && strings.HasSuffix(name, ".policy.yaml")
 }
 
 func enforcementSettingOf(e *workspace.EnforcementEntry) impact.EnforcementSetting {

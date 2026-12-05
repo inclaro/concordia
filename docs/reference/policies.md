@@ -510,6 +510,8 @@ Enable the pack with `policies.packs: [{use: builtin:review-currency}]`. The pac
 | `completeness` | `any`, `partial`, `complete` | Only in a typed rule. The coverage of the predicate that an absence needs, and that a pass needs when `passCompleteness` is not set. Default `complete`. |
 | `passCompleteness` | `any`, `partial`, `complete` | Only in a typed rule. The coverage of the predicate that a pass needs, while `completeness` stays what an absence needs. Default: the value of `completeness`. See [pass and absence](#pass-and-absence-completeness-and-passcompleteness). |
 
+A higher `minimumConfidence` needs evidence that is more certain. A violation with less confidence is reported as `unknown`. Governance compares a higher value as stricter.
+
 Effective values come from the first source that sets them. Defaults: `minimumConfidence: syntactic`, `minimumCoverage: 0.95`, `onUnknown: fail`. A workspace [rule override](workspace.md) can set `edgeKinds`, `coverage.bytes` and `coverage.supportedLanguages`; its value replaces the value of the rule.
 
 | Setting | Order (first wins) |

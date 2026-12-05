@@ -128,6 +128,8 @@ Besides rule verdicts, each pair of nodes is reconciled between model and code:
 |`contradiction`|observed in a way the model forbids|
 |`unknown`|not enough evidence to classify|
 
+A pair is `conforming` when a declared relationship between the two nodes allows one or more of its observed edge kinds. A pair is a `contradiction` only when no observed edge kind is allowed. The `declaredOnly` rules report each edge kind that is not allowed.
+
 Read these as drift indicators. They show where the model and code have moved apart, even where no rule is broken, and they feed the status tags in [diagrams](../how-to/render-diagrams.md).
 
 ## Related
