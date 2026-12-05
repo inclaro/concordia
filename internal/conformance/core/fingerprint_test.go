@@ -1,4 +1,4 @@
-package conformance_test
+package core_test
 
 import (
 	"bytes"
@@ -7,10 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/inclaro/concordia/internal/conformance"
+	"github.com/inclaro/concordia/internal/conformance/core"
+	"github.com/inclaro/concordia/internal/testutil"
 )
-
-const updateGoldenEnv = "CONCORDIA_UPDATE_GOLDEN"
 
 type vector struct {
 	Fn     string          `json:"fn"`
@@ -19,7 +18,7 @@ type vector struct {
 }
 
 func fingerprintGolden() string {
-	return filepath.Join("..", "..", "test", "golden", "fingerprints.json")
+	return filepath.Join("..", "..", "..", "test", "golden", "fingerprints.json")
 }
 
 // TestFingerprintVectors checks that every stored input gives its stored fingerprint.
@@ -42,28 +41,8 @@ func TestFingerprintVectors(t *testing.T) {
 		t.Fatalf("expected at least 6 vectors, got %d", len(vectors))
 	}
 
-	if os.Getenv(updateGoldenEnv) != "" {
-		stored := make([]map[string]any, len(vectors))
-
-		for i := range vectors {
-			vectors[i].Result = runVector(t, vectors[i])
-			// A map encodes its keys sorted: fn, input, result.
-			stored[i] = map[string]any{"fn": vectors[i].Fn, "input": vectors[i].Input, "result": vectors[i].Result}
-		}
-
-		var out bytes.Buffer
-
-		enc := json.NewEncoder(&out)
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-
-		if err := enc.Encode(stored); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := os.WriteFile(fingerprintGolden(), out.Bytes(), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if os.Getenv(testutil.UpdateGoldenEnv) != "" {
+		updateFingerprintVectors(t, vectors)
 
 		return
 	}
@@ -73,6 +52,32 @@ func TestFingerprintVectors(t *testing.T) {
 		if got != v.Result {
 			t.Errorf("vector %d (%s %s): got %s, want %s", i, v.Fn, v.Input, got, v.Result)
 		}
+	}
+}
+
+func updateFingerprintVectors(t *testing.T, vectors []vector) {
+	t.Helper()
+
+	stored := make([]map[string]any, len(vectors))
+
+	for i := range vectors {
+		vectors[i].Result = runVector(t, vectors[i])
+		// A map encodes its keys sorted: fn, input, result.
+		stored[i] = map[string]any{"fn": vectors[i].Fn, "input": vectors[i].Input, "result": vectors[i].Result}
+	}
+
+	var out bytes.Buffer
+
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+
+	if err := enc.Encode(stored); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(fingerprintGolden(), out.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -86,7 +91,7 @@ type fingerprintInput struct {
 	NormalizedRepositoryPath string `json:"normalizedRepositoryPath"`
 }
 
-func (in *fingerprintInput) parts() conformance.Parts { return conformance.Parts(*in) }
+func (in *fingerprintInput) parts() core.Parts { return core.Parts(*in) }
 
 func runVector(t *testing.T, v vector) string {
 	t.Helper()
@@ -94,20 +99,18 @@ func runVector(t *testing.T, v vector) string {
 	switch v.Fn {
 	case "fingerprint":
 		var in fingerprintInput
+		testutil.DecodeJSON(t, v.Input, &in)
 
-		decode(t, v.Input, &in)
-
-		return conformance.Fingerprint(in.parts())
+		return core.Fingerprint(in.parts())
 	case "typedFingerprint":
 		var in struct {
 			fingerprintInput
 			Environment string `json:"environment"`
 			Occurrence  string `json:"occurrence"`
 		}
+		testutil.DecodeJSON(t, v.Input, &in)
 
-		decode(t, v.Input, &in)
-
-		return conformance.TypedFingerprint(&conformance.TypedParts{
+		return core.TypedFingerprint(&core.TypedParts{
 			Parts: in.parts(), Environment: in.Environment, Occurrence: in.Occurrence,
 		})
 	case "cycleFingerprint":
@@ -115,10 +118,9 @@ func runVector(t *testing.T, v vector) string {
 			RuleID   string   `json:"ruleId"`
 			CycleIDs []string `json:"cycleIds"`
 		}
+		testutil.DecodeJSON(t, v.Input, &in)
 
-		decode(t, v.Input, &in)
-
-		return conformance.CycleFingerprint(in.RuleID, in.CycleIDs)
+		return core.CycleFingerprint(in.RuleID, in.CycleIDs)
 	case "unobservedFingerprint":
 		var in struct {
 			RuleID         string   `json:"ruleId"`
@@ -126,10 +128,9 @@ func runVector(t *testing.T, v vector) string {
 			RelationshipID string   `json:"relationshipId"`
 			TargetIDs      []string `json:"targetIds"`
 		}
+		testutil.DecodeJSON(t, v.Input, &in)
 
-		decode(t, v.Input, &in)
-
-		return conformance.UnobservedFingerprint(in.RuleID, in.SourceID, in.TargetIDs, in.RelationshipID)
+		return core.UnobservedFingerprint(in.RuleID, in.SourceID, in.TargetIDs, in.RelationshipID)
 	default:
 		t.Fatalf("unknown vector function %q", v.Fn)
 
@@ -137,17 +138,9 @@ func runVector(t *testing.T, v vector) string {
 	}
 }
 
-func decode(t *testing.T, raw json.RawMessage, into any) {
-	t.Helper()
-
-	if err := json.Unmarshal(raw, into); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func typedParts(env, occurrence string) *conformance.TypedParts {
-	return &conformance.TypedParts{
-		Parts: conformance.Parts{
+func typedParts(env, occurrence string) *core.TypedParts {
+	return &core.TypedParts{
+		Parts: core.Parts{
 			RuleID: "CO-POL-020", SourceArchitectureID: "a", TargetArchitectureID: "b", CanonicalEdgeKind: "routes-to",
 			SourceQualifiedName: "q1", TargetQualifiedName: "q2", NormalizedRepositoryPath: "k8s/ingress.yaml",
 		},
@@ -158,14 +151,14 @@ func typedParts(env, occurrence string) *conformance.TypedParts {
 func TestTypedFingerprintSeparatesEnvironments(t *testing.T) {
 	t.Parallel()
 
-	staging := conformance.TypedFingerprint(typedParts("staging", ""))
-	production := conformance.TypedFingerprint(typedParts("production", ""))
+	staging := core.TypedFingerprint(typedParts("staging", ""))
+	production := core.TypedFingerprint(typedParts("production", ""))
 
 	if staging == production {
 		t.Fatalf("one fingerprint %s for two environments", staging)
 	}
 
-	if again := conformance.TypedFingerprint(typedParts("staging", "")); again != staging {
+	if again := core.TypedFingerprint(typedParts("staging", "")); again != staging {
 		t.Fatalf("fingerprint is not stable: %s vs %s", again, staging)
 	}
 }
@@ -173,8 +166,8 @@ func TestTypedFingerprintSeparatesEnvironments(t *testing.T) {
 func TestTypedFingerprintSeparatesOccurrences(t *testing.T) {
 	t.Parallel()
 
-	api := conformance.TypedFingerprint(typedParts("production", "container=api"))
-	worker := conformance.TypedFingerprint(typedParts("production", "container=worker"))
+	api := core.TypedFingerprint(typedParts("production", "container=api"))
+	worker := core.TypedFingerprint(typedParts("production", "container=worker"))
 
 	if api == worker {
 		t.Fatalf("one fingerprint %s for two occurrences", api)
@@ -185,8 +178,8 @@ func TestFingerprintsCarryAVersionTagAndDiffer(t *testing.T) {
 	t.Parallel()
 
 	parts := typedParts("", "")
-	plain := conformance.Fingerprint(parts.Parts)
-	typed := conformance.TypedFingerprint(parts)
+	plain := core.Fingerprint(parts.Parts)
+	typed := core.TypedFingerprint(parts)
 
 	if plain == typed {
 		t.Fatal("a typed finding with no environment and no occurrence has the fingerprint of an untyped finding")
@@ -200,7 +193,7 @@ func TestFingerprintUsesSemanticKind(t *testing.T) {
 	other := parts
 	other.CanonicalEdgeKind = "uses-image"
 
-	if conformance.Fingerprint(parts) == conformance.Fingerprint(other) {
+	if core.Fingerprint(parts) == core.Fingerprint(other) {
 		t.Fatal("two semantic kinds give one fingerprint")
 	}
 }

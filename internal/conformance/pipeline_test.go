@@ -351,6 +351,5 @@ func TestComputeExitCodeOrder(t *testing.T) {
 
 func readJSON(t *testing.T, path string, into any) {
 	t.Helper()
-
-	decode(t, []byte(testutil.ReadFile(t, path)), into)
+	testutil.DecodeJSON(t, []byte(testutil.ReadFile(t, path)), into)
 }

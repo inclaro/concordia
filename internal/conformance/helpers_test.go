@@ -60,30 +60,6 @@ func edgeOf(from, to *observation.ObservedNode, kind observation.CanonicalEdgeKi
 	}
 }
 
-func plan(predicate policy.Predicate, edit func(*policy.RulePlan)) policy.RulePlan { //nolint:gocritic // a test helper; the predicate is a small literal.
-	p := policy.RulePlan{
-		RuleID:   "R-1",
-		Name:     "rule",
-		Severity: policy.SeverityError,
-		Pack:     policy.PackRef{ID: "p", Version: "1"},
-		Subjects: []string{},
-		Targets:  []string{},
-		Traversal: policy.Traversal{
-			EdgeKinds:    []observation.CanonicalEdgeKind{observation.KindImports, observation.KindCalls},
-			MinimumDepth: 1, MaximumDepth: 1, Direction: "outbound",
-		},
-		Predicate:            predicate,
-		EvidenceRequirements: policy.EvidenceRequirements{MinimumConfidence: observation.ConfidenceSyntactic, MinimumCoverage: 0.9, OnUnknown: policy.UnknownFail},
-		UnsupportedEdgeKinds: []observation.CanonicalEdgeKind{},
-		Aggregation:          "edge",
-	}
-	if edit != nil {
-		edit(&p)
-	}
-
-	return p
-}
-
 var roots = map[string][]string{
 	"billing":     {"services/billing/**"},
 	"fulfillment": {"services/fulfillment/**", "packages/fulfillment-contract/**"},

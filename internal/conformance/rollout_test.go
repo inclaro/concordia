@@ -9,6 +9,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 func rolloutRow(t *testing.T, report *conformance.RolloutReport, family, environment string) *conformance.RolloutFamily {
@@ -146,7 +147,7 @@ func TestRolloutReportGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if os.Getenv(updateGoldenEnv) != "" {
+	if os.Getenv(testutil.UpdateGoldenEnv) != "" {
 		writeRolloutGolden(t, got)
 
 		return
@@ -158,7 +159,7 @@ func TestRolloutReportGolden(t *testing.T) {
 	}
 
 	if !bytes.Equal(got, want) {
-		t.Errorf("the rollout report differs from %s; run with %s=1 after a deliberate change\ngot:\n%s", rolloutGolden(), updateGoldenEnv, got)
+		t.Errorf("the rollout report differs from %s; run with %s=1 after a deliberate change\ngot:\n%s", rolloutGolden(), testutil.UpdateGoldenEnv, got)
 	}
 }
 

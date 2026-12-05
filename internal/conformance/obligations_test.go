@@ -12,6 +12,7 @@ import (
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -61,26 +62,6 @@ func fact(kind observation.CanonicalEdgeKind, from, to string, edit func(*observ
 	return e
 }
 
-// records makes a coverage record of the family of each kind in the project and in both environments.
-func records(status observation.CoverageStatus, kinds ...observation.CanonicalEdgeKind) []observation.PredicateCoverage {
-	out := make([]observation.PredicateCoverage, 0, 3*len(kinds))
-
-	for _, kind := range kinds {
-		family, _ := observation.FamilyForKind(kind)
-
-		for _, scope := range []observation.CoverageScope{{Project: "p"}, {Environment: "production"}, {Environment: "staging"}} {
-			rec := observation.PredicateCoverage{Predicate: family, Scope: scope, Status: status, LossModes: []observation.LossMode{}, Reasons: []string{}}
-			if status != observation.CoverageComplete {
-				rec.Reasons = []string{"test: " + string(status)}
-			}
-
-			out = append(out, rec)
-		}
-	}
-
-	return out
-}
-
 type world struct { //nolint:govet // a test fixture: the fields are grouped by meaning.
 	nodes  map[string]observation.ObservedNode
 	bound  map[string][]string
@@ -98,7 +79,7 @@ type world struct { //nolint:govet // a test fixture: the fields are grouped by 
 // newWorld has the environments production and staging, complete coverage of the kinds, and no entity.
 func newWorld(kinds ...observation.CanonicalEdgeKind) *world {
 	w := &world{nodes: map[string]observation.ObservedNode{}, bound: map[string][]string{}, model: typedModel(), loaded: &binding.Loaded{}}
-	w.scope = conformance.ScopeContext{Projects: []string{"p"}, Predicates: records(observation.CoverageComplete, kinds...)}
+	w.scope = conformance.ScopeContext{Projects: []string{"p"}, Predicates: testutil.CoverageRecords(observation.CoverageComplete, kinds...)}
 	w.typed = conformance.TypedContext{
 		Workspace: &workspace.Workspace{Environments: []workspace.Environment{
 			{ID: "production", Sources: []string{"k8s/production/**"}}, {ID: "staging", Sources: []string{"k8s/staging/**"}},
@@ -131,26 +112,6 @@ func (w *world) evaluate() conformance.EvaluateOutput {
 			Model: w.model, BindingSet: w.set, Evidence: conformance.EvidenceSet{Nodes: w.nodes, Edges: w.edges},
 			BindingRootsByNode: map[string][]string{},
 		},
-	})
-}
-
-// typedRule makes a typed plan with the compiled defaults of the obligation block.
-func typedRule(id string, subjects []string, typ policy.ObligationType, kind observation.CanonicalEdgeKind, dir policy.RelationDirection, edit func(*policy.ObligationSpec)) policy.RulePlan {
-	spec := &policy.ObligationSpec{
-		Type: typ, Multiplicity: policy.DefaultMultiplicity, MinimumResolution: policy.DefaultMinimumResolution,
-		Completeness: policy.DefaultCompleteness, Roles: policy.DefaultEvidenceRoles(),
-		Relation: policy.RelationSpec{Kind: kind, Direction: dir, Target: []string{}},
-		Scope:    policy.ObligationScope{Environments: []string{"production"}, Repositories: []string{}},
-	}
-
-	if edit != nil {
-		edit(spec)
-	}
-
-	return plan(policy.Predicate{Family: policy.FamilyTyped}, func(p *policy.RulePlan) {
-		p.RuleID, p.Subjects, p.Targets, p.Obligation = id, subjects, spec.Relation.Target, spec
-		p.Traversal.EdgeKinds = []observation.CanonicalEdgeKind{kind}
-		p.Enforcement = policy.EnforcementMandatory
 	})
 }
 
@@ -210,13 +171,12 @@ func occurrenceOfClass(t *testing.T, o *conformance.ObligationResult, class conf
 
 // usesImageRule makes the rule T-1: each workload of billing uses an image.
 func usesImageRule(edit func(*policy.ObligationSpec)) policy.RulePlan {
-	return typedRule("T-1", []string{"billing"}, policy.ObligationRequired, observation.KindUsesImage, policy.DirectionFromWorkload, edit)
+	return testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, edit)
 }
 
 // allEnvironmentsRule makes a required uses-image rule that is not limited to an environment.
 func allEnvironmentsRule(id string, subjects ...string) policy.RulePlan {
-	return typedRule(id, subjects, policy.ObligationRequired, observation.KindUsesImage, policy.DirectionFromWorkload,
-		func(s *policy.ObligationSpec) { s.Scope.Environments = []string{} })
+	return testutil.TypedRulePlan(id, subjects, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, func(s *policy.ObligationSpec) { s.Scope.Environments = []string{} })
 }
 
 // billingImageNode is the image that the workloads of billing use.
@@ -385,9 +345,8 @@ func TestEmptyGraphKeepsEveryObligation(t *testing.T) { // POL-03
 			t.Parallel()
 
 			w := newWorld()
-			w.scope.Predicates = records(tc.status, observation.KindUsesImage)
-			w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing", "ledger"}, policy.ObligationRequired, observation.KindUsesImage,
-				policy.DirectionFromWorkload, nil)}
+			w.scope.Predicates = testutil.CoverageRecords(tc.status, observation.KindUsesImage)
+			w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing", "ledger"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, nil)}
 
 			out := w.evaluate()
 			rule := typedRuleResult(t, &out, "T-1")
@@ -502,8 +461,7 @@ func TestUndeclaredScopeEnvironmentIsUnknownNeverNotApplicable(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(observation.KindUsesImage)
-	w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing"}, policy.ObligationRequired, observation.KindUsesImage,
-		policy.DirectionFromWorkload, func(s *policy.ObligationSpec) { s.Scope.Environments = []string{"qa"} })}
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, func(s *policy.ObligationSpec) { s.Scope.Environments = []string{"qa"} })}
 
 	requireUnknown(t, w.billingObligation(t, "qa"), conformance.ReasonEnvironmentUnresolved)
 }

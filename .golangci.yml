@@ -8,6 +8,7 @@ linters:
     - decorder
     - containedctx
     - contextcheck
+    - depguard
     - dogsled
     - dupl
     - errcheck
@@ -60,6 +61,45 @@ linters:
     - perfsprint
     - protogetter
   settings:
+    depguard:
+      rules:
+        conformance-no-parent:
+          list-mode: lax
+          files:
+            - "**/internal/conformance/core/**"
+            - "**/internal/conformance/obligations/**"
+            - "**/internal/conformance/assurance/**"
+            - "**/internal/conformance/review/**"
+          deny:
+            - pkg: github.com/inclaro/concordia/internal/conformance$
+              desc: Conformance engines must receive orchestration inputs rather than import the pipeline.
+        conformance-core:
+          list-mode: lax
+          files:
+            - "**/internal/conformance/core/**"
+          deny:
+            - pkg: github.com/inclaro/concordia/internal/conformance/obligations
+              desc: Shared contracts must not depend on domain engines.
+            - pkg: github.com/inclaro/concordia/internal/conformance/assurance
+              desc: Shared contracts must not depend on domain engines.
+            - pkg: github.com/inclaro/concordia/internal/conformance/review
+              desc: Shared contracts must not depend on domain engines.
+        conformance-obligations:
+          list-mode: lax
+          files:
+            - "**/internal/conformance/obligations/**"
+          deny:
+            - pkg: github.com/inclaro/concordia/internal/conformance/assurance
+              desc: Obligations must not depend on assurance or review engines.
+            - pkg: github.com/inclaro/concordia/internal/conformance/review
+              desc: Obligations must not depend on assurance or review engines.
+        conformance-assurance:
+          list-mode: lax
+          files:
+            - "**/internal/conformance/assurance/**"
+          deny:
+            - pkg: github.com/inclaro/concordia/internal/conformance/review
+              desc: Assurance must not depend on the review engine.
     errcheck:
       check-type-assertions: true
     goconst:

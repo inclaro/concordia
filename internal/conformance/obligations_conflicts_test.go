@@ -9,15 +9,13 @@ import (
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 // ---- 10.6: conflicts in the pipeline ----
 
 func conflictPlans() []policy.RulePlan {
-	return []policy.RulePlan{
-		typedRule("A-require", []string{"billing"}, policy.ObligationRequired, observation.KindRoutesTo, policy.DirectionToSubject, nil),
-		typedRule("B-forbid", []string{"billing"}, policy.ObligationForbidden, observation.KindRoutesTo, policy.DirectionToSubject, nil),
-	}
+	return []policy.RulePlan{testutil.TypedRulePlan("A-require", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindRoutesTo, Direction: policy.DirectionToSubject}}, nil), testutil.TypedRulePlan("B-forbid", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationForbidden, Relation: policy.RelationSpec{Kind: observation.KindRoutesTo, Direction: policy.DirectionToSubject}}, nil)}
 }
 
 func TestContradictingRulesStopTheRun(t *testing.T) { // POL-05

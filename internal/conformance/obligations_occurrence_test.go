@@ -9,6 +9,7 @@ import (
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 // ---- 10.4: per-occurrence evaluation ----
@@ -207,7 +208,7 @@ func TestMinimumResolutionAndCompleteness(t *testing.T) {
 
 			w := singleReplicaWorld(tc.edit)
 			if tc.partial {
-				w.scope.Predicates = records(observation.CoveragePartial, observation.KindUsesImage)
+				w.scope.Predicates = testutil.CoverageRecords(observation.CoveragePartial, observation.KindUsesImage)
 			}
 
 			w.plans = []policy.RulePlan{usesImageRule(tc.spec)}
@@ -236,10 +237,10 @@ func evidenceConflictEdit(w *world, _ *policy.ObligationSpec) {
 func unknownReasonVariants() []unknownReasonVariant {
 	return []unknownReasonVariant{
 		{name: "coverage incomplete", want: conformance.ReasonCoverageIncomplete, edit: func(w *world, _ *policy.ObligationSpec) {
-			w.scope.Predicates = records(observation.CoveragePartial, observation.KindUsesImage)
+			w.scope.Predicates = testutil.CoverageRecords(observation.CoveragePartial, observation.KindUsesImage)
 		}},
 		{name: "family unsupported", want: conformance.ReasonUnsupportedFamily, edit: func(w *world, _ *policy.ObligationSpec) {
-			w.scope.Predicates = records(observation.CoverageUnsupported, observation.KindUsesImage)
+			w.scope.Predicates = testutil.CoverageRecords(observation.CoverageUnsupported, observation.KindUsesImage)
 		}},
 		{name: "capability regression", want: conformance.ReasonCapabilityRegression, edit: func(w *world, _ *policy.ObligationSpec) {
 			w.typed.Regressions = []observation.CapabilityRegression{{Family: "uses-image", Was: observation.SupportSupported, Now: observation.SupportUnsupported}}
@@ -346,8 +347,7 @@ func selectorObligation(t *testing.T, applies *policy.SelectorExpr, protocol str
 			e.Facets["protocol"] = protocol
 		}
 	})}
-	w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing"}, policy.ObligationForbidden, observation.KindCallsService, policy.DirectionFromSubject,
-		func(s *policy.ObligationSpec) { s.Applies, s.Scope.Environments = applies, []string{} })}
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationForbidden, Relation: policy.RelationSpec{Kind: observation.KindCallsService, Direction: policy.DirectionFromSubject}}, func(s *policy.ObligationSpec) { s.Applies, s.Scope.Environments = applies, []string{} })}
 
 	return w.billingObligation(t, "")
 }
@@ -404,7 +404,7 @@ func failedScopeWorld() *world {
 		})
 	}
 
-	w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing", "ledger"}, policy.ObligationRequired, observation.KindUsesImage, policy.DirectionFromWorkload, nil)}
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing", "ledger"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, nil)}
 
 	return w
 }

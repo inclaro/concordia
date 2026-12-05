@@ -7,6 +7,7 @@ import (
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 // ---- from-image ----
@@ -45,8 +46,7 @@ func imageWorld(bound bool) *world {
 }
 
 func builtFrom(subjects ...string) policy.RulePlan {
-	return typedRule("T-1", subjects, policy.ObligationRequired, observation.KindBuiltFrom, policy.DirectionFromImage,
-		func(s *policy.ObligationSpec) { s.Scope.Environments = []string{"production", "staging"} })
+	return testutil.TypedRulePlan("T-1", subjects, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindBuiltFrom, Direction: policy.DirectionFromImage}}, func(s *policy.ObligationSpec) { s.Scope.Environments = []string{"production", "staging"} })
 }
 
 // depExpectImageOccurrence expects an occurrence that passes with the fact of the image as its anchor.
@@ -197,7 +197,7 @@ func TestOtherKindsKeepTheEnvironmentRule(t *testing.T) {
 	w.edges = []*observation.EvidenceEdge{fact(observation.KindUsesImage, "billing-a", "img", func(e *observation.EvidenceEdge) {
 		e.Environment = observation.EnvironmentUnresolved
 	})}
-	w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing"}, policy.ObligationRequired, observation.KindUsesImage, policy.DirectionFromWorkload, nil)}
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, nil)}
 
 	out := w.evaluate()
 	o := obligationOf(t, typedRuleResult(t, &out, "T-1"), "billing", "production")

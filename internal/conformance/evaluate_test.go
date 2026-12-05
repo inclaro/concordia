@@ -9,6 +9,7 @@ import (
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 var (
@@ -20,7 +21,7 @@ var (
 )
 
 func boundary(edit func(*policy.RulePlan)) policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyBoundary, Allow: &policy.BoundaryAllow{
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyBoundary, Allow: &policy.BoundaryAllow{
 		TargetSourceRoots: []string{"packages/fulfillment-contract/**"},
 		TargetCalmNodes:   []string{}, EdgeKinds: []observation.CanonicalEdgeKind{}, TargetTags: []string{},
 	}}, func(p *policy.RulePlan) {
@@ -34,7 +35,7 @@ func boundary(edit func(*policy.RulePlan)) policy.RulePlan {
 }
 
 func acyclic(edit func(*policy.RulePlan)) policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyAcyclic, CollapseBy: policy.CollapseByArchitectureBinding}, edit)
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyAcyclic, CollapseBy: policy.CollapseByArchitectureBinding}, edit)
 }
 
 func reasonCodes(r *conformance.RuleResult) []string {
@@ -299,7 +300,7 @@ func TestEvaluationErrorBecomesErrorVerdict(t *testing.T) {
 func TestLayerFlagsInversionOnly(t *testing.T) {
 	t.Parallel()
 
-	layered := plan(policy.Predicate{Family: policy.FamilyLayer}, func(p *policy.RulePlan) {
+	layered := testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyLayer}, func(p *policy.RulePlan) {
 		p.Subjects = []string{"billing", "fulfillment"}
 		p.Targets = []string{"billing", "fulfillment"}
 		p.Layers = [][]string{{"billing"}, {"fulfillment"}}
@@ -315,7 +316,7 @@ func TestLayerFlagsInversionOnly(t *testing.T) {
 }
 
 func declaredOnly() policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyDeclaredOnly}, func(p *policy.RulePlan) { p.Subjects = []string{"billing", "fulfillment", "ledger"} })
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyDeclaredOnly}, func(p *policy.RulePlan) { p.Subjects = []string{"billing", "fulfillment", "ledger"} })
 }
 
 func TestDeclaredOnlyReportsUndeclaredAndContradiction(t *testing.T) {
@@ -362,7 +363,7 @@ func TestDeclaredOnlyPassesConformingEdge(t *testing.T) {
 }
 
 var (
-	requireRule = plan(policy.Predicate{Family: policy.FamilyObservedRequired}, func(p *policy.RulePlan) { p.Subjects = []string{"billing", "fulfillment"} })
+	requireRule = testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyObservedRequired}, func(p *policy.RulePlan) { p.Subjects = []string{"billing", "fulfillment"} })
 	requiredRel = []intent.RelationshipDeclaration{connects("c1", "billing", "fulfillment", &intent.RelationshipObservation{
 		AllowedEdgeKinds: []observation.CanonicalEdgeKind{observation.KindImports}, Required: true,
 	})}
@@ -529,7 +530,7 @@ func TestFingerprintChangesWithTargetQualifiedName(t *testing.T) {
 
 // evalTypedRule is a typed rule (an obligation block) that requires its subject to use an image.
 func evalTypedRule() policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyTyped}, func(p *policy.RulePlan) {
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyTyped}, func(p *policy.RulePlan) {
 		p.RuleID = "ZZZ-TYPED-001"
 		p.Subjects = []string{"billing"}
 		p.Traversal.EdgeKinds = []observation.CanonicalEdgeKind{observation.KindUsesImage}

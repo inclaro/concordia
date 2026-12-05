@@ -9,6 +9,7 @@ import (
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 // ---- deployedIn: the target taken from the model ----
@@ -26,7 +27,7 @@ func deployedWorld() *world {
 
 // placedIn makes the rule of a placement obligation whose target comes from the model.
 func placedIn(typ policy.ObligationType, mode policy.TargetMode, subjects ...string) policy.RulePlan {
-	return typedRule("T-1", subjects, typ, observation.KindPlacedIn, policy.DirectionFromWorkload, func(s *policy.ObligationSpec) {
+	return testutil.TypedRulePlan("T-1", subjects, &policy.ObligationSpec{Type: typ, Relation: policy.RelationSpec{Kind: observation.KindPlacedIn, Direction: policy.DirectionFromWorkload}}, func(s *policy.ObligationSpec) {
 		s.Relation.TargetMode = mode
 		s.PassCompleteness = policy.CompletenessAny
 	})
@@ -250,7 +251,7 @@ func TestPlacementInTheDeclaredContainerIsNotEvaluated(t *testing.T) {
 	}
 
 	// With partial coverage the pass is a claim of absence, and it needs complete coverage.
-	w.scope.Predicates = records(observation.CoveragePartial, observation.KindPlacedIn)
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoveragePartial, observation.KindPlacedIn)
 
 	out = w.evaluate()
 	o = obligationOf(t, typedRuleResult(t, &out, "T-1"), "billing", "production")

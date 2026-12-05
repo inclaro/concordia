@@ -10,6 +10,7 @@ import (
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 const (
@@ -251,7 +252,7 @@ func TestDecisionHookGetsTheStateOfTheRun(t *testing.T) {
 func TestEvaluateSkipsGovernanceRules(t *testing.T) {
 	t.Parallel()
 
-	gov := plan(policy.Predicate{Family: policy.FamilyDecisionGovernance, Decisions: "presence"}, func(p *policy.RulePlan) { p.RuleID = "GOV-ADR-001" })
+	gov := testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyDecisionGovernance, Decisions: "presence"}, func(p *policy.RulePlan) { p.RuleID = "GOV-ADR-001" })
 
 	out := conformance.Evaluate(build(&scenario{observed: observed, plans: []policy.RulePlan{gov, boundary(nil)}}))
 

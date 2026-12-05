@@ -1,10 +1,10 @@
-package conformance_test
+package core_test
 
 import (
 	"testing"
 
 	"github.com/inclaro/concordia/internal/assessment"
-	"github.com/inclaro/concordia/internal/conformance"
+	"github.com/inclaro/concordia/internal/conformance/core"
 )
 
 func TestViewAssessmentCurrencyAggregatesTheMostSevereState(t *testing.T) {
@@ -23,22 +23,31 @@ func TestViewAssessmentCurrencyAggregatesTheMostSevereState(t *testing.T) {
 		result("C", assessment.CurrencyExpired, "", "rel-1"),
 	}}
 
-	if got := conformance.ViewAssessmentCurrencyOf(nil, []string{"node-1"}); got.State != conformance.AssessmentCurrencyNotEvaluated || got.Assessments != nil {
+	if got := core.ViewAssessmentCurrencyOf(nil, []string{"node-1"}); got.State != core.AssessmentCurrencyNotEvaluated || got.Assessments != nil {
 		t.Errorf("nil evaluation: %+v", got)
 	}
 
-	got := conformance.ViewAssessmentCurrencyOf(ev, []string{"node-1"})
-	if got.State != "unknown" || len(got.Assessments) != 2 || got.Assessments[1].Reasons[0] != "unsupported-family" {
-		t.Errorf("node-1: %+v", got)
-	}
+	assertUnknownViewCurrency(t, core.ViewAssessmentCurrencyOf(ev, []string{"node-1"}))
 
 	// Two subjects that name the same assessment list it once.
-	both := conformance.ViewAssessmentCurrencyOf(ev, []string{"node-1", "rel-1", "node-1"})
+	both := core.ViewAssessmentCurrencyOf(ev, []string{"node-1", "rel-1", "node-1"})
 	if both.State != "expired" || len(both.Assessments) != 3 {
 		t.Errorf("both: %+v", both)
 	}
 
-	if none := conformance.ViewAssessmentCurrencyOf(ev, []string{"nowhere"}); none.State != conformance.AssessmentCurrencyNotEvaluated {
+	if none := core.ViewAssessmentCurrencyOf(ev, []string{"nowhere"}); none.State != core.AssessmentCurrencyNotEvaluated {
 		t.Errorf("none: %+v", none)
+	}
+}
+
+func assertUnknownViewCurrency(t *testing.T, got core.ViewAssessmentCurrency) {
+	t.Helper()
+
+	if got.State != "unknown" || len(got.Assessments) != 2 {
+		t.Fatalf("node-1: %+v", got)
+	}
+
+	if len(got.Assessments[1].Reasons) == 0 || got.Assessments[1].Reasons[0] != "unsupported-family" {
+		t.Errorf("node-1: %+v", got)
 	}
 }

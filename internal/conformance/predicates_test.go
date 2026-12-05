@@ -9,6 +9,7 @@ import (
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 var (
@@ -55,7 +56,7 @@ func wantPass(t *testing.T, r *conformance.RuleResult, findings []conformance.Fi
 }
 
 func edgePlan(family policy.PredicateFamily, edit func(*policy.RulePlan)) policy.RulePlan {
-	return plan(policy.Predicate{Family: family}, edit)
+	return testutil.PolicyRulePlan(policy.Predicate{Family: family}, edit)
 }
 
 func TestAllowOnlyFlagsADependencyOutsideTheTargets(t *testing.T) {
@@ -135,7 +136,7 @@ func TestIndependentIsNotApplicableWithOneSubject(t *testing.T) {
 }
 
 func publicAPIPlan(explicitTargets []string) policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyPublicAPIOnly, APISourceRoots: []string{"packages/fulfillment-contract/**"}},
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyPublicAPIOnly, APISourceRoots: []string{"packages/fulfillment-contract/**"}},
 		func(p *policy.RulePlan) {
 			p.Subjects = []string{"billing"}
 			p.Targets = explicitTargets
@@ -175,7 +176,7 @@ func TestPublicAPIOnlyIsNotApplicableWhenTheTargetSelectsNothing(t *testing.T) {
 }
 
 func ownershipPlan() policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyOwnership}, func(p *policy.RulePlan) {
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyOwnership}, func(p *policy.RulePlan) {
 		p.Subjects = []string{"fulfillment"}
 		p.Targets = []string{"billing"}
 		p.Traversal.Direction = "inbound"
@@ -206,7 +207,7 @@ func budgetPlan(measure string, maxFindings int, edit func(*policy.RulePlan)) po
 		predicate.CollapseBy = policy.CollapseByArchitectureBinding
 	}
 
-	return plan(predicate, func(p *policy.RulePlan) {
+	return testutil.PolicyRulePlan(predicate, func(p *policy.RulePlan) {
 		p.Subjects = []string{"billing"}
 		if measure == policy.BudgetForbiddenEdges {
 			p.Targets = []string{"fulfillment"}
@@ -265,7 +266,7 @@ func TestBudgetOfCyclesIsExceeded(t *testing.T) {
 }
 
 func requireEdgePlan() policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyRequireEdge}, func(p *policy.RulePlan) {
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyRequireEdge}, func(p *policy.RulePlan) {
 		p.Subjects = []string{"billing"}
 		p.Targets = []string{"fulfillment"}
 		p.Traversal.EdgeKinds = []observation.CanonicalEdgeKind{observation.KindImports}
@@ -307,7 +308,7 @@ func TestRequireEdgeIsUnknownWithoutCoverage(t *testing.T) {
 }
 
 func requireEntityPlan(labels []string, pattern string) policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyRequireEntity, EntityLabels: labels, NamePattern: pattern},
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyRequireEntity, EntityLabels: labels, NamePattern: pattern},
 		func(p *policy.RulePlan) {
 			p.Subjects = []string{"billing"}
 			p.Traversal.EdgeKinds = []observation.CanonicalEdgeKind{}
@@ -336,7 +337,7 @@ func TestRequireEntityReportsAMissingLabelAndAMissingName(t *testing.T) {
 }
 
 func denyPathPlan(maxDepth int) policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyDenyPath}, func(p *policy.RulePlan) {
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyDenyPath}, func(p *policy.RulePlan) {
 		p.Subjects = []string{"billing"}
 		p.Targets = []string{"fulfillment"}
 		p.Traversal.MaximumDepth = maxDepth

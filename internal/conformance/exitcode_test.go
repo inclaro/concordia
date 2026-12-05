@@ -9,6 +9,7 @@ import (
 	"github.com/inclaro/concordia/internal/exceptions"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 // mixed is a mandatory rule with three obligations: billing passes, ledger is unknown (ambiguous binding), ns-prod is a
@@ -21,7 +22,7 @@ func mixed(onUnknown policy.UnknownDisposition) *world {
 	w.set.Ambiguous = map[string][]string{"cbm:p:ledger-a": {"b-1", "b-2"}}
 	w.edges = []*observation.EvidenceEdge{fact(observation.KindUsesImage, "billing-a", "img", func(e *observation.EvidenceEdge) { e.Environment = "production" })}
 
-	rule := typedRule("T-1", []string{"billing", "ledger", "ns-prod"}, policy.ObligationRequired, observation.KindUsesImage, policy.DirectionFromWorkload, nil)
+	rule := testutil.TypedRulePlan("T-1", []string{"billing", "ledger", "ns-prod"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, nil)
 	rule.Enforcement = policy.EnforcementMandatory
 	rule.EvidenceRequirements.OnUnknown = onUnknown
 	w.plans = []policy.RulePlan{rule}
@@ -94,10 +95,9 @@ func TestAllNotApplicableAggregatesToNotApplicable(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(observation.KindUsesImage)
-	w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing", "ledger"}, policy.ObligationRequired, observation.KindUsesImage, policy.DirectionFromWorkload,
-		func(s *policy.ObligationSpec) {
-			s.Applies = policy.MatchProperties(policy.DimensionArchitecture, map[string][]string{policy.PropertyID: {"nobody"}})
-		})}
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing", "ledger"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, func(s *policy.ObligationSpec) {
+		s.Applies = policy.MatchProperties(policy.DimensionArchitecture, map[string][]string{policy.PropertyID: {"nobody"}})
+	})}
 
 	out := w.evaluate()
 	rule := typedRuleResult(t, &out, "T-1")
@@ -121,8 +121,7 @@ func TestUnresolvedScopeIsNeverNotApplicable(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(observation.KindUsesImage)
-	w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing"}, policy.ObligationRequired, observation.KindUsesImage, policy.DirectionFromWorkload,
-		func(s *policy.ObligationSpec) { s.Scope.Environments = []string{"nowhere"} })}
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, func(s *policy.ObligationSpec) { s.Scope.Environments = []string{"nowhere"} })}
 
 	out := w.evaluate()
 	if rule := typedRuleResult(t, &out, "T-1"); rule.Verdict != conformance.VerdictUnknown {
@@ -133,7 +132,7 @@ func TestUnresolvedScopeIsNeverNotApplicable(t *testing.T) {
 // exitcodeViolationOnly is a typed rule of the given mode whose only obligation is a violation.
 func exitcodeViolationOnly(enforcement policy.Enforcement) *world {
 	w := newWorld(observation.KindUsesImage)
-	rule := typedRule("T-1", []string{"billing"}, policy.ObligationRequired, observation.KindUsesImage, policy.DirectionFromWorkload, nil)
+	rule := testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, nil)
 	rule.Enforcement = enforcement
 	w.plans = []policy.RulePlan{rule}
 
@@ -143,7 +142,7 @@ func exitcodeViolationOnly(enforcement policy.Enforcement) *world {
 // exitcodeUnknownOnly is a typed rule of the given mode whose only obligation is unknown, for partial coverage.
 func exitcodeUnknownOnly(enforcement policy.Enforcement, onUnknown policy.UnknownDisposition) *world {
 	w := exitcodeViolationOnly(enforcement)
-	w.scope.Predicates = records(observation.CoveragePartial, observation.KindUsesImage)
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoveragePartial, observation.KindUsesImage)
 	w.plans[0].EvidenceRequirements.OnUnknown = onUnknown
 
 	return w

@@ -7,6 +7,7 @@ import (
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -17,7 +18,7 @@ func twoEnvironments(entries ...workspace.EnforcementEntry) *world {
 	w.add(resource("billing-prod", "Deployment", "production", "billing"), "billing")
 	w.add(resource("billing-stg", "Deployment", "staging", "billing"), "billing")
 
-	rule := typedRule("T-1", []string{"billing"}, policy.ObligationRequired, observation.KindUsesImage, policy.DirectionFromWorkload, func(s *policy.ObligationSpec) {
+	rule := testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, func(s *policy.ObligationSpec) {
 		s.Scope.Environments = []string{"production", "staging"}
 	})
 	rule.Family, rule.Enforcement = "deploy", ""
@@ -132,7 +133,7 @@ func partialInProduction(mandatoryEnv string) *world {
 	w := twoEnvironments(deployEntryOf(mandatoryEnv, workspace.ModeMandatory), deployEntryOf(other, workspace.ModeAdvisory))
 	w.add(observation.ObservedNode{ObservedID: "cbm:p:img", Label: observation.LabelImage, QualifiedName: "registry/billing"})
 	w.edges = []*observation.EvidenceEdge{fact(observation.KindUsesImage, "billing-stg", "img", func(e *observation.EvidenceEdge) { e.Environment = "staging" })}
-	w.scope.Predicates = records(observation.CoverageComplete, observation.KindUsesImage)
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoverageComplete, observation.KindUsesImage)
 
 	for i := range w.scope.Predicates {
 		if rec := &w.scope.Predicates[i]; rec.Scope.Environment == "production" {
@@ -178,7 +179,7 @@ func TestEveryRuleResultCarriesItsMode(t *testing.T) {
 	t.Parallel()
 
 	w := twoEnvironments()
-	w.plans = append(w.plans, asBuilt())
+	w.plans = append(w.plans, testutil.AsBuiltRule())
 
 	out := w.evaluate()
 
