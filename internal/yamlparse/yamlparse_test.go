@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inclaro/concordia/internal/yamlparse"
 )
@@ -96,8 +97,15 @@ func TestAliasExpansionIsBounded(t *testing.T) {
 		fmt.Fprintf(&text, "a%d: &a%d [%s]\n", level, level, strings.TrimSuffix(references, ", "))
 	}
 
+	started := time.Now()
+
 	value, problems := yamlparse.Parse([]byte(text.String()))
 	if value != nil || len(problems) == 0 {
 		t.Fatalf("Parse = %v, %v", value, problems)
+	}
+
+	const maxDuration = 5 * time.Second
+	if elapsed := time.Since(started); elapsed >= maxDuration {
+		t.Fatalf("alias expansion took %s; want less than %s", elapsed, maxDuration)
 	}
 }

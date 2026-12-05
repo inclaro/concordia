@@ -153,7 +153,7 @@ func TestRefuseLiteralHostAllowsPublicTargets(t *testing.T) {
 
 func TestInjectedClientCanFetchLoopback(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("injected"))
+		_, _ = w.Write([]byte("hello"))
 	}))
 	defer srv.Close()
 
@@ -162,7 +162,7 @@ func TestInjectedClientCanFetchLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if string(data) != "injected" {
+	if string(data) != "hello" {
 		t.Fatalf("body = %q", data)
 	}
 }
