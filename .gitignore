@@ -7,6 +7,7 @@
 *.test
 *.out
 !test/golden/**/*.out
+/record-cbm
 
 # Go workspaces
 go.work
