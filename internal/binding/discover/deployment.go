@@ -1,4 +1,4 @@
-package cli
+package discover
 
 import (
 	"context"
@@ -10,24 +10,25 @@ import (
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/workspace"
 )
 
-// statusProposed is the status of a deployment candidate. A proposed binding takes
+// statusProposed is the status of a deployment Candidate. A proposed binding takes
 // no part in resolution until a person moves it to a binding file as `active`.
 const statusProposed = binding.StatusProposed
 
 const (
-	// reviewUnreviewed is the review status of a candidate that no person has read.
+	// reviewUnreviewed is the review status of a Candidate that no person has read.
 	reviewUnreviewed = "unreviewed"
-	// whatUniqueID and whatNameSlug say in a reason what a candidate name matched.
+	// whatUniqueID and whatNameSlug say in a reason what a Candidate name matched.
 	whatUniqueID = "the unique-id"
 	whatNameSlug = "a name slug"
 )
 
-// workloadKinds are the Kubernetes kinds that a `workload` candidate can name.
+// workloadKinds are the Kubernetes kinds that a `workload` Candidate can name.
 var workloadKinds = []string{"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob", "Pod"}
 
-// routeResourceKinds are the Kubernetes kinds that a `route` candidate can name.
+// routeResourceKinds are the Kubernetes kinds that a `route` Candidate can name.
 var routeResourceKinds = []string{"Ingress", "HTTPRoute", "GRPCRoute"}
 
 // deployedNativeKinds gives the native edge kinds of all infrastructure kinds, sorted.
@@ -50,27 +51,35 @@ func deployedNativeKinds() []string {
 	return out
 }
 
-// deployedNodes gives the deployed resources of a project (`Resource` nodes
+// DeploymentInput is a frozen project's deployment evidence source and workspace coordinates.
+type DeploymentInput struct {
+	Provider  observation.Provider
+	Ref       *observation.GraphSnapshotRef
+	Workspace *workspace.Workspace
+	Prefix    string
+}
+
+// DeployedNodes gives the deployed resources of a project (`Resource` nodes
 // with the declared environment of their source, and image entities) for the
 // deployment strategy. Paths get the workspace prefix first, so the environment
 // is attributed from the workspace path as `check` does.
-func (s *projectSnapshot) deployedNodes(ctx context.Context) ([]observation.ObservedNode, error) {
-	res, err := s.provider.FetchEdges(ctx, s.ref, deployedNativeKinds())
+func DeployedNodes(ctx context.Context, input *DeploymentInput) ([]observation.ObservedNode, error) {
+	res, err := input.Provider.FetchEdges(ctx, input.Ref, deployedNativeKinds())
 	if err != nil {
 		return nil, fmt.Errorf("fetch deployment edges: %w", err)
 	}
 
-	prefixDeployedPaths(&res, s.prefix)
-	observation.AttributeEnvironments(&res, s.wsp.Attribute)
+	prefixDeployedPaths(&res, input.Prefix)
+	observation.AttributeEnvironments(&res, input.Workspace.Attribute)
 
-	return deployedResources(&res, s.prefix), nil
+	return deployedResources(&res, input.Prefix), nil
 }
 
 // prefixDeployedPaths gives the nodes and the edge source spans of a result the workspace path prefix.
 func prefixDeployedPaths(res *observation.EvidenceQueryResult, prefix string) {
 	for id := range res.Nodes {
 		n := res.Nodes[id]
-		n.FilePath = prefixWorkspacePath(prefix, n.FilePath)
+		n.FilePath = PrefixWorkspacePath(prefix, n.FilePath)
 		res.Nodes[id] = n
 	}
 
@@ -80,7 +89,7 @@ func prefixDeployedPaths(res *observation.EvidenceQueryResult, prefix string) {
 		}
 
 		span := *e.SourceSpan
-		span.Path = prefixWorkspacePath(prefix, span.Path)
+		span.Path = PrefixWorkspacePath(prefix, span.Path)
 		e.SourceSpan = &span
 	}
 }
@@ -108,7 +117,7 @@ func imageEntities(entities []observation.ObservedNode, prefix string) []observa
 		}
 
 		entity := entities[i]
-		entity.FilePath = prefixWorkspacePath(prefix, entity.FilePath)
+		entity.FilePath = PrefixWorkspacePath(prefix, entity.FilePath)
 		images = append(images, entity)
 	}
 
@@ -141,17 +150,17 @@ type candidateSink struct {
 	seen   map[string]struct{}
 	nodeID string
 	slugs  *nodeSlugs
-	out    []candidate
+	out    []Candidate
 }
 
-func (s *candidateSink) add(match *candidateMatch, score float64, reason string) {
+func (s *candidateSink) add(match *CandidateMatch, score float64, reason string) {
 	key := s.nodeID + "\x00" + match.key()
 	if _, dup := s.seen[key]; dup {
 		return
 	}
 
 	s.seen[key] = struct{}{}
-	s.out = append(s.out, candidate{
+	s.out = append(s.out, Candidate{
 		ArchitectureRef: s.nodeID, Match: *match, Score: score, Reasons: []string{reason},
 		ReviewStatus: reviewUnreviewed, Status: statusProposed,
 	})
@@ -166,7 +175,7 @@ func (s *candidateSink) addImage(node *observation.ObservedNode) bool {
 
 	base := repo[strings.LastIndex(repo, "/")+1:]
 	if score, what, matched := nameScore(base, s.slugs); matched {
-		s.add(&candidateMatch{Kind: string(binding.MatchImage), Repository: repo}, score,
+		s.add(&CandidateMatch{Kind: string(binding.MatchImage), Repository: repo}, score,
 			fmt.Sprintf("image '%s' name matches %s of '%s'", repo, what, s.nodeID))
 	}
 
@@ -205,7 +214,7 @@ func (s *candidateSink) addResource(node *observation.ObservedNode) {
 
 // deployedResourceMatch gives the binding match of a resource node: a Compose service, or, in a
 // declared environment, a workload, route, or namespace (an infraResource).
-func deployedResourceMatch(node *observation.ObservedNode, parsed *observation.ObjKey, key string) (candidateMatch, bool) {
+func deployedResourceMatch(node *observation.ObservedNode, parsed *observation.ObjKey, key string) (CandidateMatch, bool) {
 	declared := node.Environment != "" && node.Environment != observation.EnvironmentUnresolved
 
 	if parsed.Group == "compose" && parsed.Kind == "Service" {
@@ -214,7 +223,7 @@ func deployedResourceMatch(node *observation.ObservedNode, parsed *observation.O
 
 	// A workload, route, or infraResource binding needs a declared environment.
 	if !declared {
-		return candidateMatch{}, false
+		return CandidateMatch{}, false
 	}
 
 	switch {
@@ -223,15 +232,15 @@ func deployedResourceMatch(node *observation.ObservedNode, parsed *observation.O
 	case slices.Contains(routeResourceKinds, parsed.Kind):
 		return namespacedResourceMatch(binding.MatchRoute, node, parsed), true
 	case parsed.Kind == "Namespace":
-		return candidateMatch{Kind: string(binding.MatchInfraResource), Environment: node.Environment, Address: key}, true
+		return CandidateMatch{Kind: string(binding.MatchInfraResource), Environment: node.Environment, Address: key}, true
 	}
 
-	return candidateMatch{}, false
+	return CandidateMatch{}, false
 }
 
 // composeServiceMatch gives the Compose service match of a resource node, with its environment when declared.
-func composeServiceMatch(node *observation.ObservedNode, parsed *observation.ObjKey, declared bool) candidateMatch {
-	match := candidateMatch{Kind: string(binding.MatchComposeService), File: node.FilePath, Service: parsed.Name}
+func composeServiceMatch(node *observation.ObservedNode, parsed *observation.ObjKey, declared bool) CandidateMatch {
+	match := CandidateMatch{Kind: string(binding.MatchComposeService), File: node.FilePath, Service: parsed.Name}
 	if declared {
 		match.Environment = node.Environment
 	}
@@ -240,8 +249,8 @@ func composeServiceMatch(node *observation.ObservedNode, parsed *observation.Obj
 }
 
 // namespacedResourceMatch gives the workload or route match of a resource node.
-func namespacedResourceMatch(kind binding.MatchKind, node *observation.ObservedNode, parsed *observation.ObjKey) candidateMatch {
-	return candidateMatch{
+func namespacedResourceMatch(kind binding.MatchKind, node *observation.ObservedNode, parsed *observation.ObjKey) CandidateMatch {
+	return CandidateMatch{
 		Kind: string(kind), Environment: node.Environment, APIGroup: parsed.Group, ResourceKind: parsed.Kind,
 		Namespace: namespaceOf(parsed), Name: parsed.Name,
 	}
@@ -250,7 +259,7 @@ func namespacedResourceMatch(kind binding.MatchKind, node *observation.ObservedN
 // deploymentCandidates proposes deployed-resource bindings for one CALM node, each
 // with the status `proposed`: a workload, route, or namespace (an infraResource) in
 // a declared environment, a Compose service, or an image whose name matches the node.
-func deploymentCandidates(nodeID string, slugs *nodeSlugs, nodes []observation.ObservedNode) []candidate {
+func deploymentCandidates(nodeID string, slugs *nodeSlugs, nodes []observation.ObservedNode) []Candidate {
 	sink := candidateSink{seen: map[string]struct{}{}, nodeID: nodeID, slugs: slugs}
 
 	for i := range nodes {
@@ -285,8 +294,8 @@ func imageRepository(n *observation.ObservedNode) (string, bool) {
 	return repo, repo != ""
 }
 
-// toMatch gives the binding match of a candidate that names a deployed-resource kind.
-func (m *candidateMatch) toMatch() (binding.Match, bool) {
+// toMatch gives the binding match of a Candidate that names a deployed-resource kind.
+func (m *CandidateMatch) toMatch() (binding.Match, bool) {
 	if m.Kind == "" {
 		return binding.Match{}, false
 	}
@@ -296,4 +305,13 @@ func (m *candidateMatch) toMatch() (binding.Match, bool) {
 		ResourceKind: m.ResourceKind, Namespace: m.Namespace, Name: m.Name, Repository: m.Repository, Digest: m.Digest,
 		Address: m.Address, File: m.File, Service: m.Service,
 	}, true
+}
+
+// PrefixWorkspacePath prefixes a nonempty path with its workspace project prefix.
+func PrefixWorkspacePath(prefix, p string) string {
+	if p == "" {
+		return p
+	}
+
+	return prefix + p
 }

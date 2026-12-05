@@ -1,4 +1,4 @@
-package cli
+package discover
 
 import (
 	"path"
@@ -8,11 +8,11 @@ import (
 	"github.com/inclaro/concordia/internal/canonjson"
 )
 
-// fileLink is an IMPORTS edge between two files.
-type fileLink struct{ From, To string }
+// FileLink is an IMPORTS edge between two files.
+type FileLink struct{ From, To string }
 
 // crossDirs gives the directories of the two files of a link, when both files are named and in different directories.
-func (l fileLink) crossDirs() (from, to string, ok bool) {
+func (l FileLink) crossDirs() (from, to string, ok bool) {
 	from, to = path.Dir(l.From), path.Dir(l.To)
 
 	return from, to, l.From != "" && l.To != "" && from != to
@@ -21,8 +21,13 @@ func (l fileLink) crossDirs() (from, to string, ok bool) {
 // dirGraph is an undirected graph of directories.
 type dirGraph map[string]map[string]struct{}
 
-// connect adds the undirected edge between two directories.
-func (g dirGraph) connect(a, b string) {
+// connect adds the undirected directory edge of a file link, if both directories are known and distinct.
+func (g dirGraph) connect(link FileLink) {
+	a, b, ok := link.crossDirs()
+	if !ok {
+		return
+	}
+
 	for _, pair := range [][2]string{{a, b}, {b, a}} {
 		if g[pair[0]] == nil {
 			g[pair[0]] = map[string]struct{}{}
@@ -46,7 +51,7 @@ func (g dirGraph) sortedDirs() []string {
 
 // clusterPrefixes gives the longest common directory prefix of each connected component of the
 // directory import graph, ordered by the smallest directory of the component.
-func clusterPrefixes(links []fileLink) []string {
+func clusterPrefixes(links []FileLink) []string {
 	adj := dirAdjacency(links)
 	visited := map[string]bool{}
 
@@ -57,8 +62,12 @@ func clusterPrefixes(links []fileLink) []string {
 			continue
 		}
 
-		prefix := commonDirPrefix(dirComponent(start, adj, visited))
-		if isNewClusterPrefix(prefix, out) {
+		prefix := dirComponent(start, adj, visited).commonPrefix()
+		if prefix == "" || prefix == "." {
+			continue
+		}
+
+		if !slices.Contains(out, prefix) {
 			out = append(out, prefix)
 		}
 	}
@@ -66,30 +75,22 @@ func clusterPrefixes(links []fileLink) []string {
 	return out
 }
 
-// isNewClusterPrefix says whether a prefix names a directory that no earlier cluster has.
-func isNewClusterPrefix(prefix string, found []string) bool {
-	if prefix == "" || prefix == "." {
-		return false
-	}
-
-	return !slices.Contains(found, prefix)
-}
-
 // dirAdjacency gives the undirected directory graph of the links between files of different directories.
-func dirAdjacency(links []fileLink) dirGraph {
+func dirAdjacency(links []FileLink) dirGraph {
 	adj := dirGraph{}
 
 	for _, l := range links {
-		if a, b, ok := l.crossDirs(); ok {
-			adj.connect(a, b)
-		}
+		adj.connect(l)
 	}
 
 	return adj
 }
 
+// directoryComponent contains the directories reachable from one import-graph vertex.
+type directoryComponent []string
+
 // dirComponent gives the directories connected to start in adj and marks them visited.
-func dirComponent(start string, adj dirGraph, visited map[string]bool) []string {
+func dirComponent(start string, adj dirGraph, visited map[string]bool) directoryComponent {
 	comp, stack := []string{}, []string{start}
 	visited[start] = true
 
@@ -111,18 +112,21 @@ func dirComponent(start string, adj dirGraph, visited map[string]bool) []string 
 	return comp
 }
 
-func commonDirPrefix(dirs []string) string {
-	common := strings.Split(dirs[0], "/")
+func (dirs directoryComponent) commonPrefix() string {
+	common := pathSegments(strings.Split(dirs[0], "/"))
 
 	for _, d := range dirs[1:] {
-		common = common[:commonSegments(common, strings.Split(d, "/"))]
+		common = common[:common.commonLength(strings.Split(d, "/"))]
 	}
 
 	return strings.Join(common, "/")
 }
 
-// commonSegments gives the length of the common leading segments of two paths.
-func commonSegments(a, b []string) int {
+// pathSegments preserves segment boundaries when comparing directory prefixes.
+type pathSegments []string
+
+// commonLength gives the length of the common leading segments of two paths.
+func (a pathSegments) commonLength(b pathSegments) int {
 	n := 0
 	for n < len(a) && n < len(b) && a[n] == b[n] {
 		n++

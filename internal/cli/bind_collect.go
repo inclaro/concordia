@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/inclaro/concordia/internal/binding"
+	"github.com/inclaro/concordia/internal/binding/discover"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/observation"
@@ -17,7 +18,7 @@ type projectGraph struct {
 	generation string
 	nodes      []observation.ObservedNode
 	files      []string
-	links      []fileLink
+	links      []discover.FileLink
 }
 
 // projectCollector freezes the selected projects and reads what the bind commands need.
@@ -80,7 +81,7 @@ func (c *projectCollector) collectProject(ctx context.Context, project *workspac
 	}
 
 	for i := range nodes {
-		nodes[i].FilePath = prefixWorkspacePath(prefix, nodes[i].FilePath)
+		nodes[i].FilePath = discover.PrefixWorkspacePath(prefix, nodes[i].FilePath)
 	}
 
 	graph := &projectGraph{generation: ref.GraphGeneration}
@@ -95,7 +96,7 @@ func (c *projectCollector) collectProject(ctx context.Context, project *workspac
 		return nil, err
 	}
 
-	if c.strategies[strategyCluster] {
+	if c.strategies[discover.StrategyCluster] {
 		if graph.links, err = snap.importLinks(ctx); err != nil {
 			return nil, err
 		}
@@ -143,14 +144,14 @@ func (c *projectCollector) readFrozen(ctx context.Context, ref *observation.Grap
 
 // strategyNodes adds to the nodes of a project the nodes that the selected strategies need.
 func (s *projectSnapshot) strategyNodes(ctx context.Context, nodes []observation.ObservedNode, strategies map[string]bool) ([]observation.ObservedNode, error) {
-	if strategies[strategyRoute] {
+	if strategies[discover.StrategyRoute] {
 		var err error
 		if nodes, err = s.routeNodes(ctx, nodes); err != nil {
 			return nil, err
 		}
 	}
 
-	if strategies[strategyDeployment] {
+	if strategies[discover.StrategyDeployment] {
 		return s.withDeployedNodes(ctx, nodes)
 	}
 
@@ -169,7 +170,7 @@ func (s *projectSnapshot) withDeployedNodes(ctx context.Context, nodes []observa
 
 // routeNodes adds the Route nodes that the HANDLES edges give, when the project has no Route node.
 func (s *projectSnapshot) routeNodes(ctx context.Context, nodes []observation.ObservedNode) ([]observation.ObservedNode, error) {
-	if slices.ContainsFunc(nodes, func(node observation.ObservedNode) bool { return node.Label == nodeLabelRoute }) {
+	if slices.ContainsFunc(nodes, func(node observation.ObservedNode) bool { return node.Label == discover.NodeLabelRoute }) {
 		return nodes, nil
 	}
 
@@ -180,11 +181,11 @@ func (s *projectSnapshot) routeNodes(ctx context.Context, nodes []observation.Ob
 
 	for id := range handles.Nodes {
 		node := handles.Nodes[id]
-		if node.Label != nodeLabelRoute || hasObservedID(nodes, id) {
+		if node.Label != discover.NodeLabelRoute || hasObservedID(nodes, id) {
 			continue
 		}
 
-		node.FilePath = prefixWorkspacePath(s.prefix, node.FilePath)
+		node.FilePath = discover.PrefixWorkspacePath(s.prefix, node.FilePath)
 		nodes = append(nodes, node)
 	}
 
@@ -216,28 +217,27 @@ func mergeDeployedNodes(nodes, deployed []observation.ObservedNode) []observatio
 }
 
 // importLinks gives the file-to-file IMPORTS edges of a frozen project.
-func (s *projectSnapshot) importLinks(ctx context.Context) ([]fileLink, error) {
+func (s *projectSnapshot) importLinks(ctx context.Context) ([]discover.FileLink, error) {
 	imports, err := s.provider.FetchEdges(ctx, s.ref, []string{edgeKindImports})
 	if err != nil {
 		return nil, fmt.Errorf("fetch import edges: %w", err)
 	}
 
-	var links []fileLink
+	var links []discover.FileLink
 
 	for _, e := range imports.Edges {
 		from, to := imports.Nodes[e.From].FilePath, imports.Nodes[e.To].FilePath
 		if from != "" && to != "" {
-			links = append(links, fileLink{From: s.prefix + from, To: s.prefix + to})
+			links = append(links, discover.FileLink{From: s.prefix + from, To: s.prefix + to})
 		}
 	}
 
 	return links, nil
 }
 
-func prefixWorkspacePath(prefix, p string) string {
-	if p == "" {
-		return p
-	}
-
-	return prefix + p
+// deployedNodes reads deployment evidence in workspace coordinates.
+func (s *projectSnapshot) deployedNodes(ctx context.Context) ([]observation.ObservedNode, error) {
+	return discover.DeployedNodes(ctx, &discover.DeploymentInput{
+		Provider: s.provider, Ref: s.ref, Workspace: s.wsp, Prefix: s.prefix,
+	})
 }

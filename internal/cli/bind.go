@@ -12,6 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/inclaro/concordia/internal/binding"
+	"github.com/inclaro/concordia/internal/binding/discover"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/diag"
@@ -25,26 +26,14 @@ import (
 )
 
 const (
-	keyPath        = "path"
-	keyDetail      = "detail"
-	calmNodePrefix = "calm:node:"
+	keyPath   = "path"
+	keyDetail = "detail"
 
 	// edgeKindImports is the native CBM kind of an import edge.
 	edgeKindImports = "IMPORTS"
 
-	// nodeLabelRoute is the label of a route node.
-	nodeLabelRoute = "Route"
-
 	// candidatesFile is the default file of `bind discover` (relative to the workspace root).
 	candidatesFile = "bindings/concordia.bindings.candidates.yaml"
-
-	strategyPath    = "path"
-	strategyPackage = "package"
-	strategyBuild   = "build"
-	strategyRoute   = "route"
-	strategyCluster = "cluster"
-	// strategyDeployment proposes deployed-resource bindings with status proposed.
-	strategyDeployment = "deployment"
 )
 
 type bindOptions struct {
@@ -73,7 +62,7 @@ func newBindCmd(host *Host) *cobra.Command {
 	validate.Flags().BoolVar(&validateOpts.strict, "strict", false, "unbound files also give exit code 2")
 	validate.Flags().BoolVar(&validateOpts.showUnbound, "show-unbound", false, "list indexed files that have no binding")
 
-	discover := &cobra.Command{
+	discoverCmd := &cobra.Command{
 		Use:   "discover",
 		Short: "Suggest binding candidates (written to --output, default " + candidatesFile + ")",
 		Args:  cobra.NoArgs,
@@ -81,11 +70,11 @@ func newBindCmd(host *Host) *cobra.Command {
 			return bindDiscover(ctx, app, &discoverOpts)
 		}),
 	}
-	discover.Flags().StringVar(&discoverOpts.architecture, "architecture", "", "CALM architecture file")
-	discover.Flags().StringArrayVar(&discoverOpts.projects, "project", nil, "workspace project name; repeatable (default: all projects)")
-	discover.Flags().StringVar(&discoverOpts.strategy, "strategy", strategyPath+","+strategyPackage, "comma-separated: path,package,build,route,cluster,deployment")
+	discoverCmd.Flags().StringVar(&discoverOpts.architecture, "architecture", "", "CALM architecture file")
+	discoverCmd.Flags().StringArrayVar(&discoverOpts.projects, "project", nil, "workspace project name; repeatable (default: all projects)")
+	discoverCmd.Flags().StringVar(&discoverOpts.strategy, "strategy", discover.StrategyPath+","+discover.StrategyPackage, "comma-separated: path,package,build,route,cluster,deployment")
 
-	bind.AddCommand(validate, discover)
+	bind.AddCommand(validate, discoverCmd)
 
 	return bind
 }
@@ -104,7 +93,7 @@ type bindContext struct {
 	// files are the indexed files of the selected projects, with the same prefixes.
 	files []string
 	// links are the file-to-file IMPORTS edges, for the cluster strategy.
-	links []fileLink
+	links []discover.FileLink
 	// exclude and scope are the unioned coverage globs of the selected projects.
 	scope bindScope
 }
@@ -380,35 +369,10 @@ func validateBindings(ctx context.Context, app *Context, opts *bindOptions) (int
 	return diag.OK, nil
 }
 
-// discoverCandidates proposes bindings from the strategies. links are the file-to-file IMPORTS
-// edges for the cluster strategy.
-func discoverCandidates(model *intent.ArchitectureModel, files []string, nodes []observation.ObservedNode, links []fileLink, include []string, strategies map[string]bool) []candidate {
-	var sources candidateSources
-	if strategies[strategyPath] {
-		sources.dirs = candidateDirs(files, include)
-	}
-
-	if strategies[strategyBuild] {
-		sources.buildDirs = buildPackageDirs(files)
-	}
-
-	if strategies[strategyCluster] {
-		sources.clusters = clusterPrefixes(links)
-	}
-
-	raw := make([]candidate, 0, len(model.Nodes))
-
-	for i := range model.Nodes {
-		raw = append(raw, nodeCandidates(&model.Nodes[i], nodes, &sources, strategies)...)
-	}
-
-	return finishCandidates(raw, nodes, files)
-}
-
 type candidateDoc struct {
-	APIVersion string      `yaml:"apiVersion"`
-	Kind       string      `yaml:"kind"`
-	Candidates []candidate `yaml:"candidates"`
+	APIVersion string               `yaml:"apiVersion"`
+	Kind       string               `yaml:"kind"`
+	Candidates []discover.Candidate `yaml:"candidates"`
 }
 
 // parseStrategies reads the comma-separated --strategy value.
@@ -431,7 +395,7 @@ func parseStrategies(text string) (map[string]bool, error) {
 
 // hasUnknownStrategy says whether a strategy is none of the known ones.
 func hasUnknownStrategy(strategies map[string]bool) bool {
-	known := []string{strategyPath, strategyPackage, strategyBuild, strategyRoute, strategyCluster, strategyDeployment}
+	known := []string{discover.StrategyPath, discover.StrategyPackage, discover.StrategyBuild, discover.StrategyRoute, discover.StrategyCluster, discover.StrategyDeployment}
 
 	for s := range strategies {
 		if !slices.Contains(known, s) {
@@ -443,7 +407,7 @@ func hasUnknownStrategy(strategies map[string]bool) bool {
 }
 
 // encodeCandidates gives the YAML of the candidates document.
-func encodeCandidates(candidates []candidate) ([]byte, error) {
+func encodeCandidates(candidates []discover.Candidate) ([]byte, error) {
 	var buf bytes.Buffer
 
 	enc := yaml.NewEncoder(&buf)
@@ -467,9 +431,12 @@ func bindDiscover(ctx context.Context, app *Context, opts *bindOptions) (int, er
 		return diag.Internal, err
 	}
 
-	candidates := discoverCandidates(bind.model, bind.files, bind.nodes, bind.links, bind.scope.include, strategies)
+	candidates := discover.Candidates(&discover.Input{
+		Model: bind.model, Files: bind.files, Nodes: bind.nodes, Links: bind.links,
+		Include: bind.scope.include, Strategies: strategies,
+	})
 	if candidates == nil {
-		candidates = []candidate{}
+		candidates = []discover.Candidate{}
 	}
 
 	data, err := encodeCandidates(candidates)
@@ -486,7 +453,7 @@ func bindDiscover(ctx context.Context, app *Context, opts *bindOptions) (int, er
 		return diag.Internal, diag.Fail(diag.REP001, diag.Params{keyPath: target, keyDetail: err.Error()})
 	}
 
-	app.Err(fmt.Sprintf("wrote %d binding candidate(s) to %s\n", len(candidates), target))
+	app.Err(fmt.Sprintf("wrote %d binding discover.Candidate(s) to %s\n", len(candidates), target))
 
 	return diag.OK, nil
 }
