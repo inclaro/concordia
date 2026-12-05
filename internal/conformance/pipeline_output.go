@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -62,9 +62,17 @@ func RequireCompleteRun(root, runID string) error {
 		return nil
 	}
 
-	text, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(RunManifestPath(runID)))) //nolint:gosec // the path is below the workspace.
+	text, err := fsutil.ReadFileConfined(root, RunManifestPath(runID))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	if errors.Is(err, fsutil.ErrOutsideRoot) {
+		return diag.Fail(diag.REP004, diag.Detail("run "+runID+" is not a valid run ID"))
+	}
+
 	if err != nil {
-		return nil //nolint:nilerr // no manifest, nothing to refuse.
+		return diag.Fail(diag.REP004, diag.Detail(err.Error()))
 	}
 
 	var probe struct {
