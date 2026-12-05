@@ -13,6 +13,9 @@ for tool in "$root/.bin/go/bin/go" "$root/.bin/codebase-memory-mcp"; do
   [ -x "$tool" ] || { echo "build-images: missing $tool; run mise run tools:install" >&2; exit 1; }
 done
 
+host="$(uname -s)-$(uname -m)"
+[ "$host" = "Linux-x86_64" ] || { echo "build-images: .bin/codebase-memory-mcp is built for $host; build the base image on a Linux x86_64 host" >&2; exit 1; }
+
 # A private context directory: concurrent builds (one per repository) must not share it.
 mkdir -p "$bench/.build"
 ctx="$(mktemp -d "$bench/.build/base.XXXXXX")"
