@@ -221,6 +221,10 @@ func compileStandard(local, std string) (*jsonschema.Schema, error) {
 		return nil, err //nolint:wrapcheck // the caller adds the context.
 	}
 
+	if tree == nil {
+		return nil, errNotObject
+	}
+
 	id, _, _ := strings.Cut(std, "#")
 
 	return compileTree(tree, id)

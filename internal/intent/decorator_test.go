@@ -144,6 +144,12 @@ func decoratorStandardCases(t *testing.T) []decoratorCase {
 			want:    decoratorWant{code: "CO-INT-008", resource: exampleStandard},
 		},
 		{
+			name:  "null standard",
+			files: decoratorOne(t, "null", decoratorSetSchema("std.json")),
+			extra: map[string]string{"d/std.json": `null`},
+			want:  decoratorWant{code: diag.INT001, uri: "d/null.json", pointer: "/$schema"},
+		},
+		{
 			name:  "unresolved standard",
 			files: decoratorOne(t, "remote", decoratorSetSchema(exampleStandard)),
 			want:  decoratorWant{code: "CO-INT-012", uri: "d/remote.json", pointer: "/$schema"},
