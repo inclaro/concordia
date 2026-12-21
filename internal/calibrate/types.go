@@ -24,6 +24,7 @@ const (
 	QuestionAPIBoundary      QuestionKind = "public-api-only"
 	QuestionBoundaryForbid   QuestionKind = "boundary-forbid"
 	QuestionConsistencyCheck QuestionKind = "consistency-check"
+	QuestionVigilanceProbe   QuestionKind = "vigilance-probe"
 )
 
 // RuleIntent identifies the deterministic compilation intent of a chosen option.
@@ -35,6 +36,8 @@ const (
 	IntentAllowDeclared    = "allow-declared"
 	IntentConfirmForbidden = "confirm-forbidden"
 	IntentConfirmPermitted = "confirm-permitted"
+	IntentVigilanceReject  = "vigilance-reject"
+	IntentVigilanceApprove = "vigilance-approve"
 )
 
 // Option is one multiple-choice answer to a calibration question.
@@ -62,10 +65,11 @@ type Question struct {
 
 // Plan is a ranked set of calibration questions generated from a Summary.
 type Plan struct {
-	SchemaVersion   string     `json:"schemaVersion" yaml:"schemaVersion"`
-	Digest          string     `json:"digest" yaml:"digest"`
-	Questions       []Question `json:"questions" yaml:"questions"`
-	TotalCandidates int        `json:"totalCandidates" yaml:"totalCandidates"`
+	SchemaVersion   string           `json:"schemaVersion" yaml:"schemaVersion"`
+	Digest          string           `json:"digest" yaml:"digest"`
+	Questions       []Question       `json:"questions" yaml:"questions"`
+	VigilanceProbes []VigilanceProbe `json:"vigilanceProbes,omitempty" yaml:"vigilanceProbes,omitempty"`
+	TotalCandidates int              `json:"totalCandidates" yaml:"totalCandidates"`
 }
 
 // Answer records one architect choice for a Question.
@@ -95,6 +99,7 @@ type ScenarioAttestation struct {
 	CreatedAt            string           `json:"createdAt" yaml:"createdAt"`
 	PlanDigest           string           `json:"planDigest" yaml:"planDigest"`
 	ProofDigest          string           `json:"proofDigest,omitempty" yaml:"proofDigest,omitempty"`
+	Vigilance            *VigilanceResult `json:"vigilance,omitempty" yaml:"vigilance,omitempty"`
 	Answers              []AttestedAnswer `json:"answers" yaml:"answers"`
 	ConsistencyWarnings  []string         `json:"consistencyWarnings,omitempty" yaml:"consistencyWarnings,omitempty"`
 	GeneratedRules       []string         `json:"generatedRules" yaml:"generatedRules"`

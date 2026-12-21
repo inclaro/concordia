@@ -26,6 +26,7 @@ To create a workspace, see [set up a workspace](../how-to/set-up-a-workspace.md)
 | `views` | list | no | | Architecture views that must exist. See [views](#views). |
 | `check` | object | no | | Check thresholds. |
 | `report` | object | no | | Report outputs. |
+| `calibrate` | object | no | | Active oracle calibration settings. See [calibrate](#calibrate). |
 | `profiles` | map | no | | Named partial workspaces. |
 
 ## metadata
@@ -554,6 +555,12 @@ A list of reports that every `check` writes.
 | `path` | string | required | Output path. |
 
 When `report.outputs` is absent, the default is one entry: `json` at `build/concordia/results.json`. See [results](results.md).
+
+## calibrate
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `vigilanceProbes` | object | none | Opt-in synthetic breach probes for `concordia calibrate` (`enabled`: boolean, `rate`: number `0..1`). |
 
 ## profiles
 

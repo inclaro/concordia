@@ -137,6 +137,8 @@ func Compile(plan *Plan, answers []Answer, opts *CompileOptions) (*CompiledOutpu
 
 	warnings := result.skippedWarnings
 	warnings = append(warnings, checkConsistency(plan.Questions, result.intentByQuestion)...)
+	vigilanceResult, vigWarnings := evaluatePlanVigilance(plan, result.intentByQuestion)
+	warnings = append(warnings, vigWarnings...)
 
 	att := ScenarioAttestation{
 		APIVersion:           AttestationAPIVersion,
@@ -146,6 +148,7 @@ func Compile(plan *Plan, answers []Answer, opts *CompileOptions) (*CompiledOutpu
 		CreatedAt:            opts.CreatedAt,
 		PlanDigest:           plan.Digest,
 		ProofDigest:          opts.ProofDigest,
+		Vigilance:            vigilanceResult,
 		Answers:              result.attested,
 		ConsistencyWarnings:  warnings,
 		GeneratedRules:       result.ruleIDs,
@@ -343,6 +346,8 @@ func allowedRuleIntents(kind QuestionKind) ([]string, bool) {
 		return []string{IntentForbid, IntentForbidBaseline, IntentAllowDeclared}, true
 	case QuestionConsistencyCheck:
 		return []string{IntentConfirmForbidden, IntentConfirmPermitted}, true
+	case QuestionVigilanceProbe:
+		return []string{IntentVigilanceReject, IntentVigilanceApprove}, true
 	default:
 		return nil, false
 	}

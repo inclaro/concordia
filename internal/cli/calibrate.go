@@ -31,17 +31,19 @@ const (
 )
 
 type calibrateOptions struct {
-	fromSummary    string
-	planFile       string
-	applyFile      string
-	ratifiedBy     string
-	attestationID  string
-	policyOut      string
-	attestationOut string
-	maxQuestions   int
-	planOnly       bool
-	patchCALM      bool
-	writeBaseline  bool
+	fromSummary     string
+	planFile        string
+	applyFile       string
+	ratifiedBy      string
+	attestationID   string
+	policyOut       string
+	attestationOut  string
+	maxQuestions    int
+	vigilanceRate   float64
+	planOnly        bool
+	patchCALM       bool
+	writeBaseline   bool
+	vigilanceProbes bool
 }
 
 func newCalibrateCmd(host *Host) *cobra.Command {
@@ -74,6 +76,8 @@ func newCalibrateCmd(host *Host) *cobra.Command {
 	cmd.Flags().StringVar(&opts.policyOut, "policy-out", defaultCalibratePolicyOut, "output path for the compiled PolicyPack YAML")
 	cmd.Flags().StringVar(&opts.attestationOut, "attestation-out", defaultCalibrateAttestationOut, "output path for the ScenarioAttestation YAML")
 	cmd.Flags().IntVar(&opts.maxQuestions, "max-questions", defaultCalibrateMaxQuestions, "maximum number of calibration questions to generate")
+	cmd.Flags().BoolVar(&opts.vigilanceProbes, "vigilance-probes", false, "inject opt-in synthetic breach vigilance probes into the calibration plan")
+	cmd.Flags().Float64Var(&opts.vigilanceRate, "vigilance-rate", 0, "opt-in vigilance probe injection rate (0.20..1.0; defaults to workspace rate or 0.20)")
 
 	return cmd
 }
@@ -110,7 +114,39 @@ func buildCalibratePlan(ctx context.Context, app *Context, opts *calibrateOption
 		return nil, err
 	}
 
-	return calibrate.BuildPlan(summary, opts.maxQuestions), nil
+	plan := calibrate.BuildPlan(summary, opts.maxQuestions)
+	if cfg := resolveVigilanceConfig(app, opts); cfg.Enabled {
+		calibrate.InjectVigilanceProbes(plan, cfg)
+	}
+
+	return plan, nil
+}
+
+func resolveVigilanceConfig(app *Context, opts *calibrateOptions) calibrate.VigilanceConfig {
+	cfg := calibrate.VigilanceConfig{
+		Enabled:   opts.vigilanceProbes,
+		ProbeRate: opts.vigilanceRate,
+	}
+
+	wsp, err := app.LoadWorkspace()
+	if err != nil {
+		return cfg
+	}
+
+	if wsp.Calibrate == nil || wsp.Calibrate.VigilanceProbes == nil {
+		return cfg
+	}
+
+	wsCfg := wsp.Calibrate.VigilanceProbes
+	if !cfg.Enabled {
+		cfg.Enabled = wsCfg.Enabled
+	}
+
+	if cfg.ProbeRate <= 0 {
+		cfg.ProbeRate = wsCfg.Rate
+	}
+
+	return cfg
 }
 
 func calibratePlan(ctx context.Context, app *Context, opts *calibrateOptions) error {
@@ -223,7 +259,7 @@ func writeCalibrationArtifacts(app *Context, opts *calibrateOptions, compiled *c
 
 func (s *calibrationSession) writeResult(effects calibrationSideEffects) error {
 	if s.app.Opts.Format == modelFormatJSON {
-		raw, err := canonjson.Marshal(map[string]any{
+		payload := map[string]any{
 			"attestationPath":      s.opts.attestationOut,
 			"policyPath":           s.opts.policyOut,
 			"generatedRules":       s.att.GeneratedRules,
@@ -231,7 +267,12 @@ func (s *calibrationSession) writeResult(effects calibrationSideEffects) error {
 			"consistencyWarnings":  s.att.ConsistencyWarnings,
 			"calmChanges":          effects.calmChanges,
 			"baselineAdded":        effects.baselineAdded,
-		})
+		}
+		if s.att.Vigilance != nil {
+			payload["vigilance"] = s.att.Vigilance
+		}
+
+		raw, err := canonjson.Marshal(payload)
 		if err != nil {
 			return fmt.Errorf("encode calibration apply result: %w", err)
 		}

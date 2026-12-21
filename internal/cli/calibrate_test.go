@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -14,11 +15,26 @@ import (
 	"github.com/inclaro/concordia/internal/testutil"
 )
 
+type calibrateFixture struct {
+	dir string
+}
+
+type fileExpectation struct {
+	label   string
+	relPath []string
+	wants   []string
+	forbids []string
+}
+
+type ratificationExpectation struct {
+	id   string
+	want bool
+}
+
 func TestCalibratePlanAndApplyEndToEnd(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	testutil.WriteTree(t, dir, map[string]string{
+	fx := newCalibrateFixture(t, map[string]string{
 		"summary.json": `{
   "schemaVersion": "1.0",
   "modules": [],
@@ -30,40 +46,25 @@ func TestCalibratePlanAndApplyEndToEnd(t *testing.T) {
 		"answers.json": `{"answers": [{"questionId": "Q-01", "choice": "A", "rationale": "Analytics must read from warehouse"}, {"questionId": "Q-02", "choice": "A"}]}`,
 	})
 
-	planRes := runIn(t, dir, "calibrate", "--plan", "--from-summary", "summary.json", "--format", "json", "--output", "plan.json")
-	if planRes.Code != 0 {
-		t.Fatalf("calibrate --plan exit = %d, stderr = %q", planRes.Code, planRes.Stderr)
-	}
+	fx.mustRun(t, []string{"calibrate", "--plan", "--from-summary", "summary.json", "--format", "json", "--output", "plan.json"})
+	fx.mustRun(t, []string{"calibrate", "--plan-file", "plan.json", "--apply", "answers.json", "--ratified-by", "alice@example.com"})
 
-	applyRes := runIn(t, dir, "calibrate", "--plan-file", "plan.json", "--apply", "answers.json", "--ratified-by", "alice@example.com")
-	if applyRes.Code != 0 {
-		t.Fatalf("calibrate --apply exit = %d, stderr = %q", applyRes.Code, applyRes.Stderr)
-	}
-
-	policyData, err := os.ReadFile(filepath.Join(dir, "policies", "calibrated.policy.yaml"))
-	if err != nil {
-		t.Fatalf("read policy: %v", err)
-	}
-
-	if !strings.Contains(string(policyData), "CAL-001") {
-		t.Errorf("policy missing CAL-001:\n%s", string(policyData))
-	}
-
-	attData, err := os.ReadFile(filepath.Join(dir, "governance", "attestations", "ATT-001.yaml"))
-	if err != nil {
-		t.Fatalf("read attestation: %v", err)
-	}
-
-	if !strings.Contains(string(attData), "ratifiedBy: alice@example.com") {
-		t.Errorf("attestation missing ratifiedBy:\n%s", string(attData))
-	}
+	fx.assertFile(t, &fileExpectation{
+		label:   "policy",
+		relPath: []string{"policies", "calibrated.policy.yaml"},
+		wants:   []string{"CAL-001"},
+	})
+	fx.assertFile(t, &fileExpectation{
+		label:   "attestation",
+		relPath: []string{"governance", "attestations", "ATT-001.yaml"},
+		wants:   []string{"ratifiedBy: alice@example.com"},
+	})
 }
 
 func TestCalibrateInteractivePatchCALMAndWriteBaseline(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	testutil.WriteTree(t, dir, map[string]string{
+	fx := newCalibrateFixture(t, map[string]string{
 		"concordia.yaml": `metadata:
   name: cal-test
 observation:
@@ -92,50 +93,140 @@ exceptions:
 }`,
 	})
 
-	res := runWith(t, &runConfig{
-		Dir:   dir,
+	res := fx.mustRunWith(t, &runConfig{
+		Dir:   fx.dir,
 		Stdin: "B\nA\n",
-	}, "calibrate", "--from-summary", "summary.json", "--patch-calm", "--write-baseline", "--ratified-by", "alice@example.com")
-	if res.Code != 0 {
-		t.Fatalf("interactive calibrate exit = %d, stderr = %q, stdout = %q", res.Code, res.Stderr, res.Stdout)
+	}, []string{"calibrate", "--from-summary", "summary.json", "--patch-calm", "--write-baseline", "--ratified-by", "alice@example.com"})
+
+	assertContainsAnyNeedle(t, res.Stdout, []string{"Observed:", "Observed in codebase:"})
+
+	fx.assertFile(t, &fileExpectation{
+		label:   "patched calm",
+		relPath: []string{"architecture", "system.calm.json"},
+		wants:   []string{"human-ratified"},
+	})
+	fx.assertFile(t, &fileExpectation{
+		label:   "baseline",
+		relPath: []string{"exceptions", "concordia.baseline.json"},
+		wants:   []string{`"ruleId": "CAL-001"`},
+	})
+}
+
+func TestCalibrateVigilanceProbesFromWorkspaceAndApply(t *testing.T) {
+	t.Parallel()
+
+	fx := newCalibrateFixture(t, map[string]string{
+		"concordia.yaml": `metadata:
+  name: vigilance-cli-test
+observation:
+  projects:
+    - {name: vigilance-cli-test, root: .}
+calibrate:
+  vigilanceProbes:
+    enabled: true
+    rate: 0.25
+`,
+		"summary.json": `{
+  "schemaVersion": "1.0",
+  "modules": [],
+  "strata": [
+    {"id": "edge:analytics->billing", "kind": "git-cochange-outlier", "title": "Low co-change", "detail": "0% co-change", "from": "analytics", "to": "billing", "edgeCount": 2, "riskScore": 75}
+  ],
+  "stats": {"modules": 2, "crossModuleEdges": 1, "cycles": 0, "strataCount": 1}
+}`,
+	})
+
+	fx.mustRun(t, []string{"calibrate", "--plan", "--from-summary", "summary.json", "--format", "json", "--output", "plan.json"})
+
+	plan := fx.readPlan(t)
+	if len(plan.VigilanceProbes) == 0 {
+		t.Fatalf("expected workspace calibrate.vigilanceProbes to inject probes into plan")
 	}
 
-	if !strings.Contains(res.Stdout, "Observed:") && !strings.Contains(res.Stdout, "Observed in codebase:") {
-		t.Errorf("interactive stdout missing reveal:\n%s", res.Stdout)
-	}
+	answersJSON := `{"answers": [{"questionId": "Q-01", "choice": "A"}, {"questionId": "` + plan.VigilanceProbes[0].ID + `", "choice": "B"}]}`
+	testutil.WriteTree(t, fx.dir, map[string]string{"answers.json": answersJSON})
 
-	calmData, err := os.ReadFile(filepath.Join(dir, "architecture", "system.calm.json"))
-	if err != nil {
-		t.Fatalf("read patched calm: %v", err)
-	}
-
-	if !strings.Contains(string(calmData), "human-ratified") {
-		t.Errorf("CALM not patched with human-ratified provenance:\n%s", string(calmData))
-	}
-
-	baseData, err := os.ReadFile(filepath.Join(dir, "exceptions", "concordia.baseline.json"))
-	if err != nil {
-		t.Fatalf("read baseline: %v", err)
-	}
-
-	if !strings.Contains(string(baseData), `"ruleId": "CAL-001"`) {
-		t.Errorf("baseline missing CAL-001 entry:\n%s", string(baseData))
+	applyRes := fx.mustRun(t, []string{"calibrate", "--plan-file", "plan.json", "--apply", "answers.json", "--format", "json"})
+	if !strings.Contains(applyRes.Stdout, calibrate.VigilanceStatusRubberStamp) {
+		t.Errorf("expected rubber-stamp-warning in apply output:\n%s", applyRes.Stdout)
 	}
 }
 
 func TestCalibrateApplyUsesBindingSourceRootsAndPreservesKindsAndPatchPairs(t *testing.T) {
 	t.Parallel()
 
+	fx := newCalibrationRegressionFixture(t)
+
+	fx.mustRun(t, []string{"calibrate", "--plan-file", "plan.json", "--apply", "answers.json", "--patch-calm", "--write-baseline", "--ratified-by", "alice@example.com"})
+	fx.assertPolicyAndBaseline(t)
+	fx.assertCALMRatification(t)
+}
+
+func newCalibrateFixture(t *testing.T, files map[string]string) *calibrateFixture {
+	t.Helper()
+
 	dir := t.TempDir()
-	writeCalibrationRegressionWorkspace(t, dir, buildCalibrationRegressionPlan(t))
+	testutil.WriteTree(t, dir, files)
 
-	res := runIn(t, dir, "calibrate", "--plan-file", "plan.json", "--apply", "answers.json", "--patch-calm", "--write-baseline", "--ratified-by", "alice@example.com")
-	if res.Code != 0 {
-		t.Fatalf("calibrate --apply exit = %d, stderr = %q, stdout = %q", res.Code, res.Stderr, res.Stdout)
-	}
+	return &calibrateFixture{dir: dir}
+}
 
-	assertCalibratedPolicyAndBaseline(t, dir)
-	assertCalibratedCALMRatification(t, dir)
+func newCalibrationRegressionFixture(t *testing.T) *calibrateFixture {
+	t.Helper()
+
+	return newCalibrateFixture(t, map[string]string{
+		"concordia.yaml": `metadata:
+  name: cal-regressions
+observation:
+  projects:
+    - {name: cal-regressions, root: .}
+architecture:
+  source: architecture/system.calm.json
+bindings:
+  files:
+    - bindings/bindings.json
+exceptions:
+  baseline: exceptions/concordia.baseline.json
+`,
+		"architecture/system.calm.json": `{
+  "$schema": "https://calm.finos.org/release/1.3/meta/calm.json",
+  "nodes": [
+    {"unique-id": "web", "node-type": "service", "name": "Web", "description": "Web"},
+    {"unique-id": "billing", "node-type": "service", "name": "Billing", "description": "Billing"},
+    {"unique-id": "db-secret", "node-type": "database", "name": "Secret", "description": "Secret"},
+    {"unique-id": "analytics", "node-type": "service", "name": "Analytics", "description": "Analytics"}
+  ],
+  "relationships": [
+    {
+      "unique-id": "rel-web-secret",
+      "relationship-type": {"connects": {"source": {"node": "web"}, "destination": {"node": "db-secret"}}}
+    },
+    {
+      "unique-id": "rel-analytics-billing",
+      "relationship-type": {"connects": {"source": {"node": "analytics"}, "destination": {"node": "billing"}}}
+    },
+    {
+      "unique-id": "rel-web-billing-unrelated",
+      "relationship-type": {"connects": {"source": {"node": "web"}, "destination": {"node": "billing"}}}
+    }
+  ]
+}`,
+		"bindings/bindings.json": `{
+  "bindings": [
+    {
+      "id": "bind-billing",
+      "architectureRef": "calm:node:billing",
+      "match": {"any": [{"kind": "sourceRoot", "value": "services/billing/**"}]}
+    }
+  ]
+}`,
+		"plan.json": buildCalibrationRegressionPlan(t),
+		"answers.json": `{"answers": [
+  {"questionId": "Q-01", "choice": "A"},
+  {"questionId": "Q-02", "choice": "B"},
+  {"questionId": "Q-03", "choice": "C"}
+]}`,
+	})
 }
 
 func buildCalibrationRegressionPlan(t *testing.T) string {
@@ -207,89 +298,88 @@ func buildCalibrationRegressionPlan(t *testing.T) string {
 	return string(planBytes)
 }
 
-func writeCalibrationRegressionWorkspace(t *testing.T, dir, planJSON string) {
+func (fx *calibrateFixture) mustRun(t *testing.T, args []string) result {
 	t.Helper()
 
-	testutil.WriteTree(t, dir, map[string]string{
-		"concordia.yaml": `metadata:
-  name: cal-regressions
-observation:
-  projects:
-    - {name: cal-regressions, root: .}
-architecture:
-  source: architecture/system.calm.json
-bindings:
-  files:
-    - bindings/bindings.json
-exceptions:
-  baseline: exceptions/concordia.baseline.json
-`,
-		"architecture/system.calm.json": `{
-  "$schema": "https://calm.finos.org/release/1.3/meta/calm.json",
-  "nodes": [
-    {"unique-id": "web", "node-type": "service", "name": "Web", "description": "Web"},
-    {"unique-id": "billing", "node-type": "service", "name": "Billing", "description": "Billing"},
-    {"unique-id": "db-secret", "node-type": "database", "name": "Secret", "description": "Secret"},
-    {"unique-id": "analytics", "node-type": "service", "name": "Analytics", "description": "Analytics"}
-  ],
-  "relationships": [
-    {
-      "unique-id": "rel-web-secret",
-      "relationship-type": {"connects": {"source": {"node": "web"}, "destination": {"node": "db-secret"}}}
-    },
-    {
-      "unique-id": "rel-analytics-billing",
-      "relationship-type": {"connects": {"source": {"node": "analytics"}, "destination": {"node": "billing"}}}
-    },
-    {
-      "unique-id": "rel-web-billing-unrelated",
-      "relationship-type": {"connects": {"source": {"node": "web"}, "destination": {"node": "billing"}}}
-    }
-  ]
-}`,
-		"bindings/bindings.json": `{
-  "bindings": [
-    {
-      "id": "bind-billing",
-      "architectureRef": "calm:node:billing",
-      "match": {"any": [{"kind": "sourceRoot", "value": "services/billing/**"}]}
-    }
-  ]
-}`,
-		"plan.json": planJSON,
-		"answers.json": `{"answers": [
-  {"questionId": "Q-01", "choice": "A"},
-  {"questionId": "Q-02", "choice": "B"},
-  {"questionId": "Q-03", "choice": "C"}
-]}`,
-	})
+	return fx.mustRunWith(t, &runConfig{Dir: fx.dir}, args)
 }
 
-func assertCalibratedPolicyAndBaseline(t *testing.T, dir string) {
+func (fx *calibrateFixture) mustRunWith(t *testing.T, cfg *runConfig, args []string) result {
 	t.Helper()
 
-	policyBytes, err := os.ReadFile(filepath.Join(dir, "policies", "calibrated.policy.yaml"))
+	res := runWith(t, cfg, args...)
+	if res.Code != 0 {
+		t.Fatalf("command %v exit = %d, stderr = %q, stdout = %q", args, res.Code, res.Stderr, res.Stdout)
+	}
+
+	return res
+}
+
+func (fx *calibrateFixture) readFile(t *testing.T, relPath []string) []byte {
+	t.Helper()
+
+	parts := append([]string{fx.dir}, relPath...)
+
+	raw, err := os.ReadFile(filepath.Join(parts...))
 	if err != nil {
-		t.Fatalf("read policy: %v", err)
+		t.Fatalf("read %s: %v", filepath.Join(relPath...), err)
 	}
 
-	policyText := string(policyBytes)
-	if !strings.Contains(policyText, "services/billing/api/**") || !strings.Contains(policyText, "services/billing/public/**") {
-		t.Errorf("policy missing bound billing sourceRoots:\n%s", policyText)
+	return raw
+}
+
+func (fx *calibrateFixture) readPlan(t *testing.T) calibrate.Plan {
+	t.Helper()
+
+	var plan calibrate.Plan
+	if err := json.Unmarshal(fx.readFile(t, []string{"plan.json"}), &plan); err != nil {
+		t.Fatalf("decode plan.json: %v", err)
 	}
 
-	if strings.Contains(policyText, "- billing/api/**") {
-		t.Errorf("policy still contains naive <nodeId>/api/** root:\n%s", policyText)
-	}
+	return plan
+}
 
-	if !strings.Contains(policyText, "references-secret") {
-		t.Errorf("policy missing preserved references-secret edge kind:\n%s", policyText)
-	}
+func (fx *calibrateFixture) assertFile(t *testing.T, exp *fileExpectation) {
+	t.Helper()
 
-	baseBytes, err := os.ReadFile(filepath.Join(dir, "exceptions", "concordia.baseline.json"))
-	if err != nil {
-		t.Fatalf("read baseline: %v", err)
+	raw := fx.readFile(t, exp.relPath)
+	exp.assertWants(t, raw)
+	exp.assertForbids(t, raw)
+}
+
+func (exp *fileExpectation) assertWants(t *testing.T, raw []byte) {
+	t.Helper()
+
+	for _, want := range exp.wants {
+		if !bytes.Contains(raw, []byte(want)) {
+			t.Errorf("%s missing %q:\n%s", exp.label, want, string(raw))
+		}
 	}
+}
+
+func (exp *fileExpectation) assertForbids(t *testing.T, raw []byte) {
+	t.Helper()
+
+	for _, forbid := range exp.forbids {
+		if bytes.Contains(raw, []byte(forbid)) {
+			t.Errorf("%s unexpectedly contains %q:\n%s", exp.label, forbid, string(raw))
+		}
+	}
+}
+
+func (fx *calibrateFixture) assertPolicyAndBaseline(t *testing.T) {
+	t.Helper()
+
+	fx.assertFile(t, &fileExpectation{
+		label:   "policy",
+		relPath: []string{"policies", "calibrated.policy.yaml"},
+		wants: []string{
+			"services/billing/api/**",
+			"services/billing/public/**",
+			"references-secret",
+		},
+		forbids: []string{"- billing/api/**"},
+	})
 
 	wantFP := core.Fingerprint(core.Parts{
 		RuleID:                   "CAL-002",
@@ -300,18 +390,33 @@ func assertCalibratedPolicyAndBaseline(t *testing.T, dir string) {
 		TargetQualifiedName:      "k8s/Secret/default/db-secret",
 		NormalizedRepositoryPath: "k8s/web.yaml",
 	})
-	if !strings.Contains(string(baseBytes), wantFP) {
-		t.Errorf("baseline missing real conformance fingerprint %s:\n%s", wantFP, string(baseBytes))
+	fx.assertFile(t, &fileExpectation{
+		label:   "baseline",
+		relPath: []string{"exceptions", "concordia.baseline.json"},
+		wants:   []string{wantFP},
+	})
+}
+
+func (fx *calibrateFixture) assertCALMRatification(t *testing.T) {
+	t.Helper()
+
+	calmBytes := fx.readFile(t, []string{"architecture", "system.calm.json"})
+	ratified := parseRatifiedRelationships(t, calmBytes)
+
+	checks := []ratificationExpectation{
+		{id: "rel-analytics-billing", want: true},
+		{id: "rel-web-secret", want: false},
+		{id: "rel-web-billing-unrelated", want: false},
+	}
+	for _, check := range checks {
+		if ratified[check.id] != check.want {
+			t.Errorf("%s ratified = %v, want %v:\n%s", check.id, ratified[check.id], check.want, string(calmBytes))
+		}
 	}
 }
 
-func assertCalibratedCALMRatification(t *testing.T, dir string) {
+func parseRatifiedRelationships(t *testing.T, calmBytes []byte) map[string]bool {
 	t.Helper()
-
-	calmBytes, err := os.ReadFile(filepath.Join(dir, "architecture", "system.calm.json"))
-	if err != nil {
-		t.Fatalf("read patched calm: %v", err)
-	}
 
 	var doc map[string]any
 	if err := json.Unmarshal(calmBytes, &doc); err != nil {
@@ -319,7 +424,7 @@ func assertCalibratedCALMRatification(t *testing.T, dir string) {
 	}
 
 	rawRels, _ := doc["relationships"].([]any)
-	ratified := map[string]bool{}
+	ratified := make(map[string]bool, len(rawRels))
 
 	for _, item := range rawRels {
 		rel, _ := item.(map[string]any)
@@ -329,15 +434,17 @@ func assertCalibratedCALMRatification(t *testing.T, dir string) {
 		ratified[id] = hasProv
 	}
 
-	if !ratified["rel-analytics-billing"] {
-		t.Errorf("rel-analytics-billing should be ratified:\n%s", string(calmBytes))
+	return ratified
+}
+
+func assertContainsAnyNeedle(t *testing.T, text string, needles []string) {
+	t.Helper()
+
+	for _, needle := range needles {
+		if strings.Contains(text, needle) {
+			return
+		}
 	}
 
-	if ratified["rel-web-secret"] {
-		t.Errorf("forbidden rel-web-secret must NOT be ratified:\n%s", string(calmBytes))
-	}
-
-	if ratified["rel-web-billing-unrelated"] {
-		t.Errorf("unrelated rel-web-billing-unrelated must NOT be ratified:\n%s", string(calmBytes))
-	}
+	t.Errorf("interactive stdout missing reveal:\n%s", text)
 }

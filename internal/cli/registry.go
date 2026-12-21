@@ -41,5 +41,7 @@ func commandConstructors() []func(host *Host) *cobra.Command {
 		newCalibrateCmd,
 		newRatifyCmd,
 		newStatsCmd,
+		newUICmd,
+		newReceiptCmd,
 	}
 }

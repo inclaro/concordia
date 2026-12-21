@@ -40,7 +40,7 @@ func newExportCmd(host *Host) *cobra.Command {
 	cmd.Flags().BoolVar(&opts.Sign, "sign", false, "sign the bundle with cosign")
 	cmd.Flags().StringVar(&opts.SignKey, "sign-key", "", "cosign key reference (default: keyless signing)")
 
-	command.AddCommand(cmd, newExportVerifyCmd(host))
+	command.AddCommand(cmd, newExportVerifyCmd(host), newExportSiteCmd(host))
 
 	return command
 }

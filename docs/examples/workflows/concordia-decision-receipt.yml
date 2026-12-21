@@ -1,0 +1,314 @@
+# Example GitHub Actions workflow for recording OIDC/Cosign-signed Concordia decision receipts.
+#
+# Required configuration (fail-closed if neither is set):
+#   - vars.CONCORDIA_ARCHITECT_TEAM: GitHub org team slug (or "org/team-slug") authorized to ratify decisions
+#   - vars.CONCORDIA_ARCHITECT_LOGINS: Comma- or whitespace-separated list of authorized GitHub logins
+# Optional secret:
+#   - secrets.CONCORDIA_ARCHITECT_TEAM_TOKEN: Token with read:org scope if GITHUB_TOKEN cannot query team membership
+#
+# Required PR comment format:
+#   /concordia <approve|ratify|attest> <target-id> --commit <40-hex-sha> [reason]
+name: Concordia Decision Receipt
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write
+
+jobs:
+  record-receipt:
+    if: >-
+      github.event.issue.pull_request != null &&
+      (startsWith(github.event.comment.body, '/concordia approve ') ||
+       startsWith(github.event.comment.body, '/concordia ratify ') ||
+       startsWith(github.event.comment.body, '/concordia attest '))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Authorize Concordia architect
+        env:
+          ACTOR: ${{ github.event.comment.user.login }}
+          ACTOR_TYPE: ${{ github.event.comment.user.type }}
+          ARCHITECT_TEAM: ${{ vars.CONCORDIA_ARCHITECT_TEAM }}
+          ARCHITECT_LOGINS: ${{ vars.CONCORDIA_ARCHITECT_LOGINS }}
+          ARCHITECT_TEAM_TOKEN: ${{ secrets.CONCORDIA_ARCHITECT_TEAM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          set -f
+
+          if [[ -z "${ACTOR}" || "${ACTOR_TYPE}" == "Bot" || "${ACTOR}" == "." || "${ACTOR}" == ".." || ! "${ACTOR}" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+            echo "::error::Comment actor '${ACTOR}' (type=${ACTOR_TYPE}) is not an authorized human architect." >&2
+            exit 1
+          fi
+
+          configured=false
+          authorized=false
+          actor_lc="${ACTOR,,}"
+
+          if [[ -n "${ARCHITECT_LOGINS//[[:space:],]/}" ]]; then
+            configured=true
+            normalized_logins="${ARCHITECT_LOGINS//,/ }"
+            for allowed in ${normalized_logins}; do
+              if [[ "${allowed,,}" == "${actor_lc}" ]]; then
+                authorized=true
+                break
+              fi
+            done
+          fi
+
+          if [[ "${authorized}" != "true" && -n "${ARCHITECT_TEAM//[[:space:]]/}" ]]; then
+            configured=true
+            team_spec="${ARCHITECT_TEAM#"${ARCHITECT_TEAM%%[![:space:]]*}"}"
+            team_spec="${team_spec%"${team_spec##*[![:space:]]}"}"
+            if [[ "${team_spec}" == */* ]]; then
+              team_org="${team_spec%%/*}"
+              team_slug="${team_spec#*/}"
+            else
+              team_org="${REPO_OWNER}"
+              team_slug="${team_spec}"
+            fi
+
+            if [[ -z "${team_org}" || -z "${team_slug}" || ! "${team_org}" =~ ^[a-zA-Z0-9._-]+$ || ! "${team_slug}" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+              echo "::error::Invalid CONCORDIA_ARCHITECT_TEAM value '${ARCHITECT_TEAM}'." >&2
+              exit 1
+            fi
+
+            team_token="${ARCHITECT_TEAM_TOKEN:-${GH_TOKEN}}"
+            if membership_state="$(
+              GH_TOKEN="${team_token}" gh api \
+                -H "Accept: application/vnd.github+json" \
+                "/orgs/${team_org}/teams/${team_slug}/memberships/${ACTOR}" \
+                --jq '.state // empty'
+            )"; then
+              if [[ "${membership_state}" == "active" ]]; then
+                authorized=true
+              fi
+            else
+              echo "Warning: team membership query for ${team_org}/${team_slug} failed (ensure CONCORDIA_ARCHITECT_TEAM_TOKEN has read:org if using an org team)." >&2
+            fi
+          fi
+
+          if [[ "${configured}" != "true" ]]; then
+            echo "::error::Fail closed: neither vars.CONCORDIA_ARCHITECT_TEAM nor vars.CONCORDIA_ARCHITECT_LOGINS is configured." >&2
+            exit 1
+          fi
+
+          if [[ "${authorized}" != "true" ]]; then
+            echo "::error::Fail closed: @${ACTOR} is not in the configured Concordia architect team or allowlist." >&2
+            exit 1
+          fi
+
+      - name: Parse and validate commit-bound slash command
+        id: cmd
+        env:
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: |
+          set -euo pipefail
+          set -f
+
+          trimmed="${COMMENT_BODY#"${COMMENT_BODY%%[![:space:]]*}"}"
+          first_line="${trimmed%%$'\n'*}"
+          first_line="${first_line%$'\r'}"
+          read -ra fields <<< "${first_line}"
+
+          if [[ ${#fields[@]} -lt 4 || "${fields[0]}" != "/concordia" ]]; then
+            echo "::error::Comment must start with '/concordia approve|ratify|attest <id> --commit <40-hex-sha> [reason]'." >&2
+            exit 1
+          fi
+
+          action="${fields[1],,}"
+          case "${action}" in
+            approve|ratify|attest) ;;
+            *)
+              echo "::error::Unsupported /concordia action '${fields[1]}' (expected approve, ratify, or attest)." >&2
+              exit 1
+              ;;
+          esac
+
+          target_id="${fields[2]}"
+          if [[ -z "${target_id}" || "${target_id}" == -* ]]; then
+            echo "::error::Missing target ID after '/concordia ${action}'." >&2
+            exit 1
+          fi
+
+          commit_sha=""
+          commit_count=0
+          i=3
+          while [[ ${i} -lt ${#fields[@]} ]]; do
+            token="${fields[${i}]}"
+            if [[ "${token}" == "--commit" ]]; then
+              next_idx=$((i + 1))
+              if [[ ${next_idx} -ge ${#fields[@]} ]]; then
+                echo "::error::'--commit' flag requires a 40-character hex SHA argument." >&2
+                exit 1
+              fi
+              commit_sha="${fields[${next_idx}]}"
+              commit_count=$((commit_count + 1))
+              i=$((i + 2))
+              continue
+            elif [[ "${token}" == --commit=* ]]; then
+              commit_sha="${token#--commit=}"
+              commit_count=$((commit_count + 1))
+            fi
+            i=$((i + 1))
+          done
+
+          if [[ ${commit_count} -ne 1 ]]; then
+            echo "::error::Approval command must specify '--commit <40-hex-sha>' exactly once." >&2
+            exit 1
+          fi
+
+          if [[ ! "${commit_sha}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error::Invalid commit SHA '${commit_sha}'; expected a 40-character hexadecimal Git commit SHA." >&2
+            exit 1
+          fi
+
+          echo "sha=${commit_sha,,}" >> "${GITHUB_OUTPUT}"
+
+      - name: Fetch PR metadata and verify head commit
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          EXPECTED_SHA: ${{ steps.cmd.outputs.sha }}
+        run: |
+          set -euo pipefail
+
+          pr_json="$(gh pr view "$PR_NUMBER" --json headRefName,headRefOid,isCrossRepository,state)"
+          pr_state="$(echo "$pr_json" | jq -r .state)"
+          is_fork="$(echo "$pr_json" | jq -r .isCrossRepository)"
+          head_ref="$(echo "$pr_json" | jq -r .headRefName)"
+          head_sha="$(echo "$pr_json" | jq -r .headRefOid)"
+
+          if [[ "$pr_state" != "OPEN" ]]; then
+            echo "::error::PR #${PR_NUMBER} is not OPEN (state=${pr_state})." >&2
+            exit 1
+          fi
+
+          if [[ "$is_fork" == "true" ]]; then
+            echo "::error::Cross-repository (fork) PRs cannot be ratified with repository push." >&2
+            exit 1
+          fi
+
+          if [[ -z "$head_ref" || ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Unable to resolve valid PR headRefName/headRefOid." >&2
+            exit 1
+          fi
+
+          if [[ "${head_sha,,}" != "${EXPECTED_SHA}" ]]; then
+            echo "::error::Commit mismatch: comment --commit (${EXPECTED_SHA}) does not match PR headRefOid (${head_sha})." >&2
+            exit 1
+          fi
+
+          {
+            echo "ref=${head_ref}"
+            echo "sha=${head_sha}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pr.outputs.ref }}
+
+      - name: Verify checked-out HEAD matches bound commit
+        env:
+          EXPECTED_SHA: ${{ steps.cmd.outputs.sha }}
+        run: |
+          set -euo pipefail
+          checked_out_sha="$(git rev-parse HEAD)"
+          if [[ "${checked_out_sha,,}" != "${EXPECTED_SHA}" ]]; then
+            echo "::error::Commit mismatch: checked-out HEAD (${checked_out_sha}) does not match comment --commit (${EXPECTED_SHA})." >&2
+            exit 1
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - name: Install Concordia CLI
+        run: |
+          go install github.com/inclaro/concordia/cmd/concordia@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Cosign for keyless OIDC signing
+        uses: sigstore/cosign-installer@v3.8.1
+
+      - name: Apply Concordia decision receipt
+        id: receipt
+        env:
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          ACTOR: ${{ github.event.comment.user.login }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          EXPECTED_SHA: ${{ steps.cmd.outputs.sha }}
+        run: |
+          set -euo pipefail
+          out="$(concordia receipt apply \
+            --comment "$COMMENT_BODY" \
+            --actor "$ACTOR" \
+            --pr "$PR_NUMBER" \
+            --commit "$EXPECTED_SHA" \
+            --format json)"
+          path="$(echo "$out" | jq -r .outputPath)"
+          echo "path=${path}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify PR headRefOid and HEAD immediately before signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          EXPECTED_SHA: ${{ steps.cmd.outputs.sha }}
+        run: |
+          set -euo pipefail
+          current_head_sha="$(gh pr view "$PR_NUMBER" --json headRefOid -q .headRefOid)"
+          checked_out_sha="$(git rev-parse HEAD)"
+          if [[ "${current_head_sha,,}" != "${EXPECTED_SHA}" ]]; then
+            echo "::error::PR headRefOid moved (${current_head_sha} != ${EXPECTED_SHA}); aborting signing." >&2
+            exit 1
+          fi
+          if [[ "${checked_out_sha,,}" != "${EXPECTED_SHA}" ]]; then
+            echo "::error::Checked-out HEAD (${checked_out_sha}) does not match ${EXPECTED_SHA}; aborting signing." >&2
+            exit 1
+          fi
+
+      - name: Sign decision receipt with GitHub OIDC keyless Cosign
+        env:
+          RECEIPT_PATH: ${{ steps.receipt.outputs.path }}
+        run: |
+          cosign sign-blob --yes \
+            --bundle "${RECEIPT_PATH}.sigstore.json" \
+            "$RECEIPT_PATH"
+
+      - name: Commit and push signed decision receipt to PR branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RECEIPT_PATH: ${{ steps.receipt.outputs.path }}
+          ACTOR: ${{ github.event.comment.user.login }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          HEAD_REF: ${{ steps.pr.outputs.ref }}
+          EXPECTED_SHA: ${{ steps.cmd.outputs.sha }}
+        run: |
+          set -euo pipefail
+          current_head_sha="$(gh pr view "$PR_NUMBER" --json headRefOid -q .headRefOid)"
+          checked_out_sha="$(git rev-parse HEAD)"
+          if [[ "${current_head_sha,,}" != "${EXPECTED_SHA}" ]]; then
+            echo "::error::PR headRefOid moved (${current_head_sha} != ${EXPECTED_SHA}); aborting push." >&2
+            exit 1
+          fi
+          if [[ "${checked_out_sha,,}" != "${EXPECTED_SHA}" ]]; then
+            echo "::error::Checked-out HEAD (${checked_out_sha}) does not match ${EXPECTED_SHA}; aborting push." >&2
+            exit 1
+          fi
+
+          git config user.name "concordia-bot[bot]"
+          git config user.email "concordia-bot[bot]@users.noreply.github.com"
+          git add "$RECEIPT_PATH" "${RECEIPT_PATH}.sigstore.json"
+          git commit -m "chore(governance): record signed Concordia receipt for PR #${PR_NUMBER} by @${ACTOR}"
+          git push origin "HEAD:refs/heads/${HEAD_REF}"

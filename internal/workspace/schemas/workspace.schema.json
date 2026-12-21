@@ -60,6 +60,9 @@
     "report": {
       "$ref": "#/$defs/report"
     },
+    "calibrate": {
+      "$ref": "#/$defs/calibrate"
+    },
     "profiles": {
       "type": "object",
       "additionalProperties": {
@@ -68,6 +71,21 @@
     }
   },
   "$defs": {
+    "calibrate": {
+      "description": "Configuration for active oracle calibration (`concordia calibrate`).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vigilanceProbes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "rate": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        }
+      }
+    },
     "adr": {
       "description": "ADR governance: the decision register files, the lifecycle profile and the scope triggers.",
       "type": "object",

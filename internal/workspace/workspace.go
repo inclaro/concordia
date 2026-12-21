@@ -258,10 +258,12 @@ type Workspace struct {
 	// Assessments is the assessment configuration. Nil when the workspace has no `assessments` key.
 	Assessments *Assessments `json:"assessments,omitempty"`
 	// Assurance is the assurance evidence configuration. Nil when the workspace has no `assurance` key.
-	Assurance   *Assurance  `json:"assurance,omitempty"`
-	Check       Check       `json:"check"`
-	Observation Observation `json:"observation"`
-	Limits      Limits      `json:"limits"`
+	Assurance *Assurance `json:"assurance,omitempty"`
+	// Calibrate is the active oracle calibration configuration. Nil when the workspace has no `calibrate` key.
+	Calibrate   *CalibrateConfig `json:"calibrate,omitempty"`
+	Check       Check            `json:"check"`
+	Observation Observation      `json:"observation"`
+	Limits      Limits           `json:"limits"`
 }
 
 type object = map[string]any
@@ -442,6 +444,7 @@ func (loader *workspaceLoader) load() (*Workspace, error) {
 	space.Trust = trustOf(merged)
 	space.Assessments = assessmentsOf(merged)
 	space.Assurance = assuranceOf(merged)
+	space.Calibrate = calibrateOf(merged)
 
 	if err := loader.checkWorkspace(space); err != nil {
 		return nil, err
@@ -787,6 +790,36 @@ func (loader *workspaceLoader) applyDefaults(merged object) *Workspace {
 		Check:        checkOf(merged),
 		Report:       Report{Outputs: reportOutputs(obj(merged, "report"))},
 	}
+}
+
+// CalibrateConfig holds workspace-level configuration for `concordia calibrate`.
+type CalibrateConfig struct {
+	VigilanceProbes *VigilanceProbesConfig `json:"vigilanceProbes,omitempty" yaml:"vigilanceProbes,omitempty"`
+}
+
+// VigilanceProbesConfig configures opt-in synthetic breach probes in calibration sessions.
+type VigilanceProbesConfig struct {
+	Rate    float64 `json:"rate,omitempty" yaml:"rate,omitempty"`
+	Enabled bool    `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+}
+
+func calibrateOf(merged object) *CalibrateConfig {
+	raw := obj(merged, "calibrate")
+	if raw == nil {
+		return nil
+	}
+
+	out := &CalibrateConfig{}
+
+	if probes := obj(raw, "vigilanceProbes"); probes != nil {
+		enabled, _ := probes["enabled"].(bool)
+		out.VigilanceProbes = &VigilanceProbesConfig{
+			Enabled: enabled,
+			Rate:    num(probes, "rate", 0),
+		}
+	}
+
+	return out
 }
 
 func projects(obs object) []Project {

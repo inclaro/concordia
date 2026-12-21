@@ -876,6 +876,30 @@ Aggregates per-rule active, baselined, waived, expired-waiver, and unknown count
 concordia stats [--history <dir>] [--results <file>...] [--fp-threshold 0.10] [--format pretty|json]
 ```
 
+## export site
+
+Generates a zero-server, CI-publishable static HTML/CSS/JS architecture audit portal (default `build/concordia/site/`) embedding `results.json`, `stats.json`, `witnesses.json`, and `proof-card.json` with real coverage ratios and client-side search.
+
+```text
+concordia export site [--results <path>] [--witnesses <path>] [--proof-card <path>] [--stats <path>] [--dir <out-dir>] [--title <text>] [--format pretty|json]
+```
+
+## ui
+
+Serves the static architecture audit portal on `localhost` (`127.0.0.1:8787` by default) for teams that inspect results locally without CI publishing. Rebuilds the static site automatically when missing or when `--build` is set.
+
+```text
+concordia ui [--site <dir>] [--addr 127.0.0.1:8787] [--results <path>] [--build]
+```
+
+## receipt apply
+
+Parses a forge pull-request slash command (`/concordia approve|ratify|attest <id> [reason]`) and writes a structured `human-ratified` decision receipt YAML under `.concordia/receipts/` ready for keyless OIDC Cosign signing (see `docs/examples/workflows/concordia-decision-receipt.yml`).
+
+```text
+concordia receipt apply --comment <text> --actor <user> [--pr <number>] [--commit <sha>] [--output-dir <dir>] [--format pretty|json]
+```
+
 ## clean
 
 Removes caches, generated files, or the CBM project.
