@@ -126,104 +126,116 @@ func TestADRGovernanceArea(t *testing.T) {
 func TestADRGovernanceSARIF(t *testing.T) {
 	t.Parallel()
 
-	t.Run("the location is the ADR path and line", func(t *testing.T) {
-		t.Parallel()
+	t.Run("the location is the ADR path and line", testADRSARIFLocation)
+	t.Run("a finding without a location falls back to the register entry", testADRSARIFFallbackRegister)
+	t.Run("a decision finding with no location uses the ADR file of its decision", testADRSARIFFallbackDecision)
+	t.Run("the run properties hold the area and the decisions", testADRSARIFRunProperties)
+	t.Run("no register leaves the SARIF without the property", testADRSARIFWithoutRegister)
+}
 
-		data, doc := renderSarif(t, testutil.ADRRun(true))
-		assertValid(t, sarifValidator(t), data)
+func testADRSARIFLocation(t *testing.T) {
+	t.Parallel()
 
-		var found bool
+	data, doc := renderSarif(t, testutil.ADRRun(true))
+	assertValid(t, sarifValidator(t), data)
 
-		for _, result := range doc.Runs[0].Results {
-			if result.RuleID != "GOV-ADR-002" {
-				continue
-			}
+	var found bool
 
-			found = true
+	for i := range doc.Runs[0].Results {
+		result := &doc.Runs[0].Results[i]
+		if result.RuleID != "GOV-ADR-002" {
+			continue
+		}
 
-			equal(t, len(result.Locations), 1)
+		found = true
 
+		equal(t, len(result.Locations), 1)
+
+		loc := result.Locations[0].PhysicalLocation
+		equal(t, loc.ArtifactLocation.URI, testutil.ADRPath)
+		equal(t, loc.ArtifactLocation.URIBaseID, "SRCROOT")
+		equal(t, loc.Region.StartLine, testutil.ADRStatusLine)
+		equal(t, result.Properties["area"], any("adrGovernance"))
+		equal(t, result.Properties["decisionId"], any("ADR-3"))
+	}
+
+	if !found {
+		t.Fatalf("no GOV-ADR-002 result in %s", data)
+	}
+}
+
+func testADRSARIFFallbackRegister(t *testing.T) {
+	t.Parallel()
+
+	_, doc := renderSarif(t, testutil.ADRRun(true))
+
+	for i := range doc.Runs[0].Results {
+		result := &doc.Runs[0].Results[i]
+		if result.RuleID == "GOV-ADR-003" {
+			equal(t, result.Locations[0].PhysicalLocation.ArtifactLocation.URI, testutil.ADRRegisterPath)
+			equal(t, result.Locations[0].PhysicalLocation.Region.StartLine, 12)
+		}
+	}
+}
+
+func testADRSARIFFallbackDecision(t *testing.T) {
+	t.Parallel()
+
+	run := testutil.ADRRun(true)
+	clearDecisionLocations(run)
+
+	_, doc := renderSarif(t, run)
+
+	for i := range doc.Runs[0].Results {
+		result := &doc.Runs[0].Results[i]
+		if result.RuleID == "GOV-ADR-002" {
 			loc := result.Locations[0].PhysicalLocation
 			equal(t, loc.ArtifactLocation.URI, testutil.ADRPath)
-			equal(t, loc.ArtifactLocation.URIBaseID, "SRCROOT")
 			equal(t, loc.Region.StartLine, testutil.ADRStatusLine)
-			equal(t, result.Properties["area"], any("adrGovernance"))
-			equal(t, result.Properties["decisionId"], any("ADR-3"))
 		}
+	}
+}
 
-		if !found {
-			t.Fatalf("no GOV-ADR-002 result in %s", data)
+func clearDecisionLocations(run *conformance.Run) {
+	for i := range run.Findings {
+		if run.Findings[i].Decision != nil {
+			run.Findings[i].Location = nil
 		}
-	})
+	}
+}
 
-	t.Run("a finding without a location falls back to the register entry", func(t *testing.T) {
-		t.Parallel()
+func testADRSARIFRunProperties(t *testing.T) {
+	t.Parallel()
 
-		_, doc := renderSarif(t, testutil.ADRRun(true))
+	data, _ := renderSarif(t, testutil.ADRRun(true))
 
-		for _, result := range doc.Runs[0].Results {
-			if result.RuleID == "GOV-ADR-003" {
-				equal(t, result.Locations[0].PhysicalLocation.ArtifactLocation.URI, testutil.ADRRegisterPath)
-				equal(t, result.Locations[0].PhysicalLocation.Region.StartLine, 12)
-			}
-		}
-	})
+	var raw struct {
+		Runs []struct {
+			Properties struct {
+				ADR struct {
+					Verdict   string `json:"verdict"`
+					Decisions []struct {
+						ID            string `json:"id"`
+						Applicability string `json:"applicability"`
+					} `json:"decisions"`
+				} `json:"adrGovernance"`
+			} `json:"properties"`
+		} `json:"runs"`
+	}
 
-	t.Run("a decision finding with no location uses the ADR file of its decision", func(t *testing.T) {
-		t.Parallel()
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
 
-		run := testutil.ADRRun(true)
+	area := raw.Runs[0].Properties.ADR
+	equal(t, area.Verdict, "violation")
+	equal(t, len(area.Decisions), 1)
+	equal(t, area.Decisions[0].Applicability, "superseded")
+}
 
-		for i := range run.Findings {
-			if run.Findings[i].Decision != nil {
-				run.Findings[i].Location = nil
-			}
-		}
+func testADRSARIFWithoutRegister(t *testing.T) {
+	t.Parallel()
 
-		_, doc := renderSarif(t, run)
-
-		for _, result := range doc.Runs[0].Results {
-			if result.RuleID == "GOV-ADR-002" {
-				loc := result.Locations[0].PhysicalLocation
-				equal(t, loc.ArtifactLocation.URI, testutil.ADRPath)
-				equal(t, loc.Region.StartLine, testutil.ADRStatusLine)
-			}
-		}
-	})
-
-	t.Run("the run properties hold the area and the decisions", func(t *testing.T) {
-		t.Parallel()
-
-		data, _ := renderSarif(t, testutil.ADRRun(true))
-
-		var raw struct {
-			Runs []struct {
-				Properties struct {
-					ADR struct {
-						Verdict   string `json:"verdict"`
-						Decisions []struct {
-							ID            string `json:"id"`
-							Applicability string `json:"applicability"`
-						} `json:"decisions"`
-					} `json:"adrGovernance"`
-				} `json:"properties"`
-			} `json:"runs"`
-		}
-
-		if err := json.Unmarshal(data, &raw); err != nil {
-			t.Fatal(err)
-		}
-
-		area := raw.Runs[0].Properties.ADR
-		equal(t, area.Verdict, "violation")
-		equal(t, len(area.Decisions), 1)
-		equal(t, area.Decisions[0].Applicability, "superseded")
-	})
-
-	t.Run("no register leaves the SARIF without the property", func(t *testing.T) {
-		t.Parallel()
-
-		data, _ := renderSarif(t, testutil.SampleRun())
-		notContains(t, string(data), "adrGovernance")
-	})
+	data, _ := renderSarif(t, testutil.SampleRun())
+	notContains(t, string(data), "adrGovernance")
 }

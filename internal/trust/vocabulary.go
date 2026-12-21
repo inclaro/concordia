@@ -9,6 +9,7 @@
 package trust
 
 import (
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -45,23 +46,20 @@ type Vocabulary struct {
 // built-in dimensions come first, then the declared ones in their given order
 // without duplicates. Classifications keep their given order without duplicates.
 func NewVocabulary(declaredDimensions, classifications []string) Vocabulary {
-	dimensions := BuiltinDimensions()
-
-	for _, name := range declaredDimensions {
-		if !slices.Contains(dimensions, name) {
-			dimensions = append(dimensions, name)
-		}
-	}
-
-	list := make([]string, 0, len(classifications))
-
-	for _, class := range classifications {
-		if !slices.Contains(list, class) {
-			list = append(list, class)
-		}
-	}
+	dimensions := appendUnique(BuiltinDimensions(), declaredDimensions)
+	list := appendUnique(make([]string, 0, len(classifications)), classifications)
 
 	return Vocabulary{dimensions: dimensions, classifications: list}
+}
+
+func appendUnique(dst, src []string) []string {
+	for _, item := range src {
+		if !slices.Contains(dst, item) {
+			dst = append(dst, item)
+		}
+	}
+
+	return dst
 }
 
 // Dimensions gives every accepted dimension name (built-ins first). Never nil.
@@ -158,13 +156,9 @@ func (v Vocabulary) Check(decl Declaration) []Problem {
 // declaration d is not modified.
 func (v Vocabulary) Valid(d Declaration) (Declaration, []Problem) {
 	problems := v.Check(d)
-	out := Declaration{Classification: d.Classification}
-
-	if len(d.Dimensions) > 0 {
-		out.Dimensions = make(map[string]string, len(d.Dimensions))
-		for name, value := range d.Dimensions {
-			out.Dimensions[name] = value
-		}
+	out := Declaration{
+		Dimensions:     maps.Clone(d.Dimensions),
+		Classification: d.Classification,
 	}
 
 	for _, p := range problems {

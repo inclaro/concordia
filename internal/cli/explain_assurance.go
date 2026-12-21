@@ -65,7 +65,11 @@ func lastCandidates(wsp *workspace.Workspace) []conformance.TestCandidate {
 		} `json:"assurance"`
 	}
 
-	if json.Unmarshal(data, &doc) != nil || doc.Assurance == nil || doc.Assurance.Candidates == nil {
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return []conformance.TestCandidate{}
+	}
+
+	if doc.Assurance == nil || doc.Assurance.Candidates == nil {
 		return []conformance.TestCandidate{}
 	}
 

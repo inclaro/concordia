@@ -74,7 +74,7 @@ func record(t *testing.T, spec *recordSpec) provenance.Record {
 		predicate["outcome"] = statement.DeploymentSucceeded
 	}
 
-	loaded := parse(t, spec.path, spec.subject, statement.PredicateDeploymentRecord, predicate)
+	loaded := parse(t, statementSpec{path: spec.path, subject: spec.subject, predicateType: statement.PredicateDeploymentRecord, predicate: predicate})
 
 	got, err := provenance.NewRecord(&loaded, spec.verification, obligation(), config())
 	if err != nil {
@@ -88,7 +88,7 @@ func observation(t *testing.T, spec *recordSpec) provenance.Observation {
 	t.Helper()
 
 	spec.fill()
-	loaded := parse(t, spec.path, spec.subject, statement.PredicateWorkloadObservation, placement(spec))
+	loaded := parse(t, statementSpec{path: spec.path, subject: spec.subject, predicateType: statement.PredicateWorkloadObservation, predicate: placement(spec)})
 
 	got, err := provenance.NewObservation(&loaded, spec.verification, obligation(), config())
 	if err != nil {
@@ -569,7 +569,7 @@ func TestNewRecordKeepsTheStatementIdentity(t *testing.T) {
 		t.Errorf("record = %+v", rec)
 	}
 
-	loaded := parse(t, "x.json", digestA, statement.PredicatePlan, map[string]any{})
+	loaded := parse(t, statementSpec{path: "x.json", subject: digestA, predicateType: statement.PredicatePlan, predicate: map[string]any{}})
 
 	if _, err := provenance.NewRecord(&loaded, verified("ci-build"), obligation(), config()); err == nil {
 		t.Error("a predicate of another type must be an error")

@@ -281,25 +281,37 @@ func parseLock(raw any) (*Lockfile, bool) {
 	parsed := &Lockfile{
 		LockVersion: lockVersion,
 		Resolved: LockResolved{
-			Calm: LockCalm{SchemaVersion: str(obj(resolved, "calm"), "schemaVersion", DefaultCalmSchemaVersion)},
-			CBM:  cbm,
+			Calm:        LockCalm{SchemaVersion: str(obj(resolved, "calm"), "schemaVersion", DefaultCalmSchemaVersion)},
+			CBM:         cbm,
+			Structurizr: parseLockStructurizr(resolved),
+			Renderers:   parseLockRenderers(resolved),
 		},
 		Resources: resources,
 		Packs:     packs,
 	}
 
-	if structurizr, ok := resolved["structurizr"].(object); ok {
-		parsed.Resolved.Structurizr = &LockStructurizr{CLIVersion: str(structurizr, "cliVersion", "")}
-	}
-
-	if renderers, ok := resolved["renderers"].(object); ok {
-		parsed.Resolved.Renderers = &LockRenderers{
-			Helm:      lockRenderer(renderers, RenderToolHelm),
-			Kustomize: lockRenderer(renderers, RenderToolKustomize),
-		}
-	}
-
 	return parsed, true
+}
+
+func parseLockStructurizr(resolved object) *LockStructurizr {
+	structurizr, ok := resolved["structurizr"].(object)
+	if !ok {
+		return nil
+	}
+
+	return &LockStructurizr{CLIVersion: str(structurizr, "cliVersion", "")}
+}
+
+func parseLockRenderers(resolved object) *LockRenderers {
+	renderers, ok := resolved["renderers"].(object)
+	if !ok {
+		return nil
+	}
+
+	return &LockRenderers{
+		Helm:      lockRenderer(renderers, RenderToolHelm),
+		Kustomize: lockRenderer(renderers, RenderToolKustomize),
+	}
 }
 
 // parseLockCBM reads `resolved.cbm`. The version and the adapter schema are required. `sha256` is optional, and when it
@@ -514,7 +526,12 @@ func (l *Lockfile) DropRenderer(tool string) {
 
 // dropEmptyRenderers makes the `renderers` key disappear when no tool is pinned.
 func (l *Lockfile) dropEmptyRenderers() {
-	if r := l.Resolved.Renderers; r != nil && r.Helm == nil && r.Kustomize == nil {
+	r := l.Resolved.Renderers
+	if r == nil {
+		return
+	}
+
+	if r.Helm == nil && r.Kustomize == nil {
 		l.Resolved.Renderers = nil
 	}
 }
@@ -576,62 +593,70 @@ func lockDiag(detail string) diag.Diagnostic {
 // lock may be nil (no lockfile). Then a new lock is made only when resources
 // or packs need locking. It gives the (possibly updated) lock and the warnings. The
 // input lock is not changed.
-func VerifyLock(lock *Lockfile, ctx *VerifyContext) (*Lockfile, []diag.Diagnostic, error) {
-	warnings := lockWarnings(lock, ctx)
-	current := cloneLock(lock)
+type lockVerifier struct {
+	current  *Lockfile
+	ctx      *VerifyContext
+	failures []diag.Diagnostic
+	changed  bool
+}
 
-	var (
-		failures []diag.Diagnostic
-		changed  bool
-	)
-
-	resources := slices.Clone(ctx.Resources)
+func (v *lockVerifier) verifyResources() {
+	resources := slices.Clone(v.ctx.Resources)
 	slices.SortStableFunc(resources, func(a, b ResourceRef) int { return canonjson.CompareUTF16(a.URI, b.URI) })
 
 	for _, res := range resources {
-		failure, add := verifyResource(current, res, ctx.Root, ctx.Offline)
+		failure, add := verifyResource(v.current, res, v.ctx.Root, v.ctx.Offline)
 
 		switch {
 		case failure != nil:
-			failures = append(failures, *failure)
+			v.failures = append(v.failures, *failure)
 		case add != nil:
-			current = lockOrNew(current, ctx)
-			current.Resources = append(current.Resources, *add)
-			changed = true
+			v.current = lockOrNew(v.current, v.ctx)
+			v.current.Resources = append(v.current.Resources, *add)
+			v.changed = true
 		}
 	}
+}
 
-	packs := slices.Clone(ctx.Packs)
+func (v *lockVerifier) verifyPacks() {
+	packs := slices.Clone(v.ctx.Packs)
 	slices.SortStableFunc(packs, func(a, b PackRef) int { return canonjson.CompareUTF16(a.Source, b.Source) })
 
 	for _, pack := range packs {
-		failure, add := verifyPack(current, pack)
+		failure, add := verifyPack(v.current, pack)
 
 		switch {
 		case failure != nil:
-			failures = append(failures, *failure)
+			v.failures = append(v.failures, *failure)
 		case add != nil:
-			current = lockOrNew(current, ctx)
-			current.Packs = append(current.Packs, *add)
-			changed = true
+			v.current = lockOrNew(v.current, v.ctx)
+			v.current.Packs = append(v.current.Packs, *add)
+			v.changed = true
 		}
 	}
+}
 
-	if err := failuresError(failures); err != nil {
+func VerifyLock(lock *Lockfile, ctx *VerifyContext) (*Lockfile, []diag.Diagnostic, error) {
+	warnings := lockWarnings(lock, ctx)
+	verifier := &lockVerifier{current: cloneLock(lock), ctx: ctx}
+	verifier.verifyResources()
+	verifier.verifyPacks()
+
+	if err := failuresError(verifier.failures); err != nil {
 		return nil, nil, err
 	}
 
-	if err := verifyRenderers(current, ctx.Renderers); err != nil {
+	if err := verifyRenderers(verifier.current, ctx.Renderers); err != nil {
 		return nil, nil, err
 	}
 
-	if changed {
-		if err := WriteLock(ctx.LockPath, current); err != nil {
+	if verifier.changed {
+		if err := WriteLock(ctx.LockPath, verifier.current); err != nil {
 			return nil, nil, err
 		}
 	}
 
-	return current, warnings, nil
+	return verifier.current, warnings, nil
 }
 
 // verifyRenderers checks every renderer that this run uses against its pin. The first failure in tool order is the

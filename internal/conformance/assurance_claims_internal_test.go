@@ -24,6 +24,27 @@ func TestProvenanceReasonsAreInTheClosedSet(t *testing.T) {
 	}
 }
 
+type renderedOutcomeCase struct {
+	name    string
+	id      claims.ID
+	verdict RuleVerdict
+	reason  UnknownReason
+	detail  string
+	sources []*render.Result
+}
+
+func assertRenderedOutcome(t *testing.T, got *ExternalOutcome, want *renderedOutcomeCase) {
+	t.Helper()
+
+	if got.Verdict != want.verdict || got.Reason != want.reason {
+		t.Errorf("outcome = %+v, want %s %s", got, want.verdict, want.reason)
+	}
+
+	if got.Environment != "production" || !strings.Contains(got.Detail, want.detail) {
+		t.Errorf("outcome = %+v, want production containing %q", got, want.detail)
+	}
+}
+
 func TestRenderedEnvironmentOutcomes(t *testing.T) {
 	t.Parallel()
 
@@ -38,14 +59,7 @@ func TestRenderedEnvironmentOutcomes(t *testing.T) {
 		Selections: []render.Selection{{Selector: render.ResourceID{Kind: "Service", Name: "web"}, Unsupported: true}},
 	}
 
-	tests := []struct {
-		name    string
-		id      claims.ID
-		verdict RuleVerdict
-		reason  UnknownReason
-		detail  string
-		sources []*render.Result
-	}{
+	tests := []renderedOutcomeCase{
 		{"no source", claims.CompleteResourceSet, VerdictUnknown, ReasonRenderedEvidenceMissing, "no rendering source", nil},
 		{"complete", claims.CompleteResourceSet, VerdictPass, "", "complete", []*render.Result{complete}},
 		{"partial names its gaps", claims.CompleteResourceSet, VerdictUnknown, ReasonRenderedEvidenceMissing, "remote-base", []*render.Result{complete, partial}},
@@ -55,14 +69,13 @@ func TestRenderedEnvironmentOutcomes(t *testing.T) {
 		{"resolved selections", claims.ResolvedSelections, VerdictPass, "", "complete", []*render.Result{complete}},
 	}
 
-	for _, tt := range tests {
+	for i := range tests {
+		tt := tests[i]
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			got := renderedEnvironment(tt.id, "production", tt.sources)
-			if got.Verdict != tt.verdict || got.Reason != tt.reason || got.Environment != "production" || !strings.Contains(got.Detail, tt.detail) {
-				t.Errorf("outcome = %+v, want %s %s containing %q", got, tt.verdict, tt.reason, tt.detail)
-			}
+			assertRenderedOutcome(t, &got, &tt)
 		})
 	}
 }

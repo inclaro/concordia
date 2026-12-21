@@ -1,9 +1,6 @@
 package views_test
 
 import (
-	"bytes"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/inclaro/concordia/internal/binding"
@@ -14,36 +11,6 @@ import (
 	"github.com/inclaro/concordia/internal/testutil"
 	"github.com/inclaro/concordia/internal/views"
 )
-
-const updateGoldenEnv = "CONCORDIA_UPDATE_GOLDEN"
-
-// golden compares data with testdata/<name>; CONCORDIA_UPDATE_GOLDEN=1 rewrites the file.
-func golden(t *testing.T, name string, data []byte) {
-	t.Helper()
-
-	path := filepath.Join("testdata", name)
-
-	if os.Getenv(updateGoldenEnv) != "" {
-		if err := os.MkdirAll("testdata", 0o750); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		return
-	}
-
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !bytes.Equal(want, data) {
-		t.Errorf("%s differs from the golden file (CONCORDIA_UPDATE_GOLDEN=1 rewrites it):\ngot:  %s\nwant: %s", name, data, want)
-	}
-}
 
 // projectionModel is a small architecture: a customer, the payments system (web UI, orders service with a
 // handler component, database), an external ledger system, and a cluster that hosts two containers.
@@ -126,29 +93,45 @@ type call struct {
 
 func calls(from, to string) call { return call{kind: "CALLS", from: from, to: to, confidence: "0.95"} }
 
-// codeEvidence serves functions and calls through the fake graph and the CBM adapter, and resolves the bindings.
-func codeEvidence(t *testing.T, fns []fn, edges []call, bindings []binding.Binding) *conformance.ReconcileInput {
-	t.Helper()
-
-	nodes := make([]testutil.FakeNode, len(fns))
-	index := map[string]int{}
+func fakeGraphNodes(fns []fn) (nodes []testutil.FakeNode, index map[string]int) {
+	nodes = make([]testutil.FakeNode, len(fns))
+	index = make(map[string]int, len(fns))
 
 	for i, f := range fns {
 		nodes[i] = testutil.FakeNode{ID: f.id, Label: "Function", QN: "pkg." + f.id, Path: f.path, Line: 1}
 		index[f.id] = i
 	}
 
-	fakeEdges := make([]testutil.FakeEdge, len(edges))
-	for i, e := range edges {
-		props := map[string]string{"strategy": "lsp_direct", "confidence": e.confidence, "line": "3"}
-		if e.confidence == "0.28" {
-			props["strategy"] = "suffix_match"
-		}
+	return nodes, index
+}
 
-		fakeEdges[i] = testutil.NewEdge(&nodes[index[e.from]], &nodes[index[e.to]], e.kind, props)
+func fakeEdgeProps(edge call) map[string]string {
+	props := map[string]string{"strategy": "lsp_direct", "confidence": edge.confidence, "line": "3"}
+	if edge.confidence == "0.28" {
+		props["strategy"] = "suffix_match"
 	}
 
-	graph := testutil.NewFakeGraph("p", nodes, fakeEdges)
+	return props
+}
+
+func fakeGraphEdges(edges []call, nodes []testutil.FakeNode, index map[string]int) []testutil.FakeEdge {
+	fakeEdges := make([]testutil.FakeEdge, len(edges))
+	for i, e := range edges {
+		fakeEdges[i] = testutil.NewEdge(&nodes[index[e.from]], &nodes[index[e.to]], e.kind, fakeEdgeProps(e))
+	}
+
+	return fakeEdges
+}
+
+func fakeGraphFrom(fns []fn, edges []call) *testutil.FakeGraph {
+	nodes, index := fakeGraphNodes(fns)
+
+	return testutil.NewFakeGraph("p", nodes, fakeGraphEdges(edges, nodes, index))
+}
+
+func fetchFakeEvidence(t *testing.T, graph *testutil.FakeGraph) *observation.EvidenceQueryResult {
+	t.Helper()
+
 	provider := observation.NewCbmProvider(observation.CbmProviderOptions{
 		Client: observation.NewFakeClient(graph.Handler, ""), ExecutableVersion: "0.12.1",
 	})
@@ -163,14 +146,27 @@ func codeEvidence(t *testing.T, fns []fn, edges []call, bindings []binding.Bindi
 		t.Fatalf("FetchEdges: %v", err)
 	}
 
-	list := make([]observation.ObservedNode, 0, len(res.Nodes))
-	for id := range res.Nodes {
-		list = append(list, res.Nodes[id])
+	return &res
+}
+
+func observedNodeList(nodes map[string]observation.ObservedNode) []observation.ObservedNode {
+	list := make([]observation.ObservedNode, 0, len(nodes))
+	for id := range nodes {
+		list = append(list, nodes[id])
 	}
+
+	return list
+}
+
+// codeEvidence serves functions and calls through the fake graph and the CBM adapter, and resolves the bindings.
+func codeEvidence(t *testing.T, fns []fn, edges []call, bindings []binding.Binding) *conformance.ReconcileInput {
+	t.Helper()
+
+	res := fetchFakeEvidence(t, fakeGraphFrom(fns, edges))
 
 	return &conformance.ReconcileInput{
 		Model:                   projectionModel("HTTPS"),
-		BindingSet:              binding.Resolve(bindings, list, nil),
+		BindingSet:              binding.Resolve(bindings, observedNodeList(res.Nodes), nil),
 		Evidence:                conformance.EvidenceSet{Nodes: res.Nodes, Edges: res.Edges},
 		SupportedCanonicalKinds: observation.SupportedCanonicalKinds(),
 	}
@@ -203,9 +199,4 @@ func placementOf(environment string, records ...deployment.Placement) views.Plac
 	set := deployment.PlacementSet{Placements: records, Gaps: []deployment.PlacementGap{}}
 
 	return views.ProjectPlacement(projectionModel("HTTPS"), set, environment, nil)
-}
-
-// connects is a declared `connects` relationship.
-func connects(id, from, to, protocol string) intent.RelationshipDeclaration {
-	return intent.RelationshipDeclaration{ID: id, Kind: intent.RelConnects, Source: from, Targets: []string{to}, Protocol: protocol}
 }

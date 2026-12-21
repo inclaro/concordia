@@ -458,10 +458,10 @@ func TestEvaluateHistoryAnomaly(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t, adr3Path, adr7Path)
-	w.addADR("1", adr3Path, "ADR-3", "ADR-0003: One", "accepted", "Accepted")
-	w.addADR("2", adr7Path, "ADR-7", "ADR-0007: Two", "accepted", "Accepted")
-	w.supersede("2", "1")
-	w.supersede("1", "2")
+	w.addADR(&testADR{id: "1", path: adr3Path, adrID: "ADR-3", title: "ADR-0003: One", status: "accepted", statusText: "Accepted"})
+	w.addADR(&testADR{id: "2", path: adr7Path, adrID: "ADR-7", title: "ADR-0007: Two", status: "accepted", statusText: "Accepted"})
+	w.supersede(testSupersede{newID: "2", oldID: "1"})
+	w.supersede(testSupersede{newID: "1", oldID: "2"})
 	w.register = a12Before
 
 	out := w.evaluate()
@@ -589,7 +589,7 @@ func wantUnrecognizedStatusShownAsIs(t *testing.T, register string) {
 	t.Helper()
 
 	w := newWorld(t, adr3Path)
-	w.addADR("1", adr3Path, "ADR-3", "ADR-0003: Orders", "unknown", "Under review")
+	w.addADR(&testADR{id: "1", path: adr3Path, adrID: "ADR-3", title: "ADR-0003: Orders", status: "unknown", statusText: "Under review"})
 	w.register = register
 
 	entry := w.evaluate().Summary.Decisions[0]
@@ -605,7 +605,7 @@ func wantMappedStatusShownWithItsMapping(t *testing.T, register string) {
 	t.Helper()
 
 	w := newWorld(t, adr3Path)
-	w.addADR("1", adr3Path, "ADR-3", "ADR-0003: Orders", "unknown", "Ratified")
+	w.addADR(&testADR{id: "1", path: adr3Path, adrID: "ADR-3", title: "ADR-0003: Orders", status: "unknown", statusText: "Ratified"})
 	w.register = register
 
 	in := w.input()

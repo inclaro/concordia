@@ -56,27 +56,55 @@ func TestLoadDeclarations(t *testing.T) {
 		t.Errorf("subjects = %s", got)
 	}
 
-	if len(decl.Inputs) != 2 || decl.Inputs[0].Path != "concordia.yaml#adr.lifecycle" || decl.Inputs[1].Path != "gov/r.yaml" ||
-		!strings.HasPrefix(decl.Inputs[0].Digest, "sha256:") || decl.Triggers == nil {
+	assertLoadedDeclarationInputs(t, decl)
+	assertLifecycleDigestFollowsProfile(t, wsp, decl)
+	assertLifecyclePathFollowsWorkspace(t, wsp)
+	assertInvalidLinkFailsLoad(t, wsp)
+}
+
+func assertLoadedDeclarationInputs(t *testing.T, decl *adr.Declarations) {
+	t.Helper()
+
+	if len(decl.Inputs) != 2 || decl.Triggers == nil {
+		t.Fatalf("inputs = %+v", decl.Inputs)
+	}
+
+	if [2]string{decl.Inputs[0].Path, decl.Inputs[1].Path} != [2]string{"concordia.yaml#adr.lifecycle", "gov/r.yaml"} {
 		t.Errorf("inputs = %+v", decl.Inputs)
 	}
+
+	if !strings.HasPrefix(decl.Inputs[0].Digest, "sha256:") {
+		t.Errorf("inputs = %+v", decl.Inputs)
+	}
+}
+
+func assertLifecycleDigestFollowsProfile(t *testing.T, wsp *workspace.Workspace, base *adr.Declarations) {
+	t.Helper()
 
 	// The lifecycle digest follows the profile.
 	wsp.ADR.Lifecycle.StatusMap = map[string]string{"Ratified": "implemented"}
 
 	other, err := adr.LoadDeclarations(wsp, subjectModel(), compiledPacks())
-	if err != nil || other.Inputs[0].Digest == decl.Inputs[0].Digest {
+	if err != nil || other.Inputs[0].Digest == base.Inputs[0].Digest {
 		t.Errorf("lifecycle digest must change with the profile: %v", err)
 	}
+}
+
+func assertLifecyclePathFollowsWorkspace(t *testing.T, wsp *workspace.Workspace) {
+	t.Helper()
 
 	// The lifecycle profile is recorded under the actual workspace file, so `export bundle` finds it as a part of
 	// that file and never reads it as a file of its own.
-	wsp.Path = dir + "/concordia.ci.yaml"
+	wsp.Path = wsp.Root + "/concordia.ci.yaml"
 
 	named, err := adr.LoadDeclarations(wsp, subjectModel(), compiledPacks())
 	if err != nil || named.Inputs[0].Path != "concordia.ci.yaml#adr.lifecycle" {
 		t.Errorf("inputs with workspace concordia.ci.yaml = %+v (%v)", named.Inputs, err)
 	}
+}
+
+func assertInvalidLinkFailsLoad(t *testing.T, wsp *workspace.Workspace) {
+	t.Helper()
 
 	// An invalid link fails the load.
 	compiled := compiledPacks()
@@ -84,7 +112,7 @@ func TestLoadDeclarations(t *testing.T) {
 	compiled.DeclaredRules[0].Pack.Version = "2.0.0"
 	compiled.DeclaredRules[1].Pack.Version = "2.0.0"
 
-	_, err = adr.LoadDeclarations(wsp, subjectModel(), compiled)
+	_, err := adr.LoadDeclarations(wsp, subjectModel(), compiled)
 	_ = wantDiag(t, err, diag.ADR004)
 }
 

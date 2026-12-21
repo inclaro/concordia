@@ -53,8 +53,21 @@ func (l *loader) checkDecorators(version string, seen map[string]struct{}) []wor
 	return check.out
 }
 
-func (c *decoratorCheck) add(f *decoratorFile, code string, params diag.Params, pointer string) {
-	c.l.diagnostics = append(c.l.diagnostics, diag.New(code, params, f.src(pointer)))
+// decoratorDiag holds the details of one diagnostic emitted against a decorator file.
+type decoratorDiag struct {
+	code    string
+	params  diag.Params
+	pointer string
+}
+
+// standardRef identifies a decorator standard schema and its local file path.
+type standardRef struct {
+	local string
+	std   string
+}
+
+func (c *decoratorCheck) add(f *decoratorFile, d decoratorDiag) {
+	c.l.diagnostics = append(c.l.diagnostics, diag.New(d.code, d.params, f.src(d.pointer)))
 }
 
 func (c *decoratorCheck) file(file string) {
@@ -65,9 +78,8 @@ func (c *decoratorCheck) file(file string) {
 
 	dec := &decoratorFile{path: file, uri: uri}
 
-	var problem string
-	if dec.data, dec.doc, problem = readDecorator(file); problem != "" {
-		c.add(dec, diag.INT001, diag.Detail("decorator "+uri+": "+problem), "")
+	if problem := dec.read(); problem != "" {
+		c.add(dec, decoratorDiag{code: diag.INT001, params: diag.Detail("decorator " + uri + ": " + problem)})
 
 		return
 	}
@@ -77,7 +89,7 @@ func (c *decoratorCheck) file(file string) {
 	// unique-id among decorators
 	if decoratorID, ok := dec.doc["unique-id"].(string); ok {
 		if _, dup := c.ids[decoratorID]; dup {
-			c.add(dec, diag.INT004, diag.Params{idParam: decoratorID}, "/unique-id")
+			c.add(dec, decoratorDiag{code: diag.INT004, params: diag.Params{idParam: decoratorID}, pointer: "/unique-id"})
 		}
 
 		c.ids[decoratorID] = struct{}{}
@@ -91,7 +103,7 @@ func (c *decoratorCheck) file(file string) {
 func (c *decoratorCheck) schemas(dec *decoratorFile) {
 	errs := c.l.set.decorator[c.version].ValidateJSON(dec.data)
 	for _, e := range errs {
-		c.add(dec, diag.INT008, diag.Detail(e.Message), e.InstancePath)
+		c.add(dec, decoratorDiag{code: diag.INT008, params: diag.Detail(e.Message), pointer: e.InstancePath})
 	}
 
 	std, _ := dec.doc["$schema"].(string)
@@ -99,13 +111,13 @@ func (c *decoratorCheck) schemas(dec *decoratorFile) {
 		return
 	}
 
-	schema := c.l.decoratorStandard(std, dec.path, dec.src("/$schema"), c.seen, &c.out)
+	schema := c.decoratorStandard(dec, std)
 	if schema == nil {
 		return
 	}
 
 	for _, e := range schema.ValidateJSON(dec.data) {
-		c.add(dec, diag.INT008, diag.Detail(e.Message+" (standard "+std+")"), e.InstancePath)
+		c.add(dec, decoratorDiag{code: diag.INT008, params: diag.Detail(e.Message + " (standard " + std + ")"), pointer: e.InstancePath})
 	}
 }
 
@@ -116,8 +128,8 @@ func (c *decoratorCheck) architecture(dec *decoratorFile) {
 		return
 	}
 
-	if !c.l.targetsArchitecture(dec.path, targets) {
-		c.add(dec, diag.INT010, diag.Params{"path": c.l.uri}, "/target")
+	if !c.targetsArchitecture(dec, targets) {
+		c.add(dec, decoratorDiag{code: diag.INT010, params: diag.Params{"path": c.l.uri}, pointer: "/target"})
 
 		return
 	}
@@ -130,37 +142,40 @@ func (c *decoratorCheck) architecture(dec *decoratorFile) {
 	for i, item := range asArr(dec.doc["applies-to"]) {
 		if elementID, ok := item.(string); ok {
 			if _, found := c.known[elementID]; !found {
-				c.add(dec, diag.INT009, diag.Params{idParam: elementID}, "/applies-to/"+strconv.Itoa(i))
+				c.add(dec, decoratorDiag{code: diag.INT009, params: diag.Params{idParam: elementID}, pointer: "/applies-to/" + strconv.Itoa(i)})
 			}
 		}
 	}
 }
 
-// readDecorator reads and decodes a decorator document. problem is "" on success.
-func readDecorator(p string) (data []byte, doc obj, problem string) {
-	data, err := os.ReadFile(p) //nolint:gosec // the path comes from the workspace or the command line.
+// read loads and decodes the decorator document into f. It returns "" on success.
+func (f *decoratorFile) read() string {
+	data, err := os.ReadFile(f.path)
 	if err != nil {
-		return nil, nil, err.Error()
+		return err.Error()
 	}
 
 	var parsed any
 	if err := json.Unmarshal(data, &parsed); err != nil {
-		return nil, nil, err.Error()
+		return err.Error()
 	}
 
 	doc, ok := asObj(parsed)
 	if !ok {
-		return nil, nil, "document is not a JSON object"
+		return "document is not a JSON object"
 	}
 
-	return data, doc, ""
+	f.data = data
+	f.doc = doc
+
+	return ""
 }
 
 // decoratorStandard gives the compiled decorator standard std of the decorator file, or
 // nil when there is no standard check or the standard cannot be used (a diagnostic
 // is then added).
-func (l *loader) decoratorStandard(std, file string, src diag.Option, seen map[string]struct{}, out *[]workspace.ResourceRef) *jsonschema.Schema {
-	if schema, ok := l.set.standards[std]; ok {
+func (c *decoratorCheck) decoratorStandard(dec *decoratorFile, std string) *jsonschema.Schema {
+	if schema, ok := c.l.set.standards[std]; ok {
 		return schema
 	}
 
@@ -168,14 +183,16 @@ func (l *loader) decoratorStandard(std, file string, src diag.Option, seen map[s
 		return nil
 	}
 
-	local, ok := l.decoratorStandardFile(std, file, src, seen, out)
+	src := dec.src("/$schema")
+
+	local, ok := c.decoratorStandardFile(dec, std, src)
 	if !ok {
 		return nil
 	}
 
-	schema, err := compileStandard(local, std)
+	schema, err := (standardRef{local: local, std: std}).compile()
 	if err != nil {
-		l.diagnostics = append(l.diagnostics, diag.New(diag.INT001, diag.Detail("decorator standard "+std+": "+err.Error()), src))
+		c.l.diagnostics = append(c.l.diagnostics, diag.New(diag.INT001, diag.Detail("decorator standard "+std+": "+err.Error()), src))
 
 		return nil
 	}
@@ -184,19 +201,19 @@ func (l *loader) decoratorStandard(std, file string, src diag.Option, seen map[s
 }
 
 // decoratorStandardFile resolves a standard relative to its decorator, preserving its diagnostic source.
-func (l *loader) decoratorStandardFile(std, file string, src diag.Option, seen map[string]struct{}, out *[]workspace.ResourceRef) (string, bool) {
+func (c *decoratorCheck) decoratorStandardFile(dec *decoratorFile, std string, src diag.Option) (string, bool) {
 	if httpURL.MatchString(std) {
-		return l.noteRemote(std, src, seen, out)
+		return c.l.noteRemote(std, src, c.seen, &c.out)
 	}
 
 	local := std
 	if !filepath.IsAbs(local) {
-		local = filepath.Join(filepath.Dir(file), filepath.FromSlash(path.Clean(std)))
+		local = filepath.Join(filepath.Dir(dec.path), filepath.FromSlash(path.Clean(std)))
 	}
 
-	resolved, err := l.confinedPath(local)
+	resolved, err := c.l.confinedPath(local)
 	if errors.Is(err, fsutil.ErrOutsideRoot) {
-		l.diagnostics = append(l.diagnostics, diag.New(diag.INT001, diag.Detail(err.Error()), src))
+		c.l.diagnostics = append(c.l.diagnostics, diag.New(diag.INT001, diag.Detail(err.Error()), src))
 
 		return "", false
 	}
@@ -208,10 +225,10 @@ func (l *loader) decoratorStandardFile(std, file string, src diag.Option, seen m
 	return resolved, true
 }
 
-// compileStandard compiles the JSON Schema file local. A schema without `$id` gets
-// the standard reference std (without a fragment) as its ID.
-func compileStandard(local, std string) (*jsonschema.Schema, error) {
-	data, err := os.ReadFile(local) //nolint:gosec // the path comes from the decorator or the URL mapping.
+// compile compiles the JSON Schema file in r. A schema without `$id` gets
+// the standard reference r.std (without a fragment) as its ID.
+func (r standardRef) compile() (*jsonschema.Schema, error) {
+	data, err := os.ReadFile(r.local)
 	if err != nil {
 		return nil, err
 	}
@@ -225,19 +242,19 @@ func compileStandard(local, std string) (*jsonschema.Schema, error) {
 		return nil, errNotObject
 	}
 
-	id, _, _ := strings.Cut(std, "#")
+	id, _, _ := strings.Cut(r.std, "#")
 
 	return compileTree(tree, id)
 }
 
 // targetsArchitecture reports whether a target item of the decorator file names the
 // architecture of this load.
-func (l *loader) targetsArchitecture(file string, targets []string) bool {
-	self := filepath.Clean(l.abs)
+func (c *decoratorCheck) targetsArchitecture(dec *decoratorFile, targets []string) bool {
+	self := filepath.Clean(c.l.abs)
 
 	for _, item := range targets {
 		if httpURL.MatchString(item) {
-			if l.ctx.ArchitectureURL != "" && item == l.ctx.ArchitectureURL {
+			if c.l.ctx.ArchitectureURL != "" && item == c.l.ctx.ArchitectureURL {
 				return true
 			}
 
@@ -246,7 +263,7 @@ func (l *loader) targetsArchitecture(file string, targets []string) bool {
 
 		target := filepath.FromSlash(item)
 		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(file), target)
+			target = filepath.Join(filepath.Dir(dec.path), target)
 		}
 
 		if filepath.Clean(target) == self {
@@ -265,14 +282,18 @@ func collectUniqueIDs(value any, into map[string]struct{}) {
 			collectUniqueIDs(item, into)
 		}
 	case obj:
-		for key, child := range val {
-			if s, ok := child.(string); ok && key == "unique-id" {
-				into[s] = struct{}{}
+		collectObjectUniqueIDs(val, into)
+	}
+}
 
-				continue
-			}
+func collectObjectUniqueIDs(val obj, into map[string]struct{}) {
+	for key, child := range val {
+		if s, ok := child.(string); ok && key == "unique-id" {
+			into[s] = struct{}{}
 
-			collectUniqueIDs(child, into)
+			continue
 		}
+
+		collectUniqueIDs(child, into)
 	}
 }

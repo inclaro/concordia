@@ -52,31 +52,31 @@ func (w *rvWorld) graph() *testutil.FakeGraph {
 	}
 
 	node := testutil.ResourceNode
-	ns := node("1", "k8s/prod/namespace.yaml", "core", "Namespace", testutil.ClusterScoped, "payments")
-	deploy := node("2", rvProdDeploy, "apps", "Deployment", "payments", "api")
-	secret := node("3", "k8s/prod/secret.yaml", "core", "Secret", "payments", "api-secrets")
-	config := node("4", "k8s/prod/configmap.yaml", "core", "ConfigMap", "payments", "api-config")
-	claim := node("5", "k8s/prod/pvc.yaml", "core", "PersistentVolumeClaim", "payments", "api-data")
-	account := node("6", "k8s/prod/rbac.yaml", "core", "ServiceAccount", "payments", "api-sa")
-	role := node("7", "k8s/prod/rbac.yaml", "rbac.authorization.k8s.io", "Role", "payments", "api-role")
-	roleBinding := node("8", "k8s/prod/rbac.yaml", "rbac.authorization.k8s.io", "RoleBinding", "payments", "api-binding")
-	service := node("9", "k8s/prod/service.yaml", "core", "Service", "payments", "api")
-	ingress := node("10", "k8s/prod/ingress.yaml", "networking.k8s.io", "Ingress", "payments", "api")
-	tlsSecret := node("11", "k8s/prod/secret.yaml", "core", "Secret", "payments", "api-tls")
+	ns := node(&testutil.ResourceNodeSpec{ID: "1", Path: "k8s/prod/namespace.yaml", Group: "core", Kind: "Namespace", Namespace: testutil.ClusterScoped, Name: "payments"})
+	deploy := node(&testutil.ResourceNodeSpec{ID: "2", Path: rvProdDeploy, Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "api"})
+	secret := node(&testutil.ResourceNodeSpec{ID: "3", Path: "k8s/prod/secret.yaml", Group: "core", Kind: "Secret", Namespace: "payments", Name: "api-secrets"})
+	config := node(&testutil.ResourceNodeSpec{ID: "4", Path: "k8s/prod/configmap.yaml", Group: "core", Kind: "ConfigMap", Namespace: "payments", Name: "api-config"})
+	claim := node(&testutil.ResourceNodeSpec{ID: "5", Path: "k8s/prod/pvc.yaml", Group: "core", Kind: "PersistentVolumeClaim", Namespace: "payments", Name: "api-data"})
+	account := node(&testutil.ResourceNodeSpec{ID: "6", Path: "k8s/prod/rbac.yaml", Group: "core", Kind: "ServiceAccount", Namespace: "payments", Name: "api-sa"})
+	role := node(&testutil.ResourceNodeSpec{ID: "7", Path: "k8s/prod/rbac.yaml", Group: "rbac.authorization.k8s.io", Kind: "Role", Namespace: "payments", Name: "api-role"})
+	roleBinding := node(&testutil.ResourceNodeSpec{ID: "8", Path: "k8s/prod/rbac.yaml", Group: "rbac.authorization.k8s.io", Kind: "RoleBinding", Namespace: "payments", Name: "api-binding"})
+	service := node(&testutil.ResourceNodeSpec{ID: "9", Path: "k8s/prod/service.yaml", Group: "core", Kind: "Service", Namespace: "payments", Name: "api"})
+	ingress := node(&testutil.ResourceNodeSpec{ID: "10", Path: "k8s/prod/ingress.yaml", Group: "networking.k8s.io", Kind: "Ingress", Namespace: "payments", Name: "api"})
+	tlsSecret := node(&testutil.ResourceNodeSpec{ID: "11", Path: "k8s/prod/secret.yaml", Group: "core", Kind: "Secret", Namespace: "payments", Name: "api-tls"})
 	image := testutil.ImageNode("12", "registry.example.com/payments/api")
-	stagingDeploy := node("13", "k8s/staging/deployment.yaml", "apps", "Deployment", "payments-staging", "api")
-	stagingService := node("14", "k8s/staging/service.yaml", "core", "Service", "payments-staging", backend)
-	stagingIngress := node("15", "k8s/staging/ingress.yaml", "networking.k8s.io", "Ingress", "payments-staging", "api")
-	route := testutil.InfraNode("16", "Route", "__route__ingress__api.example.com/", "", nil)
-	caller := testutil.InfraNode("17", "Function", "services.a.main.Call", "services/a/main.go", nil)
-	external := testutil.InfraNode("18", "Function", "vendor.ext.Serve", "vendor/ext.go", nil)
+	stagingDeploy := node(&testutil.ResourceNodeSpec{ID: "13", Path: "k8s/staging/deployment.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments-staging", Name: "api"})
+	stagingService := node(&testutil.ResourceNodeSpec{ID: "14", Path: "k8s/staging/service.yaml", Group: "core", Kind: "Service", Namespace: "payments-staging", Name: backend})
+	stagingIngress := node(&testutil.ResourceNodeSpec{ID: "15", Path: "k8s/staging/ingress.yaml", Group: "networking.k8s.io", Kind: "Ingress", Namespace: "payments-staging", Name: "api"})
+	route := testutil.InfraNode(&testutil.InfraNodeSpec{ID: "16", Label: "Route", QN: "__route__ingress__api.example.com/"})
+	caller := testutil.InfraNode(&testutil.InfraNodeSpec{ID: "17", Label: "Function", QN: "services.a.main.Call", Path: "services/a/main.go"})
+	external := testutil.InfraNode(&testutil.InfraNodeSpec{ID: "18", Label: "Function", QN: "vendor.ext.Serve", Path: "vendor/ext.go"})
 
 	ref := func(mode string) testutil.Discriminators { return testutil.Discriminators{Ref: mode} }
 	usage := func(from, to *testutil.FakeNode, mode string, extra map[string]string) testutil.FakeEdge {
-		return testutil.InfraEdge(from, to, "USAGE", ref(mode), extra)
+		return testutil.InfraEdge(&testutil.InfraEdgeSpec{From: from, To: to, Type: "USAGE", Discriminators: ref(mode), Extra: extra})
 	}
 	maps := func(from, to *testutil.FakeNode) testutil.FakeEdge {
-		return testutil.InfraEdge(from, to, "INFRA_MAPS", testutil.Discriminators{Kind: "ingress"}, nil)
+		return testutil.InfraEdge(&testutil.InfraEdgeSpec{From: from, To: to, Type: "INFRA_MAPS", Discriminators: testutil.Discriminators{Kind: "ingress"}})
 	}
 
 	nodes := []testutil.FakeNode{
@@ -94,12 +94,12 @@ func (w *rvWorld) graph() *testutil.FakeGraph {
 	}
 
 	if w.gatewayRoute {
-		httpRoute := node("19", "k8s/prod/httproute.yaml", "gateway.networking.k8s.io", "HTTPRoute", "payments", "api-route")
-		gateway := node("20", "k8s/prod/gateway.yaml", "gateway.networking.k8s.io", "Gateway", "payments", "api-gw")
+		httpRoute := node(&testutil.ResourceNodeSpec{ID: "19", Path: "k8s/prod/httproute.yaml", Group: "gateway.networking.k8s.io", Kind: "HTTPRoute", Namespace: "payments", Name: "api-route"})
+		gateway := node(&testutil.ResourceNodeSpec{ID: "20", Path: "k8s/prod/gateway.yaml", Group: "gateway.networking.k8s.io", Kind: "Gateway", Namespace: "payments", Name: "api-gw"})
 		nodes = append(nodes, httpRoute, gateway)
 		edges = append(edges,
 			usage(&httpRoute, &gateway, "parentRef", nil),
-			testutil.InfraEdge(&httpRoute, &service, "INFRA_MAPS", testutil.Discriminators{Kind: "httproute"}, nil),
+			testutil.InfraEdge(&testutil.InfraEdgeSpec{From: &httpRoute, To: &service, Type: "INFRA_MAPS", Discriminators: testutil.Discriminators{Kind: "httproute"}}),
 		)
 	}
 

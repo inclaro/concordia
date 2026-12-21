@@ -13,124 +13,125 @@ var (
 // dockerfilePass redacts the values of ENV and ARG instructions with a sensitive name, and
 // sensitive assignments in the other (shell) instructions.
 func dockerfilePass(buf *buffer) {
-	edits := make([]edit, 0, len(buf.lines))
-
-	inEnv := false
+	scanner := &dockerScanner{buf: buf, edits: make([]edit, 0, len(buf.lines))}
 
 	for i := range buf.lines {
-		var found []edit
-
-		found, inEnv = dockerLine(buf, i, inEnv)
-		edits = append(edits, found...)
+		scanner.line = i
+		scanner.scanCurrentLine()
 	}
 
-	buf.apply(withoutOverlaps(edits))
+	buf.apply(withoutOverlaps(scanner.edits))
 }
 
-// dockerLine finds the sensitive values of one line. inEnv says that the line continues an ENV or
-// ARG instruction. It also tells whether the next line continues the instruction.
-func dockerLine(buf *buffer, line int, inEnv bool) (edits []edit, continues bool) {
-	text := buf.lines[line].text
-	isEnv, from := inEnv, 0
+type dockerScanner struct {
+	buf   *buffer
+	edits []edit
+	line  int
+	inEnv bool
+}
 
-	if !inEnv {
-		isEnv, from = dockerInstruction(text)
+// scanCurrentLine finds the sensitive values of s.line and updates s.inEnv when the
+// instruction continues onto the next line.
+func (s *dockerScanner) scanCurrentLine() {
+	text := s.buf.lines[s.line].text
+	parser := dockerLineParser{text: text, line: s.line}
+
+	isEnv := s.inEnv
+	if !isEnv {
+		isEnv = parser.startInstruction()
 	}
 
 	if isEnv {
-		edits = dockerPairs(text, from, line)
+		s.edits = append(s.edits, parser.pairs()...)
 	} else {
-		edits = shellLine(buf, line)
+		s.edits = append(s.edits, shellLine(s.buf, s.line)...)
 	}
 
-	return edits, isEnv && strings.HasSuffix(strings.TrimRight(text, " \t"), `\`)
+	s.inEnv = isEnv && strings.HasSuffix(strings.TrimRight(text, " \t"), `\`)
 }
 
-// dockerInstruction tells whether the text starts an ENV or ARG instruction, and where its
-// arguments start.
-func dockerInstruction(text string) (isEnv bool, from int) {
-	trimmed := strings.TrimLeft(text, " \t")
+type dockerLineParser struct {
+	text  string
+	edits []edit
+	pos   int
+	line  int
+}
+
+// startInstruction checks whether the line starts an ENV or ARG instruction and advances pos to its arguments.
+func (p *dockerLineParser) startInstruction() bool {
+	trimmed := strings.TrimLeft(p.text, " \t")
 
 	word := dockerWord.FindStringIndex(trimmed)
 	if word == nil {
-		return false, 0
+		return false
 	}
 
-	return true, len(text) - len(trimmed) + word[1]
+	p.pos = len(p.text) - len(trimmed) + word[1]
+
+	return true
 }
 
-// skipBlanks gives the index of the first character from pos on that is not white space.
-func skipBlanks(text string, pos int) int {
-	for pos < len(text) && isBlank(text[pos]) {
-		pos++
+// skipBlanks advances pos past spaces and tabs.
+func (p *dockerLineParser) skipBlanks() {
+	for p.pos < len(p.text) && isBlank(p.text[p.pos]) {
+		p.pos++
 	}
-
-	return pos
 }
 
-// dockerPairs finds the sensitive values of `KEY=value ...` and `KEY value` text from the offset.
-func dockerPairs(text string, from, line int) []edit {
-	edits := make([]edit, 0, 2)
-
-	pos := from
+// pairs finds the sensitive values of `KEY=value ...` and `KEY value` text from p.pos.
+func (p *dockerLineParser) pairs() []edit {
+	p.edits = make([]edit, 0, 2)
 
 	for {
-		pos = skipBlanks(text, pos)
-		if pos >= len(text) || text[pos] == '\\' {
-			return edits
+		p.skipBlanks()
+
+		if p.pos >= len(p.text) || p.text[p.pos] == '\\' {
+			return p.edits
 		}
 
-		pair := dockerPair.FindStringSubmatchIndex(text[pos:])
+		pair := dockerPair.FindStringSubmatchIndex(p.text[p.pos:])
 		if pair == nil {
-			found, ok := dockerLegacyEdit(text, pos, line)
+			p.appendLegacyEdit()
 
-			return appendEdit(edits, found, ok)
+			return p.edits
 		}
 
-		found, ok, end := dockerPairEdit(text, pos, line, pair)
-		edits = appendEdit(edits, found, ok)
-		pos = end
+		p.appendPairEdit(pair)
 	}
 }
 
-// appendEdit adds the edit to the edits when there is one.
-func appendEdit(edits []edit, e edit, ok bool) []edit {
-	if ok {
-		return append(edits, e)
+// appendPairEdit reads the `KEY=value` pair at p.pos, advances p.pos past it, and records an edit if sensitive.
+func (p *dockerLineParser) appendPairEdit(pair []int) {
+	name := p.text[p.pos+pair[2] : p.pos+pair[3]]
+	start := p.pos + pair[1]
+	end := (tokenCursor{text: p.text, pos: start}).end(mode{})
+	p.pos = end
+
+	if !sensitiveName(name) || !isRedactable(unquote(p.text[start:end])) {
+		return
 	}
 
-	return edits
+	p.edits = append(p.edits, edit{line: p.line, start: start, end: end, class: ClassEnvValue, property: name})
 }
 
-// dockerPairEdit reads the `KEY=value` pair at pos, whose match is pair. It gives the edit of a
-// sensitive value and the end of the pair.
-func dockerPairEdit(text string, pos, line int, pair []int) (found edit, ok bool, end int) {
-	name := text[pos+pair[2] : pos+pair[3]]
-	start := pos + pair[1]
-	end = tokenEnd(text, start, mode{})
-
-	if !sensitiveName(name) || !isRedactable(unquote(text[start:end])) {
-		return edit{}, false, end
-	}
-
-	return edit{line: line, start: start, end: end, class: ClassEnvValue, property: name}, true, end
-}
-
-// dockerLegacyEdit reads the legacy form `ENV KEY value with spaces` at pos: the first word is the
+// appendLegacyEdit reads the legacy form `ENV KEY value with spaces` at p.pos: the first word is the
 // name, the rest is the value.
-func dockerLegacyEdit(text string, pos, line int) (found edit, ok bool) {
-	nameEnd := pos
-	for nameEnd < len(text) && !isBlank(text[nameEnd]) {
+func (p *dockerLineParser) appendLegacyEdit() {
+	nameEnd := p.pos
+	for nameEnd < len(p.text) && !isBlank(p.text[nameEnd]) {
 		nameEnd++
 	}
 
-	name := text[pos:nameEnd]
-	start := skipBlanks(text, nameEnd)
-	value := strings.TrimRight(text[start:], " \t\\")
+	name := p.text[p.pos:nameEnd]
+	p.pos = nameEnd
+	p.skipBlanks()
+
+	start := p.pos
+	value := strings.TrimRight(p.text[start:], " \t\\")
 
 	if !sensitiveName(name) || !isRedactable(value) {
-		return edit{}, false
+		return
 	}
 
-	return edit{line: line, start: start, end: start + len(value), class: ClassEnvValue, property: name}, true
+	p.edits = append(p.edits, edit{line: p.line, start: start, end: start + len(value), class: ClassEnvValue, property: name})
 }

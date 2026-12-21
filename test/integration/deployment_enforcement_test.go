@@ -86,13 +86,6 @@ func (k enfKey) matches(f *enfFinding) bool {
 	return f.RuleID == k.rule && f.Subject == k.subject && f.Environment == k.env
 }
 
-// enfFind gives the finding of the rule for the subject in the environment.
-func enfFind(t *testing.T, doc *enfResults, rule, subject, env string) *enfFinding {
-	t.Helper()
-
-	return enfFindKey(t, doc, enfKey{rule: rule, subject: subject, env: env})
-}
-
 func enfFindKey(t *testing.T, doc *enfResults, key enfKey) *enfFinding {
 	t.Helper()
 
@@ -142,12 +135,18 @@ func enfRequireViolation(t *testing.T, f *enfFinding, label, enforcement string)
 	}
 }
 
+type enfObligationWant struct {
+	label       string
+	verdict     conformance.RuleVerdict
+	enforcement policy.Enforcement
+}
+
 // enfRequireObligation checks the verdict and the enforcement mode of an obligation.
-func enfRequireObligation(t *testing.T, ob *conformance.ObligationResult, label string, verdict conformance.RuleVerdict, enforcement policy.Enforcement) {
+func enfRequireObligation(t *testing.T, ob *conformance.ObligationResult, want enfObligationWant) {
 	t.Helper()
 
-	if ob.Verdict != verdict || ob.Enforcement != enforcement {
-		t.Errorf("%s = %s, %s; want %s, %s", label, ob.Verdict, ob.Enforcement, verdict, enforcement)
+	if ob.Verdict != want.verdict || ob.Enforcement != want.enforcement {
+		t.Errorf("%s = %s, %s; want %s, %s", want.label, ob.Verdict, ob.Enforcement, want.verdict, want.enforcement)
 	}
 }
 
@@ -227,6 +226,22 @@ func enfCountInfraResults(t *testing.T, doc *enfResults) (violations, unknowns i
 	return violations, unknowns
 }
 
+func enfRequireAdvisoryJSONFindings(t *testing.T, doc *enfResults) {
+	t.Helper()
+
+	if violations, unknowns := enfCountInfraResults(t, doc); violations == 0 || unknowns == 0 {
+		t.Errorf("violations = %d, unknowns = %d, want both present", violations, unknowns)
+	}
+
+	if f := enfFindKey(t, doc, enfKey{"INFRA-PLC-001", "worker-service", "production"}); f.Result != "violation" || f.NextAction != "fix implementation" {
+		t.Errorf("INFRA-PLC-001 worker-service production = %+v", f)
+	}
+
+	if f := enfFindKey(t, doc, enfKey{"INFRA-TRC-004", "api-service", "production"}); f.Result != "unknown" || f.Reason != "coverage-incomplete" {
+		t.Errorf("INFRA-TRC-004 api-service production = %+v", f)
+	}
+}
+
 // Spec deployment-trace, "advisory unknown", and deployment-placement, "advisory default": no entry, so every INFRA
 // finding is advisory, a violation and an `unknown` show with enforcement advisory, and the exit code is 0 (not 1, not 4)
 // although the workspace says `unknown: fail`.
@@ -234,9 +249,9 @@ func TestDeploymentEnforcementAdvisoryDefault(t *testing.T) {
 	d := deploymentRun(t, &deploymentSpec{})
 
 	enfRequireObligation(t, d.obligationOf(t, "INFRA-PLC-001", "worker-service", "production"),
-		"INFRA-PLC-001 worker-service production", conformance.VerdictViolation, policy.EnforcementAdvisory)
+		enfObligationWant{"INFRA-PLC-001 worker-service production", conformance.VerdictViolation, policy.EnforcementAdvisory})
 	enfRequireObligation(t, d.obligationOf(t, "INFRA-TRC-004", "api-service", "production"),
-		"INFRA-TRC-004 api-service production", conformance.VerdictUnknown, policy.EnforcementAdvisory)
+		enfObligationWant{"INFRA-TRC-004 api-service production", conformance.VerdictUnknown, policy.EnforcementAdvisory})
 
 	if d.run.Summary.ExitCode != 0 {
 		t.Errorf("run exit code = %d, want 0", d.run.Summary.ExitCode)
@@ -247,18 +262,7 @@ func TestDeploymentEnforcementAdvisoryDefault(t *testing.T) {
 		t.Errorf("exit code = %d (summary %d), want 0: a violation and an unknown of advisory rules never block (not 1, not 4)", res.code, doc.Summary.ExitCode)
 	}
 
-	if violations, unknowns := enfCountInfraResults(t, doc); violations == 0 || unknowns == 0 {
-		t.Errorf("violations = %d, unknowns = %d, want both present", violations, unknowns)
-	}
-
-	if f := enfFind(t, doc, "INFRA-PLC-001", "worker-service", "production"); f.Result != "violation" || f.NextAction != "fix implementation" {
-		t.Errorf("INFRA-PLC-001 worker-service production = %+v", f)
-	}
-
-	if f := enfFind(t, doc, "INFRA-TRC-004", "api-service", "production"); f.Result != "unknown" || f.Reason != "coverage-incomplete" {
-		t.Errorf("INFRA-TRC-004 api-service production = %+v", f)
-	}
-
+	enfRequireAdvisoryJSONFindings(t, doc)
 	enfRequireAdvisoryPretty(t, d, "FAIL INFRA-PLC-001", "UNKNOWN INFRA-TRC-002", "(advisory: does not change the exit code)")
 }
 
@@ -286,9 +290,9 @@ func TestDeploymentEnforcementPlacementStagingShadow(t *testing.T) {
 	})
 
 	enfRequireObligation(t, d.obligationOf(t, "INFRA-PLC-001", "worker-service", "staging"),
-		"staging", conformance.VerdictViolation, policy.EnforcementShadow)
+		enfObligationWant{"staging", conformance.VerdictViolation, policy.EnforcementShadow})
 	enfRequireObligation(t, d.obligationOf(t, "INFRA-PLC-001", "worker-service", "production"),
-		"production", conformance.VerdictViolation, policy.EnforcementAdvisory)
+		enfObligationWant{"production", conformance.VerdictViolation, policy.EnforcementAdvisory})
 
 	res, doc := enfCheckJSON(t, d)
 	if res.code != 0 {
@@ -329,9 +333,9 @@ func TestDeploymentEnforcementTraceStagingShadow(t *testing.T) {
 	})
 
 	enfRequireObligation(t, d.obligationOf(t, "INFRA-TRC-001", "worker-service", "staging"),
-		"TRC-001 staging", conformance.VerdictViolation, policy.EnforcementShadow)
+		enfObligationWant{"TRC-001 staging", conformance.VerdictViolation, policy.EnforcementShadow})
 	enfRequireObligation(t, d.obligationOf(t, "INFRA-TRC-001", "worker-service", "production"),
-		"TRC-001 production", conformance.VerdictViolation, policy.EnforcementAdvisory)
+		enfObligationWant{"TRC-001 production", conformance.VerdictViolation, policy.EnforcementAdvisory})
 
 	res, doc := enfCheckJSON(t, d)
 	if res.code != 0 {

@@ -110,8 +110,12 @@ func TestEvidenceEdgeKindsBytesAndLanguages(t *testing.T) {
 		t.Errorf("confidence = %+v", req.EdgeKindConfidence)
 	}
 
-	if req.MinimumByteCoverage == nil || *req.MinimumByteCoverage != 0.9 || req.LanguageThreshold() != 0.8 {
-		t.Errorf("bytes/languages = %v / %v", req.MinimumByteCoverage, req.LanguageThreshold())
+	if req.MinimumByteCoverage == nil || *req.MinimumByteCoverage != 0.9 {
+		t.Errorf("bytes = %v, want 0.9", req.MinimumByteCoverage)
+	}
+
+	if req.LanguageThreshold() != 0.8 {
+		t.Errorf("languages = %v, want 0.8", req.LanguageThreshold())
 	}
 
 	if plain := compileOne(t, pack(rule("    subject: {calmNodes: [billing]}\n    declaredOnly: {edges: [IMPORTS]}\n"))); plain.Plans[0].EvidenceRequirements.LanguageThreshold() != 0.95 {

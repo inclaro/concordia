@@ -20,11 +20,15 @@ func schemaProps(node map[string]any) map[string]any {
 	return props
 }
 
-// TestDocumentedWorkspaceKeysExistInTheSchema checks the keys of docs/reference/workspace.md against the embedded
-// schema: each key of the top-level table is a root property, and each key of a table directly under the
-// `## <key>` heading of an object key is a property of it, and every root property is documented.
-func TestDocumentedWorkspaceKeysExistInTheSchema(t *testing.T) {
-	t.Parallel()
+type docSchemaChecker struct {
+	t          *testing.T
+	root       map[string]any
+	documented map[string]bool
+	section    string
+}
+
+func loadWorkspaceSchemaRoot(t *testing.T) map[string]any {
+	t.Helper()
 
 	raw, err := os.ReadFile("schemas/workspace.schema.json")
 	if err != nil {
@@ -36,62 +40,92 @@ func TestDocumentedWorkspaceKeysExistInTheSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root := schemaProps(schema)
+	return schemaProps(schema)
+}
+
+func (c *docSchemaChecker) parseHeading(line string) {
+	c.section = ""
+
+	if line == "## Top-level keys" {
+		c.section = "<top>"
+
+		return
+	}
+
+	if match := docHeading.FindStringSubmatch(line); match != nil {
+		c.section = match[1]
+	}
+}
+
+func (c *docSchemaChecker) visitLine(line string) {
+	if strings.HasPrefix(line, "#") {
+		c.parseHeading(line)
+
+		return
+	}
+
+	match := docKeyRow.FindStringSubmatch(line)
+	if match == nil || c.section == "" {
+		return
+	}
+
+	c.checkKey(match[1])
+}
+
+func (c *docSchemaChecker) checkKey(key string) {
+	if c.section == "<top>" {
+		c.documented[key] = true
+
+		if _, ok := c.root[key]; !ok {
+			c.t.Errorf("workspace.md documents top-level key %q, which the schema lacks", key)
+		}
+
+		return
+	}
+
+	parent, ok := c.root[c.section].(map[string]any)
+	if !ok {
+		return
+	}
+
+	props := schemaProps(parent)
+	if props == nil {
+		return
+	}
+
+	if _, found := props[key]; !found {
+		c.t.Errorf("workspace.md documents %s.%s, which the schema lacks", c.section, key)
+	}
+}
+
+func (c *docSchemaChecker) checkAllRootKeysDocumented() {
+	for key := range c.root {
+		if !c.documented[key] {
+			c.t.Errorf("schema key %q is not in the workspace.md top-level table", key)
+		}
+	}
+}
+
+// TestDocumentedWorkspaceKeysExistInTheSchema checks the keys of docs/reference/workspace.md against the embedded
+// schema: each key of the top-level table is a root property, and each key of a table directly under the
+// `## <key>` heading of an object key is a property of it, and every root property is documented.
+func TestDocumentedWorkspaceKeysExistInTheSchema(t *testing.T) {
+	t.Parallel()
 
 	doc, err := os.ReadFile("../../docs/reference/workspace.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	section := ""
-	documented := map[string]bool{}
+	checker := &docSchemaChecker{
+		t:          t,
+		root:       loadWorkspaceSchemaRoot(t),
+		documented: map[string]bool{},
+	}
 
 	for _, line := range strings.Split(string(doc), "\n") {
-		if strings.HasPrefix(line, "#") {
-			section = ""
-			if m := docHeading.FindStringSubmatch(line); m != nil {
-				section = m[1]
-			}
-
-			if line == "## Top-level keys" {
-				section = "<top>"
-			}
-
-			continue
-		}
-
-		m := docKeyRow.FindStringSubmatch(line)
-		if m == nil || section == "" {
-			continue
-		}
-
-		key := m[1]
-
-		if section == "<top>" {
-			documented[key] = true
-
-			if _, ok := root[key]; !ok {
-				t.Errorf("workspace.md documents top-level key %q, which the schema lacks", key)
-			}
-
-			continue
-		}
-
-		parent, ok := root[section].(map[string]any)
-		if !ok {
-			continue
-		}
-
-		if props := schemaProps(parent); props != nil {
-			if _, found := props[key]; !found {
-				t.Errorf("workspace.md documents %s.%s, which the schema lacks", section, key)
-			}
-		}
+		checker.visitLine(line)
 	}
 
-	for key := range root {
-		if !documented[key] {
-			t.Errorf("schema key %q is not in the workspace.md top-level table", key)
-		}
-	}
+	checker.checkAllRootKeysDocumented()
 }

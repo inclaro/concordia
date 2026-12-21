@@ -148,35 +148,10 @@ func EvaluateMeasured(scenario *Scenario, input *MeasuredInput) Measured {
 		Assessed: []Assessed{},
 	}
 
-	obligation := input.Context
-	obligation.Environment = scenario.Environment
+	relevant := relevantMeasurements(input.Measurements, scenario.ID)
+	assessMeasurements(&out, scenario, relevant, input)
 
-	relevant := make([]*Measurement, 0, len(input.Measurements))
-
-	for i := range input.Measurements {
-		if input.Measurements[i].Predicate.Scenario == scenario.ID {
-			relevant = append(relevant, &input.Measurements[i])
-		}
-	}
-
-	slices.SortFunc(relevant, func(first, second *Measurement) int {
-		return cmp.Or(cmp.Compare(first.Path, second.Path), cmp.Compare(first.Digest, second.Digest))
-	})
-
-	for _, measurement := range relevant {
-		assessed := assess(scenario, measurement, obligation, input.Producers)
-
-		if !assessed.Admissible() {
-			reasons := strings.Join(assessed.reasons(), ", ")
-			out.Result.Details = append(out.Result.Details, measurement.Path+": inadmissible ("+reasons+")")
-			out.Diagnostics = append(out.Diagnostics, diag.New(diag.QUA003,
-				diag.Detail(measurement.Path+": "+reasons), diag.WithSource(diag.Source{URI: measurement.Path})))
-		}
-
-		out.Assessed = append(out.Assessed, assessed)
-	}
-
-	if !slices.ContainsFunc(out.Assessed, func(item Assessed) bool { return item.Admissible() }) {
+	if !hasAdmissible(out.Assessed) {
 		if len(relevant) == 0 {
 			out.Result.Details = append(out.Result.Details, "no measurement names the scenario")
 		}
@@ -187,6 +162,48 @@ func EvaluateMeasured(scenario *Scenario, input *MeasuredInput) Measured {
 	decide(scenario, &out)
 
 	return out
+}
+
+func relevantMeasurements(measurements []Measurement, scenarioID string) []*Measurement {
+	relevant := make([]*Measurement, 0, len(measurements))
+
+	for i := range measurements {
+		if measurements[i].Predicate.Scenario == scenarioID {
+			relevant = append(relevant, &measurements[i])
+		}
+	}
+
+	slices.SortFunc(relevant, func(first, second *Measurement) int {
+		return cmp.Or(cmp.Compare(first.Path, second.Path), cmp.Compare(first.Digest, second.Digest))
+	})
+
+	return relevant
+}
+
+func assessMeasurements(out *Measured, scenario *Scenario, relevant []*Measurement, input *MeasuredInput) {
+	obligation := input.Context
+	obligation.Environment = scenario.Environment
+
+	for _, measurement := range relevant {
+		assessed := assess(scenario, measurement, obligation, input.Producers)
+		recordInadmissible(out, measurement.Path, &assessed)
+		out.Assessed = append(out.Assessed, assessed)
+	}
+}
+
+func recordInadmissible(out *Measured, path string, assessed *Assessed) {
+	if assessed.Admissible() {
+		return
+	}
+
+	reasons := strings.Join(assessed.reasons(), ", ")
+	out.Result.Details = append(out.Result.Details, path+": inadmissible ("+reasons+")")
+	out.Diagnostics = append(out.Diagnostics, diag.New(diag.QUA003,
+		diag.Detail(path+": "+reasons), diag.WithSource(diag.Source{URI: path})))
+}
+
+func hasAdmissible(assessed []Assessed) bool {
+	return slices.ContainsFunc(assessed, func(item Assessed) bool { return item.Admissible() })
 }
 
 // assess runs one measurement through the admissibility engine and compares its value with the criterion.
@@ -226,18 +243,27 @@ func assess(scenario *Scenario, measurement *Measurement, obligation assurance.C
 func criterionMismatches(scenario *Scenario, predicate *statement.Measurement) []assurance.Detail {
 	var details []assurance.Detail
 
-	present := func(field string) bool { return !slices.Contains(predicate.Missing, field) }
-
-	if (present("threshold") && predicate.Threshold != scenario.Criterion.Threshold) ||
-		(present("comparison") && predicate.Comparison != string(scenario.Criterion.Comparison)) {
+	if thresholdMismatch(&scenario.Criterion, predicate) {
 		details = append(details, assurance.DetailThresholdMismatch)
 	}
 
-	if present("unit") && predicate.Unit != scenario.Criterion.Unit {
+	if fieldPresent(predicate, "unit") && predicate.Unit != scenario.Criterion.Unit {
 		details = append(details, assurance.DetailUnitMismatch)
 	}
 
 	return details
+}
+
+func fieldPresent(predicate *statement.Measurement, field string) bool {
+	return !slices.Contains(predicate.Missing, field)
+}
+
+func thresholdMismatch(criterion *Criterion, predicate *statement.Measurement) bool {
+	if fieldPresent(predicate, "threshold") && predicate.Threshold != criterion.Threshold {
+		return true
+	}
+
+	return fieldPresent(predicate, "comparison") && predicate.Comparison != string(criterion.Comparison)
 }
 
 // compare gives pass when the value satisfies the comparison with the threshold and violation otherwise. A
@@ -270,14 +296,31 @@ func compare(value float64, comparison Comparison, threshold float64) Verdict {
 
 // decide sets the verdict of the result from the admissible measurements.
 func decide(scenario *Scenario, out *Measured) {
+	admissible := admissibleMeasurements(out.Assessed)
+	newest := newestMeasurement(admissible)
+
+	if applyAdmissible(out, admissible, newest) {
+		recordConflict(out, scenario.ID, newest)
+
+		return
+	}
+
+	out.Result.Verdict, out.Result.Reason = newest.Verdict, ""
+}
+
+func admissibleMeasurements(assessed []Assessed) []*Assessed {
 	var admissible []*Assessed
 
-	for i := range out.Assessed {
-		if candidate := &out.Assessed[i]; candidate.Admissible() {
+	for i := range assessed {
+		if candidate := &assessed[i]; candidate.Admissible() {
 			admissible = append(admissible, candidate)
 		}
 	}
 
+	return admissible
+}
+
+func newestMeasurement(admissible []*Assessed) *Assessed {
 	newest := admissible[0]
 
 	for _, candidate := range admissible[1:] {
@@ -286,6 +329,10 @@ func decide(scenario *Scenario, out *Measured) {
 		}
 	}
 
+	return newest
+}
+
+func applyAdmissible(out *Measured, admissible []*Assessed, newest *Assessed) bool {
 	conflict := false
 
 	for _, candidate := range admissible {
@@ -305,17 +352,15 @@ func decide(scenario *Scenario, out *Measured) {
 		}
 	}
 
-	if conflict {
-		out.Result.Reason = ReasonEvidenceConflict
-		out.Diagnostics = append(out.Diagnostics, diag.New(diag.PRV012, diag.Detail(
-			"scenario "+scenario.ID+": the measurements "+strings.Join(out.Result.Evidence, ", ")+" of the window "+
-				newest.Window.text()+" disagree"),
-			diag.WithSource(diag.Source{URI: newest.Path})))
+	return conflict
+}
 
-		return
-	}
-
-	out.Result.Verdict, out.Result.Reason = newest.Verdict, ""
+func recordConflict(out *Measured, scenarioID string, newest *Assessed) {
+	out.Result.Reason = ReasonEvidenceConflict
+	out.Diagnostics = append(out.Diagnostics, diag.New(diag.PRV012, diag.Detail(
+		"scenario "+scenarioID+": the measurements "+strings.Join(out.Result.Evidence, ", ")+" of the window "+
+			newest.Window.text()+" disagree"),
+		diag.WithSource(diag.Source{URI: newest.Path})))
 }
 
 // summary states the value, the criterion, and the window of an admissible measurement.

@@ -71,7 +71,7 @@ func TestSignBlobWritesTheBundleBesideTheBlob(t *testing.T) {
 	exe := script(t, `while [ $# -gt 0 ]; do case "$1" in --bundle=*) echo sig > "${1#*=}";; esac; shift; done`)
 	blob := filepath.Join(t.TempDir(), "record.json")
 
-	got, err := cosign.SignBlob(context.Background(), exe, blob, "k")
+	got, err := cosign.SignBlob(context.Background(), &cosign.SignRequest{Cosign: exe, Blob: blob, Key: "k"})
 	if err != nil || got != cosign.BundlePath(blob) {
 		t.Fatalf("SignBlob = %q, %v", got, err)
 	}
@@ -86,7 +86,7 @@ func TestSignBlobFailureIsCoRep003(t *testing.T) {
 
 	exe := script(t, "echo 'no key' >&2\nexit 1\n")
 
-	_, err := cosign.SignBlob(context.Background(), exe, filepath.Join(t.TempDir(), "x"), "")
+	_, err := cosign.SignBlob(context.Background(), &cosign.SignRequest{Cosign: exe, Blob: filepath.Join(t.TempDir(), "x")})
 
 	failure := diagWithCode(err, diag.REP003)
 	if failure == nil || !strings.Contains(failure.Diagnostic.Message, "no key") {
@@ -107,8 +107,11 @@ func TestVerifyBlobPassesThePinnedFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := cosign.VerifyBlob(context.Background(), exe, blob, bundle, cosign.VerifyOptions{
-		Identity: "bot@example.com", Issuer: "https://issuer.example.com",
+	err := cosign.VerifyBlob(context.Background(), &cosign.VerifyBlobRequest{
+		Cosign: exe, Blob: blob, Bundle: bundle,
+		Options: cosign.VerifyOptions{
+			Identity: "bot@example.com", Issuer: "https://issuer.example.com",
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +125,9 @@ func TestVerifyBlobPassesThePinnedFlags(t *testing.T) {
 		t.Errorf("arguments = %q, want %q", strings.TrimSpace(string(got)), want)
 	}
 
-	err = cosign.VerifyBlob(context.Background(), exe, blob, bundle, cosign.VerifyOptions{Key: "k.pub"})
+	err = cosign.VerifyBlob(context.Background(), &cosign.VerifyBlobRequest{
+		Cosign: exe, Blob: blob, Bundle: bundle, Options: cosign.VerifyOptions{Key: "k.pub"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,8 +166,8 @@ func checkInvalidSigner(t *testing.T, opts cosign.VerifyOptions) {
 	bundle := testBundle(t)
 
 	errs := []error{
-		cosign.VerifyBlob(t.Context(), exe, "blob", bundle, opts),
-		cosign.VerifyBlobAttestation(t.Context(), exe, bundle, "predicate", opts),
+		cosign.VerifyBlob(t.Context(), &cosign.VerifyBlobRequest{Cosign: exe, Blob: "blob", Bundle: bundle, Options: opts}),
+		cosign.VerifyBlobAttestation(t.Context(), &cosign.VerifyAttestationRequest{Cosign: exe, Bundle: bundle, PredicateType: "predicate", Options: opts}),
 	}
 	for _, err := range errs {
 		if diagWithCode(err, diag.WRK010) == nil {
@@ -196,9 +201,11 @@ func TestBlobArgumentsCannotBecomeOptions(t *testing.T) {
 	for _, sign := range []bool{false, true} {
 		var err error
 		if sign {
-			err = cosign.SignBlobTo(t.Context(), exe, "-x.json", bundle, "--hostile-key")
+			err = cosign.SignBlobTo(t.Context(), &cosign.SignRequest{Cosign: exe, Blob: "-x.json", Bundle: bundle, Key: "--hostile-key"})
 		} else {
-			err = cosign.VerifyBlob(t.Context(), exe, "-x.json", bundle, cosign.VerifyOptions{Key: "--hostile-key"})
+			err = cosign.VerifyBlob(t.Context(), &cosign.VerifyBlobRequest{
+				Cosign: exe, Blob: "-x.json", Bundle: bundle, Options: cosign.VerifyOptions{Key: "--hostile-key"},
+			})
 		}
 
 		if err != nil {
@@ -222,12 +229,8 @@ func checkSafeBlobArguments(t *testing.T, args string) {
 	}
 }
 
-func TestVerifyBlobErrorKinds(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	blob := filepath.Join(dir, "record.json")
-	bundle := cosign.BundlePath(blob)
+func checkVerifyErrorKinds(t *testing.T, bundle string, verify func(string) error) {
+	t.Helper()
 
 	kind := func(err error) cosign.ErrorKind {
 		t.Helper()
@@ -246,7 +249,7 @@ func TestVerifyBlobErrorKinds(t *testing.T) {
 
 	reject := script(t, "echo bad >&2\nexit 1\n")
 
-	if got := kind(cosign.VerifyBlob(context.Background(), reject, blob, bundle, cosign.VerifyOptions{Key: "k.pub"})); got != cosign.KindMissingBundle {
+	if got := kind(verify(reject)); got != cosign.KindMissingBundle {
 		t.Errorf("no bundle: kind = %s", got)
 	}
 
@@ -254,13 +257,27 @@ func TestVerifyBlobErrorKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := kind(cosign.VerifyBlob(context.Background(), reject, blob, bundle, cosign.VerifyOptions{Key: "k.pub"})); got != cosign.KindNotVerified {
+	if got := kind(verify(reject)); got != cosign.KindNotVerified {
 		t.Errorf("rejected: kind = %s", got)
 	}
 
-	if got := kind(cosign.VerifyBlob(context.Background(), "/nonexistent/cosign", blob, bundle, cosign.VerifyOptions{Key: "k.pub"})); got != cosign.KindCannotRun {
+	if got := kind(verify("/nonexistent/cosign")); got != cosign.KindCannotRun {
 		t.Errorf("not startable: kind = %s", got)
 	}
+}
+
+func TestVerifyBlobErrorKinds(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	blob := filepath.Join(dir, "record.json")
+	bundle := cosign.BundlePath(blob)
+
+	checkVerifyErrorKinds(t, bundle, func(exe string) error {
+		return cosign.VerifyBlob(context.Background(), &cosign.VerifyBlobRequest{
+			Cosign: exe, Blob: blob, Bundle: bundle, Options: cosign.VerifyOptions{Key: "k.pub"},
+		})
+	})
 }
 
 func TestVerifyBlobAttestationPassesThePinnedFlags(t *testing.T) {
@@ -291,7 +308,8 @@ func TestVerifyBlobAttestationPassesThePinnedFlags(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		if err := cosign.VerifyBlobAttestation(context.Background(), exe, bundle, predicateType, tt.opts); err != nil {
+		req := &cosign.VerifyAttestationRequest{Cosign: exe, Bundle: bundle, PredicateType: predicateType, Options: tt.opts}
+		if err := cosign.VerifyBlobAttestation(context.Background(), req); err != nil {
 			t.Fatalf("%s: %v", tt.name, err)
 		}
 
@@ -309,37 +327,12 @@ func TestVerifyBlobAttestationErrorKinds(t *testing.T) {
 	t.Parallel()
 
 	bundle := filepath.Join(t.TempDir(), "statement.json")
-	kind := func(err error) cosign.ErrorKind {
-		t.Helper()
 
-		var failure *cosign.VerifyError
-		if !errors.As(err, &failure) {
-			t.Fatalf("err = %v, want a *cosign.VerifyError", err)
-		}
-
-		return failure.Kind
-	}
-
-	reject := script(t, "echo bad >&2\nexit 1\n")
-	verify := func(exe string) error {
-		return cosign.VerifyBlobAttestation(context.Background(), exe, bundle, "https://example.test/p/v1", cosign.VerifyOptions{Key: "k.pub"})
-	}
-
-	if got := kind(verify(reject)); got != cosign.KindMissingBundle {
-		t.Errorf("no bundle: kind = %s", got)
-	}
-
-	if err := os.WriteFile(bundle, []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := kind(verify(reject)); got != cosign.KindNotVerified {
-		t.Errorf("rejected: kind = %s", got)
-	}
-
-	if got := kind(verify("/nonexistent/cosign")); got != cosign.KindCannotRun {
-		t.Errorf("not startable: kind = %s", got)
-	}
+	checkVerifyErrorKinds(t, bundle, func(exe string) error {
+		return cosign.VerifyBlobAttestation(context.Background(), &cosign.VerifyAttestationRequest{
+			Cosign: exe, Bundle: bundle, PredicateType: "https://example.test/p/v1", Options: cosign.VerifyOptions{Key: "k.pub"},
+		})
+	})
 }
 
 // TestVerifyBlobAttestationWithRealCosign runs the pinned cosign (.bin/cosign, or $COSIGN) against a recorded bundle
@@ -354,11 +347,15 @@ func TestVerifyBlobAttestationWithRealCosign(t *testing.T) {
 	opts := cosign.VerifyOptions{Key: filepath.Join(dir, "cosign.pub"), TrustedRoot: filepath.Join(dir, "trusted_root.json")}
 	ctx := context.Background()
 
-	if err := cosign.VerifyBlobAttestation(ctx, exe, bundle, "https://concordia.io/evidence/check-result/v1", opts); err != nil {
+	if err := cosign.VerifyBlobAttestation(ctx, &cosign.VerifyAttestationRequest{
+		Cosign: exe, Bundle: bundle, PredicateType: "https://concordia.io/evidence/check-result/v1", Options: opts,
+	}); err != nil {
 		t.Fatalf("recorded attestation: %v", err)
 	}
 
-	err := cosign.VerifyBlobAttestation(ctx, exe, bundle, "https://concordia.io/evidence/measurement/v1", opts)
+	err := cosign.VerifyBlobAttestation(ctx, &cosign.VerifyAttestationRequest{
+		Cosign: exe, Bundle: bundle, PredicateType: "https://concordia.io/evidence/measurement/v1", Options: opts,
+	})
 	requireNotVerified(t, err, "wrong predicate type")
 
 	// A changed payload no longer matches the signature.
@@ -372,7 +369,9 @@ func TestVerifyBlobAttestationWithRealCosign(t *testing.T) {
 		t.Fatal(werr)
 	}
 
-	err = cosign.VerifyBlobAttestation(ctx, exe, tampered, "https://concordia.io/evidence/check-result/v1", opts)
+	err = cosign.VerifyBlobAttestation(ctx, &cosign.VerifyAttestationRequest{
+		Cosign: exe, Bundle: tampered, PredicateType: "https://concordia.io/evidence/check-result/v1", Options: opts,
+	})
 	requireNotVerified(t, err, "tampered bundle")
 
 	other := filepath.Join(t.TempDir(), "other.pub")
@@ -382,7 +381,9 @@ func TestVerifyBlobAttestationWithRealCosign(t *testing.T) {
 
 	opts.Key = other
 
-	err = cosign.VerifyBlobAttestation(ctx, exe, bundle, "https://concordia.io/evidence/check-result/v1", opts)
+	err = cosign.VerifyBlobAttestation(ctx, &cosign.VerifyAttestationRequest{
+		Cosign: exe, Bundle: bundle, PredicateType: "https://concordia.io/evidence/check-result/v1", Options: opts,
+	})
 	requireNotVerified(t, err, "other key")
 }
 

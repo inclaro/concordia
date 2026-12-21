@@ -248,7 +248,7 @@ func renderedSourceOf(env string, entry *RenderedEntry, found *evidence.Evidence
 	source := renderedFileSource{RenderedEntry: *entry, Resources: []renderedFileResource{}}
 
 	for _, res := range found.Renders {
-		if res.Environment != env || res.Path != entry.Source || res.Tool != entry.Tool {
+		if !matchesRenderedSource(res, env, entry) {
 			continue
 		}
 
@@ -260,6 +260,11 @@ func renderedSourceOf(env string, entry *RenderedEntry, found *evidence.Evidence
 	}
 
 	return source
+}
+
+// matchesRenderedSource reports whether a render result produced the rendered entry in env.
+func matchesRenderedSource(res *render.Result, env string, entry *RenderedEntry) bool {
+	return res.Environment == env && res.Path == entry.Source && res.Tool == entry.Tool
 }
 
 func renderedResourceOf(r *render.Resource) renderedFileResource {

@@ -338,8 +338,16 @@ func relationshipLabels(root match) valueSet {
 	return labels
 }
 
+// duplicateRule identifies the rule and diagnostic code used when reporting duplicate unique-ids.
+type duplicateRule struct {
+	rule string
+	code string
+}
+
+var architectureDuplicateRule = duplicateRule{rule: ruleUniqueIDs, code: diag.INT004}
+
 // detectDuplicates ports detectDuplicates of helper-functions.ts.
-func detectDuplicates(res *findings, rule, code string, matches []match, seen valueSet) {
+func (f *findings) detectDuplicates(spec duplicateRule, matches []match, seen valueSet) {
 	for _, entry := range matches {
 		if !seen.has(entry.value) {
 			seen.add(entry.value)
@@ -348,12 +356,12 @@ func detectDuplicates(res *findings, rule, code string, matches []match, seen va
 		}
 
 		text := jsString(entry.value)
-		res.record(&finding{
-			rule:    rule,
-			code:    code,
+		f.record(&finding{
+			rule:    spec.rule,
+			code:    spec.code,
 			path:    entry.path,
 			message: fmt.Sprintf("Duplicate unique-id detected. ID: %s, path: %s", text, pointerOf(entry.path)),
-			params:  duplicateIDParams(code, text),
+			params:  duplicateIDParams(spec.code, text),
 		})
 	}
 }
@@ -371,9 +379,9 @@ func duplicateIDParams(code, text string) diag.Params {
 func checkUniqueIDs(res *findings, root match) {
 	seen := valueSet{}
 
-	detectDuplicates(res, ruleUniqueIDs, diag.INT004, selectPath(root, keyNodes, "*", "unique-id"), seen)
-	detectDuplicates(res, ruleUniqueIDs, diag.INT004, selectPath(root, keyRelationships, "*", "unique-id"), seen)
-	detectDuplicates(res, ruleUniqueIDs, diag.INT004, selectPath(root, keyNodes, "*", "interfaces", "*", "unique-id"), seen)
+	res.detectDuplicates(architectureDuplicateRule, selectPath(root, keyNodes, "*", "unique-id"), seen)
+	res.detectDuplicates(architectureDuplicateRule, selectPath(root, keyRelationships, "*", "unique-id"), seen)
+	res.detectDuplicates(architectureDuplicateRule, selectPath(root, keyNodes, "*", "interfaces", "*", "unique-id"), seen)
 }
 
 func checkFlows(res *findings, root match) {

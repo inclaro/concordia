@@ -29,80 +29,117 @@ type fakeResult struct {
 	rows    [][]any
 }
 
+// queryReq holds the parsed arguments of one `query_graph` call.
+type queryReq struct {
+	args   map[string]any
+	cypher string
+	cursor string
+	offset int
+}
+
+// pageWindow describes the slice of rows returned for one page.
+type pageWindow struct {
+	reason string
+	offset int
+	size   int
+}
+
+// nodeQuery is a parsed `MATCH (n:<label>) RETURN <ret>` query.
+type nodeQuery struct {
+	label string
+	ret   string
+}
+
+// edgeFilter is the source node label, edge type and optional file-path predicate of an edge query.
+type edgeFilter struct {
+	label    string
+	edgeType string
+	op       string
+	value    string
+}
+
+// countSpec describes a single-column count query response.
+type countSpec struct {
+	column string
+	count  int
+}
+
 // query runs a `query_graph` call: a snapshot of all matching rows, cut into
 // pages by max_rows, by the output budget and by PageRows. A cut page has
 // has_more, truncated and, unless NoCursor is set, a next_cursor.
 func (g *FakeGraph) query(args map[string]any) (any, error) {
-	q, _ := args["query"].(string)
+	req := &queryReq{args: args}
+	req.cypher, _ = args["query"].(string)
+	req.cursor, _ = args["cursor"].(string)
 
-	cursor, _ := args["cursor"].(string)
-	if cursor == "" {
-		g.Queries = append(g.Queries, q)
+	if req.cursor == "" {
+		g.Queries = append(g.Queries, req.cypher)
 	}
 
-	result, err := g.matchRows(q)
+	result, err := g.matchRows(req)
 	if err != nil {
 		return nil, err
 	}
 
-	offset, err := cursorOffset(cursor)
-	if err != nil {
+	if err := req.parseCursor(); err != nil {
 		return nil, err
 	}
 
-	pageSize, reason := g.pageSize(args, len(result.rows)-offset)
+	window := g.pageWindow(req, &result)
 
-	return g.queryPage(result, offset, pageSize, reason), nil
+	return g.queryPage(&result, &window), nil
 }
 
-// cursorOffset gives the row offset of a `query_graph` cursor; no cursor is offset 0.
-func cursorOffset(cursor string) (int, error) {
-	if cursor == "" {
-		return 0, nil
+// parseCursor sets the row offset from a `query_graph` cursor; no cursor is offset 0.
+func (r *queryReq) parseCursor() error {
+	if r.cursor == "" {
+		return nil
 	}
 
-	n, err := strconv.Atoi(strings.TrimPrefix(cursor, cursorPrefix))
-	if err != nil || !strings.HasPrefix(cursor, cursorPrefix) {
-		return 0, diag.Fail(diag.OBS001, diag.Detail("query_graph: bad cursor "+cursor))
+	n, err := strconv.Atoi(strings.TrimPrefix(r.cursor, cursorPrefix))
+	if err != nil || !strings.HasPrefix(r.cursor, cursorPrefix) {
+		return diag.Fail(diag.OBS001, diag.Detail("query_graph: bad cursor "+r.cursor))
 	}
 
-	return n, nil
+	r.offset = n
+
+	return nil
 }
 
-// pageSize gives the number of rows of a page and the reason for a cut, when
+// pageWindow gives the number of rows of a page and the reason for a cut, when
 // remaining rows are left: max_rows, then the output budget, then PageRows.
-func (g *FakeGraph) pageSize(args map[string]any, remaining int) (size int, reason string) {
-	size = remaining
+func (g *FakeGraph) pageWindow(req *queryReq, result *fakeResult) pageWindow {
+	window := pageWindow{offset: req.offset, size: len(result.rows) - req.offset}
 
-	if limit := intArg(args["max_rows"], defaultFakeMaxRows); limit > 0 && limit < size {
-		size, reason = limit, "page_limit"
+	if limit := intArg(req.args["max_rows"], defaultFakeMaxRows); limit > 0 && limit < window.size {
+		window.size, window.reason = limit, "page_limit"
 	}
 
-	if g.budgetCuts(args, size) {
-		size, reason = g.BudgetRows, outputBudgetReason
+	if g.budgetCuts(req, &window) {
+		window.size, window.reason = g.BudgetRows, outputBudgetReason
 	}
 
-	if g.PageRows > 0 && g.PageRows < size {
-		size, reason = g.PageRows, outputBudgetReason
+	if g.PageRows > 0 && g.PageRows < window.size {
+		window.size, window.reason = g.PageRows, outputBudgetReason
 	}
 
-	return size, reason
+	return window
 }
 
-// budgetCuts tells if the output budget cuts a page of size rows.
-func (g *FakeGraph) budgetCuts(args map[string]any, size int) bool {
-	if g.BudgetRows <= 0 || g.BudgetRows >= size {
+// budgetCuts tells if the output budget cuts a page of window.size rows.
+func (g *FakeGraph) budgetCuts(req *queryReq, window *pageWindow) bool {
+	if g.BudgetRows <= 0 || g.BudgetRows >= window.size {
 		return false
 	}
 
-	return intArg(args["max_output_tokens"], 0) < fakeLargeBudget
+	return intArg(req.args["max_output_tokens"], 0) < fakeLargeBudget
 }
 
-// queryPage makes the response for the page of pageSize rows that starts at offset.
-func (g *FakeGraph) queryPage(result fakeResult, offset, pageSize int, reason string) map[string]any {
+// queryPage makes the response for the page described by window.
+func (g *FakeGraph) queryPage(result *fakeResult, window *pageWindow) map[string]any {
 	total := len(result.rows)
-	end := min(offset+pageSize, total)
-	rows := result.rows[min(offset, total):end]
+	end := min(window.offset+window.size, total)
+	rows := result.rows[min(window.offset, total):end]
 	more := end < total
 
 	res := map[string]any{
@@ -116,7 +153,7 @@ func (g *FakeGraph) queryPage(result fakeResult, offset, pageSize int, reason st
 	}
 
 	if more {
-		res["truncation_reason"] = reason
+		res["truncation_reason"] = window.reason
 		res["next_offset"] = end
 
 		if !g.NoCursor {
@@ -129,25 +166,26 @@ func (g *FakeGraph) queryPage(result fakeResult, offset, pageSize int, reason st
 
 // matchRows gives the columns and all rows of a query that the fake knows: the
 // File listing, a node query, an edge query, or the count of an edge query.
-func (g *FakeGraph) matchRows(cypher string) (fakeResult, error) {
-	if cypher == fileQuery {
+func (g *FakeGraph) matchRows(req *queryReq) (fakeResult, error) {
+	if req.cypher == fileQuery {
 		return g.fileRows(), nil
 	}
 
-	if nm := fakeNodeQueryPattern.FindStringSubmatch(cypher); nm != nil {
-		return g.matchNodes(nm[1], nm[2])
+	if nm := fakeNodeQueryPattern.FindStringSubmatch(req.cypher); nm != nil {
+		return g.matchNodes(nodeQuery{label: nm[1], ret: nm[2]})
 	}
 
-	m := fakeQueryPattern.FindStringSubmatch(cypher)
+	m := fakeQueryPattern.FindStringSubmatch(req.cypher)
 	if m == nil {
-		return fakeResult{}, diag.Fail(diag.OBS001, diag.Detail("fake cannot parse: "+cypher))
+		return fakeResult{}, diag.Fail(diag.OBS001, diag.Detail("fake cannot parse: "+req.cypher))
 	}
 
-	label, edgeType, op, value, ret := m[1], m[2], m[3], m[4], m[5]
-	matching := g.matchingEdges(label, edgeType, op, value)
+	filter := edgeFilter{label: m[1], edgeType: m[2], op: m[3], value: m[4]}
+	ret := m[5]
+	matching := g.matchingEdges(&filter)
 
 	if ret == "count(r)" {
-		return countResult("COUNT(r)", len(matching)), nil
+		return countResult(countSpec{column: "COUNT(r)", count: len(matching)}), nil
 	}
 
 	return g.edgeRows(matching, strings.Split(ret, ", ")), nil
@@ -167,13 +205,13 @@ func (g *FakeGraph) fileRows() fakeResult {
 }
 
 // countResult is the result of a count query: no row for a count of 0, as CBM gives it.
-func countResult(column string, n int) fakeResult {
+func countResult(spec countSpec) fakeResult {
 	rows := [][]any{}
-	if n > 0 {
-		rows = [][]any{{strconv.Itoa(n)}}
+	if spec.count > 0 {
+		rows = [][]any{{strconv.Itoa(spec.count)}}
 	}
 
-	return fakeResult{columns: []string{column}, rows: rows}
+	return fakeResult{columns: []string{spec.column}, rows: rows}
 }
 
 // edgeRows gives one row for each edge, with the requested columns.
@@ -196,24 +234,24 @@ func (g *FakeGraph) edgeRows(edges []FakeEdge, columns []string) fakeResult {
 // `MATCH (n:<label>) RETURN id(n), properties(n)`, with the column `n.name`
 // when asked. The properties are a JSON object in a string, as CBM gives them;
 // as in CBM, the node property `name` is not in them, only in its own column.
-func (g *FakeGraph) matchNodes(label, ret string) (fakeResult, error) {
+func (g *FakeGraph) matchNodes(query nodeQuery) (fakeResult, error) {
 	var matching []FakeNode
 
 	for i := range g.Nodes {
-		if g.Nodes[i].Label == label {
+		if g.Nodes[i].Label == query.label {
 			matching = append(matching, g.Nodes[i])
 		}
 	}
 
-	if ret == "count(n)" {
-		return countResult("COUNT(n)", len(matching)), nil
+	if query.ret == "count(n)" {
+		return countResult(countSpec{column: "COUNT(n)", count: len(matching)}), nil
 	}
 
-	if strings.HasPrefix(ret, "id(n), labels(n)") {
+	if strings.HasPrefix(query.ret, "id(n), labels(n)") {
 		return g.nodeLabelRows(matching), nil
 	}
 
-	return g.nodePropertyRows(matching, strings.HasSuffix(ret, ", n.name"))
+	return g.nodePropertyRows(matching, query)
 }
 
 // nodeLabelRows gives the ID, labels, qualified name, file path and start line of each node.
@@ -222,7 +260,7 @@ func (g *FakeGraph) nodeLabelRows(nodes []FakeNode) fakeResult {
 
 	for i := range nodes {
 		rows = append(rows, []any{
-			nodes[i].ID, labelsJSON(nodes[i].Label), g.qualifiedName(&nodes[i]), nodes[i].Path, strconv.Itoa(nodes[i].Line),
+			nodes[i].ID, nodeLabelsJSON(&nodes[i]), g.qualifiedName(&nodes[i]), nodes[i].Path, strconv.Itoa(nodes[i].Line),
 		})
 	}
 
@@ -232,8 +270,10 @@ func (g *FakeGraph) nodeLabelRows(nodes []FakeNode) fakeResult {
 	}
 }
 
-// nodePropertyRows gives the ID and the properties of each node, and the name when withName is set.
-func (g *FakeGraph) nodePropertyRows(nodes []FakeNode, withName bool) (fakeResult, error) {
+// nodePropertyRows gives the ID and the properties of each node, and the name when requested.
+func (g *FakeGraph) nodePropertyRows(nodes []FakeNode, q nodeQuery) (fakeResult, error) {
+	withName := strings.HasSuffix(q.ret, ", n.name")
+
 	columns := []string{fakeIDColumn, "properties(n)"}
 	if withName {
 		columns = append(columns, "n.name")
@@ -275,30 +315,29 @@ func (g *FakeGraph) nodePropertiesJSON(n *FakeNode) (string, error) {
 
 // matchingEdges gives the edges of one type from nodes of one label, optionally
 // limited to a source file path (op "=") or path prefix (op "STARTS WITH").
-func (g *FakeGraph) matchingEdges(label, edgeType, op, value string) []FakeEdge {
+func (g *FakeGraph) matchingEdges(filter *edgeFilter) []FakeEdge {
 	var matching []FakeEdge
 
-	for _, edge := range g.Edges {
-		if edge.From.Label != label || edge.Type != edgeType {
-			continue
-		}
-
-		if pathMatches(edge.From.Path, op, value) {
-			matching = append(matching, edge)
+	for i := range g.Edges {
+		if filter.matches(&g.Edges[i]) {
+			matching = append(matching, g.Edges[i])
 		}
 	}
 
 	return matching
 }
 
-// pathMatches tells if a file path passes the WHERE clause of a query: equal
-// for op "=", a prefix for op "STARTS WITH", and any path for no clause.
-func pathMatches(filePath, op, value string) bool {
-	switch op {
+// matches tells if an edge passes the label, edge type and optional WHERE clause of a query.
+func (f *edgeFilter) matches(edge *FakeEdge) bool {
+	if edge.From.Label != f.label || edge.Type != f.edgeType {
+		return false
+	}
+
+	switch f.op {
 	case "STARTS WITH":
-		return strings.HasPrefix(filePath, value)
+		return strings.HasPrefix(edge.From.Path, f.value)
 	case "=":
-		return filePath == value
+		return edge.From.Path == f.value
 	default:
 		return true
 	}
@@ -310,11 +349,11 @@ func (g *FakeGraph) column(edge FakeEdge, col string) string {
 	case "id(a)":
 		return edge.From.ID
 	case "labels(a)":
-		return labelsJSON(edge.From.Label)
+		return nodeLabelsJSON(edge.From)
 	case "id(b)":
 		return edge.To.ID
 	case "labels(b)":
-		return labelsJSON(edge.To.Label)
+		return nodeLabelsJSON(edge.To)
 	case "properties(r)":
 		return propsJSON(edge.Props)
 	}
@@ -365,6 +404,6 @@ func (g *FakeGraph) qualifiedName(n *FakeNode) string {
 	return g.Project + "." + n.QN
 }
 
-func labelsJSON(label string) string {
-	return `["` + label + `"]`
+func nodeLabelsJSON(n *FakeNode) string {
+	return `["` + n.Label + `"]`
 }

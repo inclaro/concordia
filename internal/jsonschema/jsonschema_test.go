@@ -82,31 +82,43 @@ func TestErrorsHaveInstancePathsAndNames(t *testing.T) {
 	s := compileMain(t)
 
 	errs := s.Validate(map[string]any{"kind": "c", "n": 5, "bogus": 1})
-	paths := map[string]string{}
+	assertHasPaths(t, errs, []string{"", "/kind", "/n"})
+	assertMessagesMention(t, errs, []string{"bogus", nameKey})
+}
 
-	for _, e := range errs {
-		paths[e.InstancePath] = e.Message
+func assertHasPaths(t *testing.T, errs []jsonschema.Error, want []string) {
+	t.Helper()
+
+	paths := make(map[string]string, len(errs))
+	for _, err := range errs {
+		paths[err.InstancePath] = err.Message
 	}
 
-	for _, p := range []string{"", "/kind", "/n"} {
-		if _, ok := paths[p]; !ok {
-			t.Errorf("no error for %q in %+v", p, errs)
+	for _, path := range want {
+		if _, ok := paths[path]; !ok {
+			t.Errorf("no error for %q in %+v", path, errs)
+		}
+	}
+}
+
+func assertMessagesMention(t *testing.T, errs []jsonschema.Error, words []string) {
+	t.Helper()
+
+	for _, word := range words {
+		if !errorsMention(errs, word) {
+			t.Errorf("messages must name the property %q: %+v", word, errs)
+		}
+	}
+}
+
+func errorsMention(errs []jsonschema.Error, word string) bool {
+	for _, err := range errs {
+		if strings.Contains(err.Message, word) {
+			return true
 		}
 	}
 
-	found := map[string]bool{}
-
-	for _, e := range errs {
-		for _, word := range []string{"bogus", nameKey} {
-			if strings.Contains(e.Message, word) {
-				found[word] = true
-			}
-		}
-	}
-
-	if !found["bogus"] || !found[nameKey] {
-		t.Errorf("messages must name the property: %+v", errs)
-	}
+	return false
 }
 
 func TestFormatsAreAsserted(t *testing.T) {

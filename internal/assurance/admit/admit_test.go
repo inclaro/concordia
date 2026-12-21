@@ -297,35 +297,50 @@ func parsed(t *testing.T, predicateType string, predicate map[string]any) *state
 	return &loaded.Statement
 }
 
+func mustParseDeploymentRecord(t *testing.T, predicate map[string]any) statement.DeploymentRecord {
+	t.Helper()
+
+	rec, err := statement.ParseDeploymentRecord(parsed(t, statement.PredicateDeploymentRecord, predicate))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return rec
+}
+
+func mustParseWorkloadObservation(t *testing.T, predicate map[string]any) statement.WorkloadObservation {
+	t.Helper()
+
+	obs, err := statement.ParseWorkloadObservation(parsed(t, statement.PredicateWorkloadObservation, predicate))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return obs
+}
+
 func TestDeploymentRecordAndObservationFacts(t *testing.T) {
 	t.Parallel()
 
 	workload := map[string]any{"namespace": "shop", "kind": "Deployment", "name": "api"}
-	record := map[string]any{
-		"environment": "staging", "cluster": "c", "workload": workload, "container": "api", "digest": "sha256:aaa",
-		"outcome": "succeeded", "time": now.Add(-time.Hour).Format(time.RFC3339), "deployer": "ci",
-	}
-	observation := map[string]any{
-		"environment": "production", "cluster": "c", "workload": workload, "container": "api", "digest": "sha256:aaa",
-		"time": now.Add(-48 * time.Hour).Format(time.RFC3339),
-	}
-
-	rec, err := statement.ParseDeploymentRecord(parsed(t, statement.PredicateDeploymentRecord, record))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	obs, err := statement.ParseWorkloadObservation(parsed(t, statement.PredicateWorkloadObservation, observation))
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	ctx := assurance.Context{Now: now, Environment: "production", Revision: revision}
 	both := []workspace.Producer{{ID: "deployer", Claims: []string{workspace.ProducerClaimDeploymentRecord, workspace.ProducerClaimWorkloadObservation}}}
 
+	checkDeploymentRecordFacts(t, &ctx, both, workload)
+	checkWorkloadObservationFacts(t, &ctx, both, workload)
+}
+
+func checkDeploymentRecordFacts(t *testing.T, ctx *assurance.Context, producers []workspace.Producer, workload map[string]any) {
+	t.Helper()
+
+	rec := mustParseDeploymentRecord(t, map[string]any{
+		"environment": "staging", "cluster": "c", "workload": workload, "container": "api", "digest": "sha256:aaa",
+		"outcome": "succeeded", "time": now.Add(-time.Hour).Format(time.RFC3339), "deployer": "ci",
+	})
+
 	// Record for another environment: inadmissible with different-environment.
 	got := admit.Admit(&admit.Input{
-		Kind: workspace.ProducerClaimDeploymentRecord, Verification: verified("deployer"), Producers: both, Context: ctx,
+		Kind: workspace.ProducerClaimDeploymentRecord, Verification: verified("deployer"), Producers: producers, Context: *ctx,
 		MaxAge: 7 * 24 * time.Hour, Facts: admit.DeploymentRecordFacts(&rec),
 	})
 	if got.Admissible || !slices.Equal(got.Details, []assurance.Detail{assurance.DetailDifferentEnvironment}) {
@@ -336,33 +351,51 @@ func TestDeploymentRecordAndObservationFacts(t *testing.T) {
 	rec.Environment, rec.Outcome = "production", "rolled-back"
 
 	got = admit.Admit(&admit.Input{
-		Kind: workspace.ProducerClaimDeploymentRecord, Verification: verified("deployer"), Producers: both, Context: ctx,
+		Kind: workspace.ProducerClaimDeploymentRecord, Verification: verified("deployer"), Producers: producers, Context: *ctx,
 		MaxAge: 7 * 24 * time.Hour, Facts: admit.DeploymentRecordFacts(&rec),
 	})
 	if !slices.Equal(got.Details, []assurance.Detail{assurance.DetailInvalidOutcome}) {
 		t.Errorf("record with an unknown outcome: %+v", got)
 	}
+}
+
+func checkWorkloadObservationFacts(t *testing.T, ctx *assurance.Context, producers []workspace.Producer, workload map[string]any) {
+	t.Helper()
+
+	obs := mustParseWorkloadObservation(t, map[string]any{
+		"environment": "production", "cluster": "c", "workload": workload, "container": "api", "digest": "sha256:aaa",
+		"time": now.Add(-48 * time.Hour).Format(time.RFC3339),
+	})
 
 	// An observation two days old is stale under a one-day limit and fresh under a seven-day limit.
-	for maxAge, want := range map[time.Duration]bool{24 * time.Hour: false, 7 * 24 * time.Hour: true} {
-		got = admit.Admit(&admit.Input{
-			Kind: workspace.ProducerClaimWorkloadObservation, Verification: verified("deployer"), Producers: both, Context: ctx,
-			MaxAge: maxAge, Facts: admit.WorkloadObservationFacts(&obs),
-		})
+	ageCases := []struct {
+		wantDetails []assurance.Detail
+		maxAge      time.Duration
+		wantOK      bool
+	}{
+		{[]assurance.Detail{assurance.DetailStale}, 24 * time.Hour, false},
+		{nil, 7 * 24 * time.Hour, true},
+	}
 
-		if got.Admissible != want || (!want && !slices.Equal(got.Details, []assurance.Detail{assurance.DetailStale})) {
-			t.Errorf("observation with a maximum age of %v: %+v", maxAge, got)
+	for _, tc := range ageCases {
+		got := admit.Admit(&admit.Input{
+			Kind: workspace.ProducerClaimWorkloadObservation, Verification: verified("deployer"), Producers: producers, Context: *ctx,
+			MaxAge: tc.maxAge, Facts: admit.WorkloadObservationFacts(&obs),
+		})
+		if got.Admissible != tc.wantOK {
+			t.Errorf("observation with a maximum age of %v: %+v", tc.maxAge, got)
+		}
+
+		if !slices.Equal(got.Details, tc.wantDetails) {
+			t.Errorf("observation with a maximum age of %v: %+v", tc.maxAge, got)
 		}
 	}
 
 	// An observation with missing fields reports each of them.
-	empty, err := statement.ParseWorkloadObservation(parsed(t, statement.PredicateWorkloadObservation, map[string]any{"environment": "production"}))
-	if err != nil {
-		t.Fatal(err)
-	}
+	empty := mustParseWorkloadObservation(t, map[string]any{"environment": "production"})
 
-	got = admit.Admit(&admit.Input{
-		Kind: workspace.ProducerClaimWorkloadObservation, Verification: verified("deployer"), Producers: both, Context: ctx,
+	got := admit.Admit(&admit.Input{
+		Kind: workspace.ProducerClaimWorkloadObservation, Verification: verified("deployer"), Producers: producers, Context: *ctx,
 		Facts: admit.WorkloadObservationFacts(&empty),
 	})
 

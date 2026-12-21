@@ -78,8 +78,8 @@ func newInitCmd(host *Host) *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&opts.calm, "calm", "", "existing CALM architecture file")
-	addChoiceFlag(cmd, false, &opts.preset, "preset", "starter policy", presetMonolith, presetServices, presetCustom, presetCore)
-	addChoiceFlag(cmd, false, &opts.ci, "ci", "CI template", ciGithub, ciGitlab, ciGeneric)
+	addChoiceFlag(cmd, choiceFlag{target: &opts.preset, name: "preset", usage: "starter policy", choices: []string{presetMonolith, presetServices, presetCustom, presetCore}})
+	addChoiceFlag(cmd, choiceFlag{target: &opts.ci, name: "ci", usage: "CI template", choices: []string{ciGithub, ciGitlab, ciGeneric}})
 	cmd.Flags().BoolVar(&opts.force, "force", false, "overwrite existing files")
 
 	return cmd

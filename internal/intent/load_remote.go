@@ -171,14 +171,26 @@ func (l *loader) scanValue(value any, pointer string, seen map[string]struct{}, 
 
 // scanEntry records a remote reference held by key, or scans the value further.
 func (l *loader) scanEntry(key string, child any, childPointer string, seen map[string]struct{}, out *[]workspace.ResourceRef) {
-	text, isStr := child.(string)
-	if isStr && slices.Contains(remoteKeys, key) && httpURL.MatchString(text) {
+	if text, ok := remoteRefURL(key, child); ok {
 		l.noteRemote(text, l.src(childPointer), seen, out)
 
 		return
 	}
 
 	l.scanValue(child, childPointer, seen, out)
+}
+
+func remoteRefURL(key string, value any) (string, bool) {
+	if !slices.Contains(remoteKeys, key) {
+		return "", false
+	}
+
+	text, isStr := value.(string)
+	if !isStr || !httpURL.MatchString(text) {
+		return "", false
+	}
+
+	return text, true
 }
 
 // noteRemote checks one remote URL against the URL mapping and records it. The CALM

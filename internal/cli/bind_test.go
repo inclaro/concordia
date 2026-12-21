@@ -314,10 +314,10 @@ func deploySetup(t *testing.T, files map[string]string) (string, cli.Deps) {
 
 	testutil.WriteTree(t, dir, tree)
 
-	prod := testutil.ResourceNode("10", "k8s/prod/billing.yaml", "apps", "Deployment", "payments", "billing-api")
-	staging := testutil.ResourceNode("11", "k8s/staging/billing.yaml", "apps", "Deployment", "payments", "billing-api")
-	namespace := testutil.ResourceNode("12", "k8s/prod/namespace.yaml", "core", "Namespace", testutil.ClusterScoped, "billing")
-	unrelated := testutil.ResourceNode("13", "k8s/prod/other.yaml", "apps", "Deployment", "payments", "ledger")
+	prod := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "10", Path: "k8s/prod/billing.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "billing-api"})
+	staging := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "11", Path: "k8s/staging/billing.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "billing-api"})
+	namespace := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "12", Path: "k8s/prod/namespace.yaml", Group: "core", Kind: "Namespace", Namespace: testutil.ClusterScoped, Name: "billing"})
+	unrelated := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "13", Path: "k8s/prod/other.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "ledger"})
 	image := testutil.ImageNode("14", "registry.example.com/shop/billing")
 
 	nodes := make([]testutil.FakeNode, 0, 5+len(bindFiles))
@@ -329,9 +329,9 @@ func deploySetup(t *testing.T, files map[string]string) (string, cli.Deps) {
 
 	edges := make([]testutil.FakeEdge, 0, 3)
 	edges = append(edges,
-		testutil.InfraEdge(&prod, &image, "USES_IMAGE", testutil.Discriminators{}, map[string]string{"container": "api", "image": "registry.example.com/shop/billing:1.0"}),
-		testutil.InfraEdge(&staging, &image, "USES_IMAGE", testutil.Discriminators{}, map[string]string{"container": "api", "image": "registry.example.com/shop/billing:1.0"}),
-		testutil.InfraEdge(&prod, &namespace, "CONFIGURES", testutil.Discriminators{Via: "k8s"}, nil),
+		testutil.InfraEdge(&testutil.InfraEdgeSpec{From: &prod, To: &image, Type: "USES_IMAGE", Extra: map[string]string{"container": "api", "image": "registry.example.com/shop/billing:1.0"}}),
+		testutil.InfraEdge(&testutil.InfraEdgeSpec{From: &staging, To: &image, Type: "USES_IMAGE", Extra: map[string]string{"container": "api", "image": "registry.example.com/shop/billing:1.0"}}),
+		testutil.InfraEdge(&testutil.InfraEdgeSpec{From: &prod, To: &namespace, Type: "CONFIGURES", Discriminators: testutil.Discriminators{Via: "k8s"}}),
 	)
 
 	client := observation.NewFakeClient(testutil.NewFakeGraph("demo", nodes, edges).Handler, "")

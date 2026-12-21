@@ -82,15 +82,13 @@ func selectLockResources(lock *workspace.Lockfile, uris []string) ([]*workspace.
 
 	for i := range lock.Resources {
 		res := &lock.Resources[i]
-		if strings.HasPrefix(res.Path, remote.CacheDir) && (len(uris) == 0 || slices.Contains(uris, res.URI)) {
+		if matchesLockResource(res, uris) {
 			selected = append(selected, res)
 		}
 	}
 
-	for _, u := range uris {
-		if !slices.ContainsFunc(selected, func(res *workspace.LockResource) bool { return res.URI == u }) {
-			return nil, diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("--uri %s is not a remote resource of the lockfile", workspace.SanitizeURI(u))))
-		}
+	if err := ensureSelectedURIs(selected, uris); err != nil {
+		return nil, err
 	}
 
 	slices.SortFunc(selected, func(a, b *workspace.LockResource) int { return canonjson.CompareUTF16(a.URI, b.URI) })
@@ -98,39 +96,70 @@ func selectLockResources(lock *workspace.Lockfile, uris []string) ([]*workspace.
 	return selected, nil
 }
 
-func lockUpdate(ctx context.Context, app *Context, uris []string) error {
+func matchesLockResource(res *workspace.LockResource, uris []string) bool {
+	if !strings.HasPrefix(res.Path, remote.CacheDir) {
+		return false
+	}
+
+	return len(uris) == 0 || slices.Contains(uris, res.URI)
+}
+
+func ensureSelectedURIs(selected []*workspace.LockResource, uris []string) error {
+	for _, uri := range uris {
+		if !slices.ContainsFunc(selected, func(res *workspace.LockResource) bool { return res.URI == uri }) {
+			return diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("--uri %s is not a remote resource of the lockfile", workspace.SanitizeURI(uri))))
+		}
+	}
+
+	return nil
+}
+
+func loadLockForUpdate(app *Context) (lockTarget, *workspace.Lockfile, error) {
 	if app.Opts.Offline {
-		return diag.Fail(diag.WRK010, diag.Detail("lock update needs network access; --offline is set"))
+		return lockTarget{}, nil, diag.Fail(diag.WRK010, diag.Detail("lock update needs network access; --offline is set"))
 	}
 
 	wsp, err := app.LoadWorkspace()
 	if err != nil {
-		return err
+		return lockTarget{}, nil, err
 	}
 
 	target := lockTarget{wsp: wsp, path: workspace.LockPathFor(wsp.Root)}
 
 	lock, found, err := workspace.ReadLock(target.path)
 	if err != nil {
-		return err
+		return lockTarget{}, nil, err
 	}
 
 	if !found {
-		return diag.Fail(diag.WRK010, diag.Detail("no lockfile; run concordia check first"))
+		return lockTarget{}, nil, diag.Fail(diag.WRK010, diag.Detail("no lockfile; run concordia check first"))
+	}
+
+	return target, lock, nil
+}
+
+func sanitizeURIs(uris []string) {
+	for i, uri := range uris {
+		uris[i] = workspace.SanitizeURI(uri)
+	}
+}
+
+func lockUpdate(ctx context.Context, app *Context, uris []string) error {
+	target, lock, err := loadLockForUpdate(app)
+	if err != nil {
+		return err
 	}
 
 	before := cloneLockResolved(lock)
 
-	for i, u := range uris {
-		uris[i] = workspace.SanitizeURI(u)
-	}
+	sanitizeURIs(uris)
 
 	selected, err := selectLockResources(lock, uris)
 	if err != nil {
 		return err
 	}
 
-	if err := refreshResources(ctx, app, wsp.Root, selected); err != nil {
+	if err := refreshResources(ctx, app, target.wsp.Root, selected); err != nil {
 		return err
 	}
 

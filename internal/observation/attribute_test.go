@@ -79,10 +79,18 @@ func resourceNode(id, file, objKey string) observation.ObservedNode {
 	}
 }
 
-func infraEdge(id, from, to string, kind observation.CanonicalEdgeKind, line int) *observation.EvidenceEdge {
+type infraEdgeSpec struct {
+	id   string
+	from string
+	to   string
+	kind observation.CanonicalEdgeKind
+	line int
+}
+
+func infraEdge(spec infraEdgeSpec) *observation.EvidenceEdge {
 	return &observation.EvidenceEdge{
-		ID: id, From: from, To: to, Kind: kind, Properties: map[string]string{"line": "1"},
-		SourceSpan: &observation.SourceSpan{Path: "unused", Line: line},
+		ID: spec.id, From: spec.from, To: spec.to, Kind: spec.kind, Properties: map[string]string{"line": "1"},
+		SourceSpan: &observation.SourceSpan{Path: "unused", Line: spec.line},
 	}
 }
 
@@ -103,7 +111,7 @@ func TestAttributeSingleEnvironmentKeepsIDsAndSetsEnvironment(t *testing.T) {
 			resourceNode("n1", "k8s/staging/deployment.yaml", "apps/Deployment/payments/api"),
 			resourceNode("n2", "k8s/staging/service.yaml", "core/Service/payments/api"),
 		},
-		infraEdge("e1", "n2", "n1", observation.KindSelectsWorkload, 3),
+		infraEdge(infraEdgeSpec{id: "e1", from: "n2", to: "n1", kind: observation.KindSelectsWorkload, line: 3}),
 	)
 
 	sum := observation.AttributeEnvironments(res, testEnvs)
@@ -167,7 +175,7 @@ func TestAttributeSharedBaseFileGivesOneFactPerEnvironment(t *testing.T) {
 			resourceNode("base", "k8s/base/deployment.yaml", "apps/Deployment/?/gateway"),
 			{ObservedID: "img", Label: "Image", QualifiedName: "__image__registry.example.com/gw", FilePath: ""},
 		},
-		infraEdge("e1", "base", "img", observation.KindUsesImage, 3),
+		infraEdge(infraEdgeSpec{id: "e1", from: "base", to: "img", kind: observation.KindUsesImage, line: 3}),
 	)
 
 	sum := observation.AttributeEnvironments(res, testEnvs)
@@ -205,7 +213,7 @@ func TestAttributeUnmatchedFileIsUnresolved(t *testing.T) {
 			resourceNode("n1", "manifests/loose.yaml", "apps/Deployment/payments/api"),
 			resourceNode("n2", "manifests/other.yaml", "core/Service/payments/api"),
 		},
-		infraEdge("e1", "n2", "n1", observation.KindSelectsWorkload, 1),
+		infraEdge(infraEdgeSpec{id: "e1", from: "n2", to: "n1", kind: observation.KindSelectsWorkload, line: 1}),
 	)
 
 	sum := observation.AttributeEnvironments(res, testEnvs)
@@ -235,8 +243,8 @@ func TestAttributeA04SameNamesInTwoEnvironments(t *testing.T) {
 			resourceNode("s", "k8s/staging/billing.yaml", "apps/Deployment/payments/billing"),
 			{ObservedID: "img", Label: "Image", QualifiedName: "__image__registry.example.com/billing"},
 		},
-		infraEdge("e1", "p", "img", observation.KindUsesImage, 1),
-		infraEdge("e2", "s", "img", observation.KindUsesImage, 1),
+		infraEdge(infraEdgeSpec{id: "e1", from: "p", to: "img", kind: observation.KindUsesImage, line: 1}),
+		infraEdge(infraEdgeSpec{id: "e2", from: "s", to: "img", kind: observation.KindUsesImage, line: 1}),
 	)
 
 	observation.AttributeEnvironments(res, testEnvs)
@@ -278,8 +286,8 @@ func TestAttributeUnscopedEndpointTakesTheEnvironmentOfTheScopedOne(t *testing.T
 			resourceNode("svcp", "k8s/prod/service.yaml", "core/Service/payments/api"),
 			resourceNode("svcs", "k8s/staging/service.yaml", "core/Service/payments-staging/api"),
 		},
-		infraEdge("r1", "route", "svcp", observation.KindRoutesTo, 1),
-		infraEdge("r2", "route", "svcs", observation.KindRoutesTo, 1),
+		infraEdge(infraEdgeSpec{id: "r1", from: "route", to: "svcp", kind: observation.KindRoutesTo, line: 1}),
+		infraEdge(infraEdgeSpec{id: "r2", from: "route", to: "svcs", kind: observation.KindRoutesTo, line: 1}),
 	)
 
 	observation.AttributeEnvironments(res, testEnvs)
@@ -303,7 +311,7 @@ func TestAttributeEdgeBetweenDisjointEnvironmentsIsUnresolved(t *testing.T) {
 			resourceNode("p", "k8s/prod/a.yaml", "core/Service/ns/a"),
 			resourceNode("s", "k8s/staging/b.yaml", "apps/Deployment/ns/b"),
 		},
-		infraEdge("x", "p", "s", observation.KindSelectsWorkload, 1),
+		infraEdge(infraEdgeSpec{id: "x", from: "p", to: "s", kind: observation.KindSelectsWorkload, line: 1}),
 	)
 
 	sum := observation.AttributeEnvironments(res, testEnvs)
@@ -321,7 +329,7 @@ func TestAttributeIntersectsSharedEnvironments(t *testing.T) {
 			resourceNode("shared", "k8s/base/app.yaml", "apps/Deployment/?/app"),
 			resourceNode("prod", "k8s/prod/svc.yaml", "core/Service/payments/app"),
 		},
-		infraEdge("x", "prod", "shared", observation.KindSelectsWorkload, 1),
+		infraEdge(infraEdgeSpec{id: "x", from: "prod", to: "shared", kind: observation.KindSelectsWorkload, line: 1}),
 	)
 
 	observation.AttributeEnvironments(res, testEnvs)
@@ -346,7 +354,7 @@ func TestAttributeFactInSecondSharedEnvironmentRefersToItsInstance(t *testing.T)
 			resourceNode("shared", "k8s/base/app.yaml", "apps/Deployment/?/app"),
 			resourceNode("stg", "k8s/staging/svc.yaml", "core/Service/payments/app"),
 		},
-		infraEdge("y", "stg", "shared", observation.KindSelectsWorkload, 1),
+		infraEdge(infraEdgeSpec{id: "y", from: "stg", to: "shared", kind: observation.KindSelectsWorkload, line: 1}),
 	)
 
 	observation.AttributeEnvironments(res, testEnvs)
@@ -363,7 +371,7 @@ func TestAttributeLeavesCodeFactsAndTheirNodesAlone(t *testing.T) {
 			{ObservedID: "f1", Label: "Function", QualifiedName: "a.F", FilePath: "src/a.go"},
 			{ObservedID: "f2", Label: "Function", QualifiedName: "b.G", FilePath: "k8s/prod/b.go"},
 		},
-		infraEdge("c1", "f1", "f2", observation.KindCalls, 1),
+		infraEdge(infraEdgeSpec{id: "c1", from: "f1", to: "f2", kind: observation.KindCalls, line: 1}),
 	)
 
 	sum := observation.AttributeEnvironments(res, testEnvs)

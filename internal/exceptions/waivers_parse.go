@@ -144,15 +144,20 @@ func noWaiverList() *yaml.Node {
 	return &yaml.Node{Kind: yaml.SequenceNode, Tag: tagSeq}
 }
 
-// waiverList gives the "waivers" sequence node of the text, or an empty sequence when the document has no waivers.
-func waiverList(text, uri string) (*yaml.Node, error) {
+// decodeWaiverDocument checks YAML syntax and duplicate keys, then parses the document into a node tree.
+func decodeWaiverDocument(text, uri string) (*yaml.Node, error) {
 	// The generic decode finds the syntax errors and the duplicate keys.
 	var generic any
 	if err := yaml.Unmarshal([]byte(text), &generic); err != nil {
 		return nil, invalidWaiverYAML(uri, err)
 	}
 
-	doc, err := unmarshalWaiverText(text, uri)
+	return unmarshalWaiverText(text, uri)
+}
+
+// waiverList gives the "waivers" sequence node of the text, or an empty sequence when the document has no waivers.
+func waiverList(text, uri string) (*yaml.Node, error) {
+	doc, err := decodeWaiverDocument(text, uri)
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +171,10 @@ func waiverList(text, uri string) (*yaml.Node, error) {
 		return nil, waiverProblem(uri, "not an object", "", root.Line)
 	}
 
+	return waiversFromRoot(root, uri)
+}
+
+func waiversFromRoot(root *yaml.Node, uri string) (*yaml.Node, error) {
 	list, ok := mapValue(root, waiversKey)
 	if !ok || isNull(list) {
 		return noWaiverList(), nil
@@ -225,6 +234,38 @@ func waiverTexts(node *yaml.Node, cur waiverCursor) (map[string]string, error) {
 	return values, nil
 }
 
+type waiverTarget struct {
+	finding    *yaml.Node
+	scope      *yaml.Node
+	hasFinding bool
+}
+
+func waiverTargetOf(node *yaml.Node, cur waiverCursor) (waiverTarget, error) {
+	finding, hasFinding := mapValue(node, findingKey)
+	scope, hasScope := mapValue(node, scopeKey)
+
+	if hasFinding == hasScope {
+		return waiverTarget{}, cur.fail("exactly one of 'finding' and 'scope' is required", node.Line)
+	}
+
+	return waiverTarget{finding: finding, scope: scope, hasFinding: hasFinding}, nil
+}
+
+func (t waiverTarget) apply(node *yaml.Node, entry *Waiver, cur waiverCursor) error {
+	if t.hasFinding {
+		finding, err := parseFinding(node, t.finding, cur)
+		if err != nil {
+			return err
+		}
+
+		entry.Finding = finding
+
+		return nil
+	}
+
+	return parseScoped(node, t.scope, entry, cur)
+}
+
 // parseWaiver validates one waiver node at the cursor.
 func parseWaiver(node *yaml.Node, cur waiverCursor) (Waiver, error) {
 	if node.Kind != yaml.MappingNode {
@@ -236,11 +277,9 @@ func parseWaiver(node *yaml.Node, cur waiverCursor) (Waiver, error) {
 		return Waiver{}, err
 	}
 
-	finding, hasFinding := mapValue(node, findingKey)
-	scope, hasScope := mapValue(node, scopeKey)
-
-	if hasFinding == hasScope {
-		return Waiver{}, cur.fail("exactly one of 'finding' and 'scope' is required", node.Line)
+	target, err := waiverTargetOf(node, cur)
+	if err != nil {
+		return Waiver{}, err
 	}
 
 	if err := checkExpiresDay(node, values[expiresKey], cur); err != nil {
@@ -255,13 +294,7 @@ func parseWaiver(node *yaml.Node, cur waiverCursor) (Waiver, error) {
 		Expires: values[expiresKey],
 	}
 
-	if hasFinding {
-		entry.Finding, err = parseFinding(node, finding, cur)
-	} else {
-		err = parseScoped(node, scope, &entry, cur)
-	}
-
-	if err != nil {
+	if err := target.apply(node, &entry, cur); err != nil {
 		return Waiver{}, err
 	}
 

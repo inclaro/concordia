@@ -28,7 +28,11 @@ func TestSandboxCancellationIsNotAToolchainFailure(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
-			opts := fakeOptions(t, fixtures(t), kustomizeSource("production", "kustomize-shop/overlays/staging"), minimalManifest, nil)
+			opts := fakeOptions(t, fakeRenderSpec{
+				root: fixtures(t),
+				src:  kustomizeSource("production", "kustomize-shop/overlays/staging"),
+				body: minimalManifest,
+			})
 			opts.RequireOsSandbox = true
 			opts.Locate = locator(map[string]string{"bwrap": "/fake/bwrap"})
 			opts.Run = func(context.Context, string, []string, procexec.Options) (procexec.Result, error) {
@@ -65,7 +69,7 @@ func checkSandboxRequiredWithoutBubblewrap(t *testing.T, tool string) {
 	}
 
 	run := &recorder{}
-	opts := fakeOptions(t, fixtures(t), src, minimalManifest, run.run)
+	opts := fakeOptions(t, fakeRenderSpec{root: fixtures(t), src: src, body: minimalManifest, run: run.run})
 	opts.RequireOsSandbox = true
 
 	res, err := render.Render(context.Background(), opts)
@@ -95,7 +99,11 @@ func TestPlainNeedsNoSandbox(t *testing.T) {
 func TestConfinementWithoutSandboxIsProcess(t *testing.T) {
 	t.Parallel()
 
-	res, err := render.Render(context.Background(), fakeOptions(t, fixtures(t), kustomizeSource("production", "kustomize-shop/overlays/staging"), minimalManifest, nil))
+	res, err := render.Render(context.Background(), fakeOptions(t, fakeRenderSpec{
+		root: fixtures(t),
+		src:  kustomizeSource("production", "kustomize-shop/overlays/staging"),
+		body: minimalManifest,
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +167,11 @@ printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: probe\n  namespace: 
 func TestRealSandbox(t *testing.T) {
 	t.Parallel()
 
-	res := renderInSandbox(t, sandboxOptions(t, fakeOptions(t, fixtures(t), helmSource("production", "helm-shop/chart", "helm-shop/values/production.yaml"), sandboxProbe, nil)))
+	res := renderInSandbox(t, sandboxOptions(t, fakeOptions(t, fakeRenderSpec{
+		root: fixtures(t),
+		src:  helmSource("production", "helm-shop/chart", "helm-shop/values/production.yaml"),
+		body: sandboxProbe,
+	})))
 
 	if res.Confinement != render.ConfinementProcessOS {
 		t.Fatalf("confinement = %q, gaps %+v, diagnostics %+v", res.Confinement, res.Gaps, res.Diagnostics)

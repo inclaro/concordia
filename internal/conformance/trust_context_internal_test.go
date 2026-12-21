@@ -190,6 +190,28 @@ func observedFlowsResult() *TrustResult {
 	}).trust
 }
 
+func assertExternalCrossing(t *testing.T, c *trust.Crossing) {
+	t.Helper()
+
+	if c.State != trust.StateUnknown || !c.ExternalDestination {
+		t.Fatalf("external crossing = %+v", c)
+	}
+
+	if c.Kind != trust.FlowObserved || c.Destination != "payments.example.com" {
+		t.Fatalf("external crossing = %+v", c)
+	}
+}
+
+func assertFlowCrossingsKind(t *testing.T, crossings []trust.Crossing, flow string, kind trust.FlowKind) {
+	t.Helper()
+
+	for i := range crossings {
+		if crossings[i].Flow == flow && crossings[i].Kind != kind {
+			t.Fatal("kind")
+		}
+	}
+}
+
 // Scenario: SEC-02 observed flow without trust context.
 func TestDeriveTrustObservedFlowToExternalDestinationIsUnknown(t *testing.T) {
 	res := observedFlowsResult()
@@ -200,24 +222,14 @@ func TestDeriveTrustObservedFlowToExternalDestinationIsUnknown(t *testing.T) {
 	}
 
 	for _, c := range external {
-		if c.State != trust.StateUnknown || !c.ExternalDestination {
-			t.Fatalf("external crossing = %+v", c)
-		}
-
-		if c.Kind != trust.FlowObserved || c.Destination != "payments.example.com" {
-			t.Fatalf("external crossing = %+v", c)
-		}
+		assertExternalCrossing(t, &c)
 	}
 
 	if z := external["zone"]; z.From != "internet" || z.To != "unknown" {
 		t.Fatalf("zone = %+v", z)
 	}
 
-	for _, c := range res.Crossings {
-		if c.Flow == "observed:web->payments.example.com" && c.Kind != trust.FlowObserved {
-			t.Fatal("kind")
-		}
-	}
+	assertFlowCrossingsKind(t, res.Crossings, "observed:web->payments.example.com", trust.FlowObserved)
 }
 
 // Scenario: SEC-02 direction is kept: the undeclared reverse call is a separate crossing.

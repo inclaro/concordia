@@ -162,30 +162,8 @@ func mergeDecisions(input *decisionsMergeIn) []diag.Diagnostic {
 	out := input.decisions.evaluation
 	evaluated := input.evaluated
 
-	for i := range out.Rules {
-		rule := &out.Rules[i]
-
-		if rule.Family == "" {
-			rule.Family = policy.FamilyDecisionGovernance
-		}
-
-		if rule.Plan.RuleID == "" {
-			if at := slices.IndexFunc(input.plans, func(p policy.RulePlan) bool { return p.RuleID == rule.RuleID }); at >= 0 {
-				rule.Plan = input.plans[at]
-			}
-		}
-
-		rule.Enforcement = input.enforcement.Resolve(&rule.Plan, "").Mode
-	}
-
-	for i := range out.Findings {
-		finding := &out.Findings[i]
-
-		if at := slices.IndexFunc(out.Rules, func(r RuleResult) bool { return r.RuleID == finding.RuleID }); at >= 0 {
-			finding.Enforcement = out.Rules[at].Enforcement
-		}
-	}
-
+	enrichDecisionRules(out.Rules, input.plans, &input.enforcement)
+	applyDecisionEnforcement(out.Findings, out.Rules)
 	completeFindings(out.Findings, out.Rules, input.input, evaluated.Reconciliation)
 
 	evaluated.RuleResults = append(evaluated.RuleResults, out.Rules...)
@@ -197,4 +175,34 @@ func mergeDecisions(input *decisionsMergeIn) []diag.Diagnostic {
 	})
 
 	return out.Diagnostics
+}
+
+func enrichDecisionRules(rules []RuleResult, plans []policy.RulePlan, enforcement *EnforcementConfig) {
+	for i := range rules {
+		enrichDecisionRule(&rules[i], plans, enforcement)
+	}
+}
+
+func enrichDecisionRule(rule *RuleResult, plans []policy.RulePlan, enforcement *EnforcementConfig) {
+	if rule.Family == "" {
+		rule.Family = policy.FamilyDecisionGovernance
+	}
+
+	if rule.Plan.RuleID == "" {
+		if at := slices.IndexFunc(plans, func(p policy.RulePlan) bool { return p.RuleID == rule.RuleID }); at >= 0 {
+			rule.Plan = plans[at]
+		}
+	}
+
+	rule.Enforcement = enforcement.Resolve(&rule.Plan, "").Mode
+}
+
+func applyDecisionEnforcement(findings []Finding, rules []RuleResult) {
+	for i := range findings {
+		finding := &findings[i]
+
+		if at := slices.IndexFunc(rules, func(r RuleResult) bool { return r.RuleID == finding.RuleID }); at >= 0 {
+			finding.Enforcement = rules[at].Enforcement
+		}
+	}
 }

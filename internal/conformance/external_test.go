@@ -90,13 +90,13 @@ func assertDriftFindingText(t *testing.T, finding *conformance.Finding, observed
 	t.Helper()
 
 	for _, text := range observed {
-		extWantContains(t, "observed", finding.Observed, text)
+		extWantObservedContains(t, finding, text)
 	}
 
 	extWantText(t, "expected", finding.Expected)
 	extWantText(t, "message", finding.Message)
 	extWant(t, "next action", finding.NextAction, "fix implementation")
-	extWant(t, "owner", extOwner(finding.Owner), "team-billing")
+	extWant(t, "owner", extOwner(finding), "team-billing")
 }
 
 func TestExternalViolationGivesOneTypedFindingForTheOutcome(t *testing.T) {

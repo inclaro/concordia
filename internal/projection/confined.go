@@ -140,14 +140,57 @@ var (
 	urlPattern       = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*:(//|[a-z]:?[\\/])`)
 )
 
+type textSource struct {
+	dir  string
+	file string
+	text string
+}
+
+type rawDirectiveArgs struct {
+	rest string
+}
+
+type directiveRefusal struct {
+	file      string
+	why       string
+	directive directive
+}
+
+type directiveCheck struct {
+	dir       string
+	file      string
+	directive directive
+}
+
+type pathArg struct {
+	raw string
+}
+
+type includeTarget struct {
+	rel     string
+	full    string
+	scanDSL bool
+}
+
+type pathBounds struct {
+	root     string
+	resolved string
+}
+
+type scratchDir struct {
+	includes map[string][]byte
+	path     string
+	dsl      []byte
+}
+
 // scanDirectives finds the directives `!include`, `!script`, `!plugin`, `!docs`,
 // `!adrs`, and `!import`. It reads every line, also inside comments and text
 // blocks, so that nothing can hide a directive; a false match only refuses a
 // DSL that the scan cannot prove to be safe.
-func scanDirectives(text string) []directive {
+func scanDirectives(src *textSource) []directive {
 	var out []directive
 
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	text := strings.ReplaceAll(strings.ReplaceAll(src.text, "\r\n", "\n"), "\r", "\n")
 	lines := strings.Split(text, "\n")
 
 	for i := 0; i < len(lines); i++ {
@@ -177,7 +220,7 @@ func scanDirectives(text string) []directive {
 			continue
 		}
 
-		args, inline := splitArgs(m[2])
+		args, inline := splitArgs(rawDirectiveArgs{rest: m[2]})
 		out = append(out, directive{keyword: strings.ToLower(m[1]), args: args, inline: inline, line: start + 1})
 	}
 
@@ -186,7 +229,7 @@ func scanDirectives(text string) []directive {
 
 // splitArgs splits the arguments of a directive at white space. A quoted
 // argument may contain white space. inline is true when an unquoted "{" is present.
-func splitArgs(rest string) (args []string, inline bool) {
+func splitArgs(raw rawDirectiveArgs) (args []string, inline bool) {
 	var (
 		cur    strings.Builder
 		quoted bool
@@ -203,7 +246,7 @@ func splitArgs(rest string) (args []string, inline bool) {
 		has = false
 	}
 
-	for _, char := range rest {
+	for _, char := range raw.rest {
 		switch {
 		case char == '"':
 			quoted = !quoted
@@ -240,52 +283,53 @@ type includeScan struct {
 	violations []string
 }
 
-func (s *includeScan) refuse(file string, d directive, why string) {
+func (s *includeScan) refuse(r *directiveRefusal) {
 	where := ""
-	if file != "" {
-		where = file + ":"
+	if r.file != "" {
+		where = r.file + ":"
 	}
 
-	s.violations = append(s.violations, fmt.Sprintf("%s%d: !%s: %s", where, d.line, d.keyword, why))
+	s.violations = append(s.violations, fmt.Sprintf("%s%d: !%s: %s", where, r.directive.line, r.directive.keyword, r.why))
 }
 
 // scanText checks the directives of one text. dir is the workspace-relative
 // directory of the file that holds it ("." for the DSL); file names the file in
 // messages ("" for the DSL).
-func (s *includeScan) scanText(dir, file, text string) {
-	for _, d := range scanDirectives(text) {
-		s.checkDirective(dir, file, d)
+func (s *includeScan) scanText(src *textSource) {
+	for _, d := range scanDirectives(src) {
+		s.checkDirective(&directiveCheck{dir: src.dir, file: src.file, directive: d})
 	}
 }
 
-func (s *includeScan) checkDirective(dir, file string, item directive) {
+func (s *includeScan) checkDirective(chk *directiveCheck) {
+	item := chk.directive
 	if why := confinedShapeProblem(item); why != "" {
-		s.refuse(file, item, why)
+		s.refuse(&directiveRefusal{file: chk.file, directive: item, why: why})
 
 		return
 	}
 
 	arg := item.args[0]
-	if why := confinedArgProblem(arg); why != "" {
-		s.refuse(file, item, why)
+	if why := confinedArgProblem(pathArg{raw: arg}); why != "" {
+		s.refuse(&directiveRefusal{file: chk.file, directive: item, why: why})
 
 		return
 	}
 
-	rel := path.Join(dir, filepath.ToSlash(arg))
+	rel := path.Join(chk.dir, filepath.ToSlash(arg))
 	if rel == ".." || strings.HasPrefix(rel, "../") {
-		s.refuse(file, item, "the path "+arg+" is outside the workspace")
+		s.refuse(&directiveRefusal{file: chk.file, directive: item, why: "the path " + arg + " is outside the workspace"})
 
 		return
 	}
 
 	if !s.allowed[rel] {
-		s.refuse(file, item, "the path "+rel+" is not listed in projection.allowIncludes")
+		s.refuse(&directiveRefusal{file: chk.file, directive: item, why: "the path " + rel + " is not listed in projection.allowIncludes"})
 
 		return
 	}
 
-	s.load(rel, item.keyword == "include")
+	s.load(includeTarget{rel: rel, scanDSL: item.keyword == "include"})
 }
 
 // confinedShapeProblem gives the refusal reason for the arguments of a directive, or "".
@@ -316,66 +360,68 @@ func confinedShapeProblem(item directive) string {
 }
 
 // confinedArgProblem gives the refusal reason for a path argument, or "".
-func confinedArgProblem(arg string) string {
+func confinedArgProblem(arg pathArg) string {
 	switch {
-	case strings.Contains(arg, "${"):
-		return "the path " + arg + " uses a substitution"
+	case strings.Contains(arg.raw, "${"):
+		return "the path " + arg.raw + " uses a substitution"
 	case confinedIsAbs(arg):
-		return "the path " + arg + " is absolute"
+		return "the path " + arg.raw + " is absolute"
 	}
 
 	return ""
 }
 
-func confinedIsAbs(arg string) bool {
-	return path.IsAbs(filepath.ToSlash(arg)) || filepath.IsAbs(arg) || filepath.VolumeName(arg) != ""
+func confinedIsAbs(arg pathArg) bool {
+	return path.IsAbs(filepath.ToSlash(arg.raw)) || filepath.IsAbs(arg.raw) || filepath.VolumeName(arg.raw) != ""
 }
 
 // load reads an allowed path (a file, or the files of a directory) and, for
 // `!include`, scans the DSL that it holds.
-func (s *includeScan) load(rel string, scanDSL bool) {
-	if s.seen[rel] {
+func (s *includeScan) load(target includeTarget) {
+	if s.seen[target.rel] {
 		return
 	}
 
-	s.seen[rel] = true
+	s.seen[target.rel] = true
 
-	full := filepath.Join(s.root, filepath.FromSlash(rel))
+	full := filepath.Join(s.root, filepath.FromSlash(target.rel))
 
 	resolved, err := filepath.EvalSymlinks(full)
 	if err != nil {
-		s.unavailable(rel, err)
+		s.unavailable(&IncludeUnavailableError{Path: target.rel, Err: err})
 
 		return
 	}
 
-	if !within(s.root, resolved) {
-		s.violations = append(s.violations, rel+": resolves outside the workspace")
+	if !within(pathBounds{root: s.root, resolved: resolved}) {
+		s.violations = append(s.violations, target.rel+": resolves outside the workspace")
 
 		return
 	}
 
 	info, err := os.Stat(resolved)
 	if err != nil {
-		s.unavailable(rel, err)
+		s.unavailable(&IncludeUnavailableError{Path: target.rel, Err: err})
 
 		return
 	}
+
+	resolvedTarget := includeTarget{rel: target.rel, full: resolved, scanDSL: target.scanDSL}
 
 	if !info.IsDir() {
-		s.loadFile(rel, resolved, scanDSL)
+		s.loadFile(resolvedTarget)
 
 		return
 	}
 
-	err = filepath.WalkDir(resolved, s.confinedWalker(rel, resolved, scanDSL))
+	err = filepath.WalkDir(resolved, s.confinedWalker(resolvedTarget))
 	if err != nil {
-		s.unavailable(rel, err)
+		s.unavailable(&IncludeUnavailableError{Path: target.rel, Err: err})
 	}
 }
 
 // confinedWalker gives the WalkDir callback that loads the files below a directory.
-func (s *includeScan) confinedWalker(rel, resolved string, scanDSL bool) fs.WalkDirFunc {
+func (s *includeScan) confinedWalker(target includeTarget) fs.WalkDirFunc {
 	return func(file string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -385,12 +431,12 @@ func (s *includeScan) confinedWalker(rel, resolved string, scanDSL bool) fs.Walk
 			return nil
 		}
 
-		sub, relErr := filepath.Rel(resolved, file)
+		sub, relErr := filepath.Rel(target.full, file)
 		if relErr != nil {
 			return fmt.Errorf("relative path of %s: %w", file, relErr)
 		}
 
-		entryRel := path.Join(rel, filepath.ToSlash(sub))
+		entryRel := path.Join(target.rel, filepath.ToSlash(sub))
 
 		// WalkDir does not follow symlinks, but a read would: refuse every entry that is not a regular file.
 		if !entry.Type().IsRegular() {
@@ -399,47 +445,47 @@ func (s *includeScan) confinedWalker(rel, resolved string, scanDSL bool) fs.Walk
 			return nil
 		}
 
-		s.loadFile(entryRel, file, scanDSL)
+		s.loadFile(includeTarget{rel: entryRel, full: file, scanDSL: target.scanDSL})
 
 		return nil
 	}
 }
 
-func (s *includeScan) loadFile(rel, full string, scanDSL bool) {
-	if reservedScratchPath(rel) {
-		s.violations = append(s.violations, rel+": reserved name in the export scratch directory")
+func (s *includeScan) loadFile(target includeTarget) {
+	if reservedScratchPath(pathArg{raw: target.rel}) {
+		s.violations = append(s.violations, target.rel+": reserved name in the export scratch directory")
 
 		return
 	}
 
-	data, err := os.ReadFile(filepath.Clean(full))
+	data, err := os.ReadFile(filepath.Clean(target.full))
 	if err != nil {
-		s.unavailable(rel, err)
+		s.unavailable(&IncludeUnavailableError{Path: target.rel, Err: err})
 
 		return
 	}
 
-	s.files[rel] = data
+	s.files[target.rel] = data
 
-	if scanDSL {
-		s.scanText(path.Dir(rel), rel, string(data))
+	if target.scanDSL {
+		s.scanText(&textSource{dir: path.Dir(target.rel), file: target.rel, text: string(data)})
 	}
 }
 
-func (s *includeScan) unavailable(rel string, err error) {
+func (s *includeScan) unavailable(err *IncludeUnavailableError) {
 	if s.unavail == nil {
-		s.unavail = &IncludeUnavailableError{Path: rel, Err: err}
+		s.unavail = err
 	}
 }
 
 // within says whether the resolved path is inside the root.
-func within(root, resolved string) bool {
-	realRoot, err := filepath.EvalSymlinks(root)
+func within(bounds pathBounds) bool {
+	realRoot, err := filepath.EvalSymlinks(bounds.root)
 	if err != nil {
-		realRoot = root
+		realRoot = bounds.root
 	}
 
-	rel, err := filepath.Rel(realRoot, resolved)
+	rel, err := filepath.Rel(realRoot, bounds.resolved)
 
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
@@ -460,7 +506,7 @@ func CheckRenderingInput(root string, allowIncludes []string, dsl []byte) (map[s
 		scan.allowed[path.Clean(filepath.ToSlash(p))] = true
 	}
 
-	scan.scanText(".", "", string(dsl))
+	scan.scanText(&textSource{dir: ".", file: "", text: string(dsl)})
 
 	if len(scan.violations) > 0 {
 		slices.Sort(scan.violations)
@@ -503,26 +549,29 @@ func RunConfined(ctx context.Context, opts *ConfinedOptions) (ConfinedResult, er
 		}
 	}
 
-	scratch, err := os.MkdirTemp("", scratchPattern)
+	scratchPath, err := os.MkdirTemp("", scratchPattern)
 	if err != nil {
 		return ConfinedResult{}, fmt.Errorf("create scratch directory: %w", err)
 	}
 
-	defer func() { _ = os.RemoveAll(scratch) }()
+	defer func() { _ = os.RemoveAll(scratchPath) }()
 
-	if err := writeScratch(scratch, opts.DSL, includes); err != nil {
+	scratch := &scratchDir{path: scratchPath, dsl: opts.DSL, includes: includes}
+	if err := scratch.write(); err != nil {
 		return ConfinedResult{}, err
 	}
 
 	args := []string{cmdExport, flagWorkspace, scratchDSL, "-format", string(opts.Format), "-output", scratchOut}
 
-	if err := execCLI(ctx, opts.CLI, args, procexec.Options{
-		Dir: scratch, Env: ConfinedEnv(opts.Getenv, scratch), Timeout: cliTimeout,
+	if err := execCLI(ctx, &cliInvocation{
+		cli:  opts.CLI,
+		args: args,
+		opts: procexec.Options{Dir: scratchPath, Env: ConfinedEnv(opts.Getenv, scratchPath), Timeout: cliTimeout},
 	}); err != nil {
 		return ConfinedResult{}, err
 	}
 
-	files, err := readOutput(filepath.Join(scratch, scratchOut))
+	files, err := scratch.readOutput()
 	if err != nil {
 		return ConfinedResult{}, err
 	}
@@ -530,25 +579,25 @@ func RunConfined(ctx context.Context, opts *ConfinedOptions) (ConfinedResult, er
 	return ConfinedResult{Version: version, Files: files}, nil
 }
 
-func reservedScratchPath(rel string) bool {
-	return rel == scratchDSL || rel == scratchOut || strings.HasPrefix(rel, scratchOut+"/")
+func reservedScratchPath(arg pathArg) bool {
+	return arg.raw == scratchDSL || arg.raw == scratchOut || strings.HasPrefix(arg.raw, scratchOut+"/")
 }
 
-func writeScratch(scratch string, dsl []byte, includes map[string][]byte) error {
-	if err := os.Mkdir(filepath.Join(scratch, scratchOut), scratchDirMode); err != nil {
+func (d *scratchDir) write() error {
+	if err := os.Mkdir(filepath.Join(d.path, scratchOut), scratchDirMode); err != nil {
 		return fmt.Errorf("create output directory: %w", err)
 	}
 
-	if err := os.WriteFile(filepath.Join(scratch, scratchDSL), dsl, scratchFileMode); err != nil {
+	if err := os.WriteFile(filepath.Join(d.path, scratchDSL), d.dsl, scratchFileMode); err != nil {
 		return fmt.Errorf("write DSL: %w", err)
 	}
 
-	for rel, data := range includes {
-		if reservedScratchPath(rel) {
+	for rel, data := range d.includes {
+		if reservedScratchPath(pathArg{raw: rel}) {
 			return fmt.Errorf("%s: reserved name in the export scratch directory", rel)
 		}
 
-		target := filepath.Join(scratch, filepath.FromSlash(rel))
+		target := filepath.Join(d.path, filepath.FromSlash(rel))
 
 		if err := os.MkdirAll(filepath.Dir(target), scratchDirMode); err != nil {
 			return fmt.Errorf("create directory of include %s: %w", rel, err)
@@ -562,9 +611,9 @@ func writeScratch(scratch string, dsl []byte, includes map[string][]byte) error 
 	return nil
 }
 
-// readOutput reads the regular files below dir, sorted by path.
-func readOutput(dir string) ([]ExportFile, error) {
-	root, err := os.OpenRoot(dir)
+// readOutput reads the regular files below the scratch output directory, sorted by path.
+func (d *scratchDir) readOutput() ([]ExportFile, error) {
+	root, err := os.OpenRoot(filepath.Join(d.path, scratchOut))
 	if err != nil {
 		return nil, fmt.Errorf("open export output: %w", err)
 	}

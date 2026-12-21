@@ -119,11 +119,15 @@ func newCleanPlan(opts cleanOptions, args []string) (cleanPlan, error) {
 		doProject: opts.all || project != "",
 	}
 
-	if !plan.cache && !plan.generated && !plan.doProject {
+	if !plan.hasAction() {
 		return cleanPlan{}, diag.Fail(diag.WRK010, diag.Detail("nothing to clean: pass --cache, --generated, --project, or --all"))
 	}
 
 	return plan, nil
+}
+
+func (p cleanPlan) hasAction() bool {
+	return p.cache || p.generated || p.doProject
 }
 
 // actions describes what a clean removes, for the prompt and the report.

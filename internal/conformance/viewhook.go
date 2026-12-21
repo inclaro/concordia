@@ -117,38 +117,49 @@ func needsViewInput(env *runEnv, wspace *workspace.Workspace) bool {
 // the evaluation, so that dispositions and the exit code treat them as normal findings. With no hook, or no
 // declared view, it does nothing.
 func evaluateViews(ctx context.Context, env *runEnv, input *viewsEvalIn) (viewsOut, error) {
-	hook := env.opts.Deps.EvaluateViews
-
-	wspace := input.workspace
-	if hook == nil || len(wspace.Views) == 0 || input.viewInput == nil {
+	if !canEvaluateViews(env, input) {
 		return viewsOut{}, nil
 	}
 
-	onUnknown := policy.UnknownDisposition(wspace.Check.Unknown)
-	if env.opts.Unknown != "" {
-		onUnknown = env.opts.Unknown
-	}
+	wspace := input.workspace
 
-	out, err := hook(ctx, &ViewEvalInput{
+	out, err := env.opts.Deps.EvaluateViews(ctx, &ViewEvalInput{
 		State: input.viewInput, Git: env.newGit(wspace.Root), Getenv: env.opts.Deps.Getenv,
-		ToolVersion: env.opts.Env.ToolVersion, OnUnknown: onUnknown, Currency: input.currency,
+		ToolVersion: env.opts.Env.ToolVersion, OnUnknown: viewOnUnknown(env, wspace), Currency: input.currency,
 	})
 	if err != nil {
 		return viewsOut{}, err
 	}
 
+	mergeViewEvaluation(out, input)
+	SortViews(out.Views)
+
+	return viewsOut{views: out.Views, structurizr: out.StructurizrVersion}, nil
+}
+
+func canEvaluateViews(env *runEnv, input *viewsEvalIn) bool {
+	if env.opts.Deps.EvaluateViews == nil || input.viewInput == nil {
+		return false
+	}
+
+	return len(input.workspace.Views) > 0
+}
+
+func viewOnUnknown(env *runEnv, wspace *workspace.Workspace) policy.UnknownDisposition {
+	if env.opts.Unknown != "" {
+		return env.opts.Unknown
+	}
+
+	return policy.UnknownDisposition(wspace.Check.Unknown)
+}
+
+func mergeViewEvaluation(out *ViewEvaluation, input *viewsEvalIn) {
 	for i := range out.Rules {
 		rule := &out.Rules[i]
 		rule.Enforcement = input.enforcement.Resolve(&rule.Plan, "").Mode
 	}
 
-	for i := range out.Findings {
-		finding := &out.Findings[i]
-
-		if at := slices.IndexFunc(out.Rules, func(r RuleResult) bool { return r.RuleID == finding.RuleID }); at >= 0 {
-			finding.Enforcement = out.Rules[at].Enforcement
-		}
-	}
+	applyDecisionEnforcement(out.Findings, out.Rules)
 
 	evaluated := input.evaluated
 	completeFindings(out.Findings, out.Rules, input.evaluation, evaluated.Reconciliation)
@@ -160,10 +171,6 @@ func evaluateViews(ctx context.Context, env *runEnv, input *viewsEvalIn) (viewsO
 	slices.SortStableFunc(evaluated.Findings, func(a, b Finding) int {
 		return cmp.Or(compareStrings(a.RuleID, b.RuleID), compareStrings(a.Fingerprint, b.Fingerprint))
 	})
-
-	SortViews(out.Views)
-
-	return viewsOut{views: out.Views, structurizr: out.StructurizrVersion}, nil
 }
 
 // viewEvidenceKinds gives the canonical edge kinds that the checks of the declared views read: the code kinds
@@ -178,20 +185,28 @@ func viewEvidenceKinds(wspace *workspace.Workspace) []observation.CanonicalEdgeK
 	kinds := []observation.CanonicalEdgeKind{observation.KindCalls, observation.KindImports, observation.KindDiagramArrow}
 
 	for i := range wspace.Views {
-		if wspace.Views[i].Projection == nil {
-			continue
-		}
-
-		for _, token := range wspace.Views[i].Projection.EdgeKinds {
-			if resolved, ok := edgekind.Resolve(token); ok {
-				kinds = append(kinds, resolved...)
-			}
-		}
+		kinds = append(kinds, viewProjectionKinds(&wspace.Views[i])...)
 	}
 
 	slices.Sort(kinds)
 
 	return slices.Compact(kinds)
+}
+
+func viewProjectionKinds(view *workspace.View) []observation.CanonicalEdgeKind {
+	if view.Projection == nil {
+		return nil
+	}
+
+	var kinds []observation.CanonicalEdgeKind
+
+	for _, token := range view.Projection.EdgeKinds {
+		if resolved, ok := edgekind.Resolve(token); ok {
+			kinds = append(kinds, resolved...)
+		}
+	}
+
+	return kinds
 }
 
 // viewsNeedPlacement says whether a declared view reads the `placed-in` facts: a deployment view does.

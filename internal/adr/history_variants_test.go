@@ -10,6 +10,20 @@ import (
 	"github.com/inclaro/concordia/internal/adr"
 )
 
+type expectedHistoryAnomaly struct {
+	Kind  string   `yaml:"kind"`
+	Value string   `yaml:"value"`
+	Paths []string `yaml:"paths"`
+}
+
+func (w *expectedHistoryAnomaly) matches(got *adr.Anomaly) bool {
+	if [2]string{string(got.Kind), got.Value} != [2]string{w.Kind, w.Value} {
+		return false
+	}
+
+	return slices.Equal(got.Paths, w.Paths)
+}
+
 type historyVariant struct {
 	ID        string `yaml:"id"`
 	Decisions []struct {
@@ -31,16 +45,12 @@ type historyVariant struct {
 		Links []struct {
 			Successor, Predecessor, Provenance, Effect string
 		} `yaml:"links"`
-		Anomalies []struct {
-			Kind  string   `yaml:"kind"`
-			Value string   `yaml:"value"`
-			Paths []string `yaml:"paths"`
-		} `yaml:"anomalies"`
-		Applicability map[string]string `yaml:"applicability"`
-		Matches       map[string]string `yaml:"matches"`
-		Heads         []string          `yaml:"heads"`
-		StatusLags    []string          `yaml:"statusLags"`
-		Ambiguous     bool              `yaml:"ambiguous"`
+		Anomalies     []expectedHistoryAnomaly `yaml:"anomalies"`
+		Applicability map[string]string        `yaml:"applicability"`
+		Matches       map[string]string        `yaml:"matches"`
+		Heads         []string                 `yaml:"heads"`
+		StatusLags    []string                 `yaml:"statusLags"`
+		Ambiguous     bool                     `yaml:"ambiguous"`
 	} `yaml:"expect"`
 }
 
@@ -139,10 +149,12 @@ func (v *historyVariant) wantAnomalies(t *testing.T, hist *adr.History) {
 		t.Fatalf("anomalies = %+v, want %+v", hist.Anomalies, v.Expect.Anomalies)
 	}
 
-	for j, want := range v.Expect.Anomalies {
-		got := hist.Anomalies[j]
-		if string(got.Kind) != want.Kind || got.Value != want.Value || !slices.Equal(got.Paths, want.Paths) {
-			t.Fatalf("anomaly %d = %+v, want %+v", j, got, want)
+	for j := range v.Expect.Anomalies {
+		want := &v.Expect.Anomalies[j]
+		got := &hist.Anomalies[j]
+
+		if !want.matches(got) {
+			t.Fatalf("anomaly %d = %+v, want %+v", j, *got, *want)
 		}
 	}
 }
@@ -195,7 +207,7 @@ func TestHistoryVariantsRegisterMatchByCanonicalLabel(t *testing.T) {
 		for id, want := range variant.Expect.Matches {
 			evidence, _ := variant.evidence()
 			entry := adr.Entry{ID: adr.CanonicalID(id)}
-			git := factsFrom(t, nil, "", "", fakeGit(testRev, pathsOfEvidence(evidence)))
+			git := factsFrom(t, fakeGit(testRev, pathsOfEvidence(evidence)))
 
 			got := adr.EvaluatePresence([]adr.Entry{entry}, evidence, git)[adr.EntryKey(&entry)]
 			if got.State != adr.PresenceCommitted || got.Path != want {

@@ -115,7 +115,7 @@ func (r *IndexRecord) normalize() {
 	}
 
 	for i, d := range r.ExcludedDirs {
-		r.ExcludedDirs[i] = cleanDir(d)
+		r.ExcludedDirs[i] = cleanDir(relPath(d))
 	}
 
 	slices.SortFunc(r.ExcludedDirs, canonjson.CompareUTF16)
@@ -129,12 +129,19 @@ func (r *IndexRecord) normalize() {
 	})
 }
 
-// cleanDir gives a directory as a "/" path without leading "./" and without a trailing "/".
-func cleanDir(dir string) string {
-	dir = strings.ReplaceAll(dir, `\`, "/")
-	dir = strings.TrimPrefix(dir, "./")
+type relPath string
 
-	return strings.Trim(dir, "/")
+type globSegment struct {
+	pattern string
+	name    string
+}
+
+// cleanDir gives a directory as a "/" path without leading "./" and without a trailing "/".
+func cleanDir(dir relPath) string {
+	text := strings.ReplaceAll(string(dir), `\`, "/")
+	text = strings.TrimPrefix(text, "./")
+
+	return strings.Trim(text, "/")
 }
 
 // Normalized gives a copy with the lists sorted and non-nil: the form that is written and compared.
@@ -163,8 +170,8 @@ func IsRasterImage(file string) bool {
 
 // firstErrorLine gives the first line of the `error_ranges` of a partly parsed file
 // ("1-4", "3-9,12-14"), 0 when it is not a range list.
-func firstErrorLine(ranges string) int {
-	first, _, _ := strings.Cut(ranges, ",")
+func firstErrorLine(file PartialFile) int {
+	first, _, _ := strings.Cut(file.ErrorRanges, ",")
 	start, _, _ := strings.Cut(strings.TrimSpace(first), "-")
 
 	line, err := strconv.Atoi(start)
@@ -198,8 +205,8 @@ type EnvironmentSources struct {
 // GlobOverlapsDir says whether a source glob can match a file below a directory
 // that the provider excluded. The directory is a path relative to the project root, as the provider lists it.
 func GlobOverlapsDir(glob, dir string) bool {
-	glob = strings.TrimPrefix(cleanDir(glob), "/")
-	dir = cleanDir(dir)
+	glob = strings.TrimPrefix(cleanDir(relPath(glob)), "/")
+	dir = cleanDir(relPath(dir))
 
 	if glob == "" || dir == "" {
 		return false
@@ -217,7 +224,7 @@ func GlobOverlapsDir(glob, dir string) bool {
 			return true
 		}
 
-		if !segmentMatches(globParts[i], part) {
+		if !segmentMatches(globSegment{pattern: globParts[i], name: part}) {
 			return false
 		}
 	}
@@ -225,8 +232,8 @@ func GlobOverlapsDir(glob, dir string) bool {
 	return true
 }
 
-func segmentMatches(pattern, name string) bool {
-	ok, err := doublestar.Match(pattern, name)
+func segmentMatches(seg globSegment) bool {
+	ok, err := doublestar.Match(seg.pattern, seg.name)
 
 	return err == nil && ok
 }
@@ -263,7 +270,7 @@ func indexExcludedDirGaps(rec *IndexRecord, env EnvironmentSources) []CoverageGa
 			continue
 		}
 
-		source, overlaps := indexFirstOverlappingSource(env.Sources, dir)
+		source, overlaps := indexFirstOverlappingSource(env, relPath(dir))
 		if !overlaps {
 			continue
 		}
@@ -278,9 +285,9 @@ func indexExcludedDirGaps(rec *IndexRecord, env EnvironmentSources) []CoverageGa
 }
 
 // indexFirstOverlappingSource gives the first source glob that can match a file below dir.
-func indexFirstOverlappingSource(sources []string, dir string) (string, bool) {
-	for _, source := range sources {
-		if GlobOverlapsDir(source, dir) {
+func indexFirstOverlappingSource(env EnvironmentSources, dir relPath) (string, bool) {
+	for _, source := range env.Sources {
+		if GlobOverlapsDir(source, string(dir)) {
 			return source, true
 		}
 	}
@@ -307,10 +314,10 @@ func indexParsePartialGaps(rec *IndexRecord) []CoverageGap {
 	var gaps []CoverageGap
 
 	for _, file := range rec.ParsePartial {
-		line := firstErrorLine(file.ErrorRanges)
+		line := firstErrorLine(file)
 		gaps = append(gaps, CoverageGap{Reason: LossParsePartial, Project: rec.Project, Path: file.Path, Line: line, Detail: "error ranges " + file.ErrorRanges})
 
-		if isTemplateCandidate(file.Path) {
+		if isTemplateCandidate(relPath(file.Path)) {
 			gaps = append(gaps, CoverageGap{Reason: LossUnrenderedTemplate, Project: rec.Project, Path: file.Path, Line: line, Detail: "partly parsed template"})
 		}
 	}
@@ -340,23 +347,24 @@ func DockerfileGaps(rec *IndexRecord, dockerfiles []string) []CoverageGap {
 	var gaps []CoverageGap
 
 	for _, file := range dockerfiles {
-		if dir, excluded := dockerfileExcludedDir(rec.ExcludedDirs, file); excluded {
+		p := relPath(file)
+		if dir, excluded := dockerfileExcludedDir(rec, p); excluded {
 			gaps = append(gaps, CoverageGap{
 				Reason: LossDefaultExcludedDirectory, Project: rec.Project, Path: file, Hint: ReincludeHint(dir),
 				Detail: "Dockerfile is in the excluded directory " + dir + "/",
 			})
 		}
 
-		gaps = append(gaps, dockerfilePartialGaps(rec, file)...)
+		gaps = append(gaps, dockerfilePartialGaps(rec, p)...)
 	}
 
 	return SortGaps(gaps)
 }
 
 // dockerfileExcludedDir gives the first excluded directory that holds the file, `.git` aside.
-func dockerfileExcludedDir(excludedDirs []string, file string) (string, bool) {
-	for _, dir := range excludedDirs {
-		if dir != vcsDir && strings.HasPrefix(file, dir+"/") {
+func dockerfileExcludedDir(rec *IndexRecord, file relPath) (string, bool) {
+	for _, dir := range rec.ExcludedDirs {
+		if dir != vcsDir && strings.HasPrefix(string(file), dir+"/") {
 			return dir, true
 		}
 	}
@@ -365,13 +373,13 @@ func dockerfileExcludedDir(excludedDirs []string, file string) (string, bool) {
 }
 
 // dockerfilePartialGaps gives a `parse-partial` gap for each time the provider parsed the file in part.
-func dockerfilePartialGaps(rec *IndexRecord, file string) []CoverageGap {
+func dockerfilePartialGaps(rec *IndexRecord, file relPath) []CoverageGap {
 	var gaps []CoverageGap
 
 	for _, partial := range rec.ParsePartial {
-		if partial.Path == file {
+		if partial.Path == string(file) {
 			gaps = append(gaps, CoverageGap{
-				Reason: LossParsePartial, Project: rec.Project, Path: file, Line: firstErrorLine(partial.ErrorRanges),
+				Reason: LossParsePartial, Project: rec.Project, Path: string(file), Line: firstErrorLine(partial),
 				Detail: "error ranges " + partial.ErrorRanges,
 			})
 		}
@@ -382,13 +390,13 @@ func dockerfilePartialGaps(rec *IndexRecord, file string) []CoverageGap {
 
 // ReincludeHint gives the `.cbmignore` line that includes a directory again.
 func ReincludeHint(dir string) string {
-	return "add `!" + cleanDir(dir) + "/` to .cbmignore and run `concordia index` again"
+	return "add `!" + cleanDir(relPath(dir)) + "/` to .cbmignore and run `concordia index` again"
 }
 
 // isTemplateCandidate says whether a partly parsed file can be a rendered-template source:
 // a YAML manifest or a template file.
-func isTemplateCandidate(file string) bool {
-	switch strings.ToLower(path.Ext(file)) {
+func isTemplateCandidate(file relPath) bool {
+	switch strings.ToLower(path.Ext(string(file))) {
 	case extYAML, extYML, extTpl, ".tmpl", ".gotmpl":
 		return true
 	default:

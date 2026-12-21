@@ -360,6 +360,24 @@ func chkRequireNoViolation(t *testing.T, run *conformance.Run) {
 	}
 }
 
+// chkRequireUnknownControlNoEvidence checks that the named control is unknown with a single no-evidence-supplied reason.
+func chkRequireUnknownControlNoEvidence(t *testing.T, run *conformance.Run, id string) {
+	t.Helper()
+
+	control := chkControl(run, id)
+	if control == nil {
+		t.Fatal("control = <nil>, want unknown with one reason no-evidence-supplied")
+	}
+
+	if control.Verdict != conformance.VerdictUnknown || len(control.Reasons) != 1 {
+		t.Fatalf("control = %+v, want unknown with one reason no-evidence-supplied", control)
+	}
+
+	if control.Reasons[0].Code != string(conformance.ReasonNoEvidenceSupplied) {
+		t.Errorf("control = %+v, want unknown with one reason no-evidence-supplied", control)
+	}
+}
+
 // 8.7: a results glob that matches nothing is the warning CO-PRV-011 and the obligation is `unknown` with
 // `no-evidence-supplied`. Nothing is treated as a failed check, and the control that lists the check is unknown with
 // the check named.
@@ -387,18 +405,7 @@ func TestEmptyResultGlobWarnsAndLeavesTheObligationUnknown(t *testing.T) {
 		t.Errorf("check results = %+v, want none", run.Assurance.CheckResults)
 	}
 
-	control := chkControl(run, "verification-001")
-	if control == nil {
-		t.Fatal("control = <nil>, want unknown with one reason no-evidence-supplied")
-	}
-
-	if control.Verdict != conformance.VerdictUnknown || len(control.Reasons) != 1 {
-		t.Fatalf("control = %+v, want unknown with one reason no-evidence-supplied", control)
-	}
-
-	if control.Reasons[0].Code != string(conformance.ReasonNoEvidenceSupplied) {
-		t.Errorf("control = %+v, want unknown with one reason no-evidence-supplied", control)
-	}
+	chkRequireUnknownControlNoEvidence(t, run, "verification-001")
 }
 
 // chkRequireCandidateShape reports whether the candidate is a TESTS or TESTS_FILE association with both endpoints, and

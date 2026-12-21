@@ -70,7 +70,7 @@ func TestStreamBodyLimit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var body bytes.Buffer
 
-			err := fetch.Stream(t.Context(), server.Client(), server.URL, &body, fetch.Limits{MaxBytes: tc.limit})
+			err := fetch.Limits{MaxBytes: tc.limit}.Stream(t.Context(), server.Client(), server.URL, &body)
 			if tc.name == "over limit" {
 				if err == nil || !strings.Contains(err.Error(), "larger than") {
 					t.Fatalf("Stream error = %v", err)
@@ -104,7 +104,7 @@ func TestStreamLargeAndSmallByteLimits(t *testing.T) {
 
 			var body bytes.Buffer
 
-			err := fetch.Stream(t.Context(), server.Client(), server.URL, &body, fetch.Limits{MaxBytes: tc.limit})
+			err := fetch.Limits{MaxBytes: tc.limit}.Stream(t.Context(), server.Client(), server.URL, &body)
 			if err == nil {
 				t.Fatal("overflow was accepted")
 			}
@@ -194,7 +194,7 @@ func TestStreamHonorsTimeout(t *testing.T) {
 
 	const timeout = 10 * time.Millisecond
 
-	err := fetch.Stream(t.Context(), server.Client(), server.URL, io.Discard, fetch.Limits{MaxBytes: fetch.MaxBytes, Timeout: timeout})
+	err := fetch.Limits{MaxBytes: fetch.MaxBytes, Timeout: timeout}.Stream(t.Context(), server.Client(), server.URL, io.Discard)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Stream error = %v; want context.DeadlineExceeded", err)
 	}

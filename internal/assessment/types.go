@@ -156,24 +156,32 @@ func (s *Selector) UnmarshalJSON(data []byte) error {
 	out := make(Selector, len(raw))
 
 	for key, value := range raw {
-		var one string
-		if err := json.Unmarshal(value, &one); err == nil {
-			out[key] = []string{one}
-
-			continue
-		}
-
-		var many []string
-		if err := json.Unmarshal(value, &many); err != nil {
+		vals, err := decodeFacetValues(value)
+		if err != nil {
 			return fmt.Errorf("assessment: selector facet %q is neither a string nor a list of strings", key)
 		}
 
-		out[key] = many
+		out[key] = vals
 	}
 
 	*s = out
 
 	return nil
+}
+
+// decodeFacetValues decodes a selector facet value, accepting either a single string or a list of strings.
+func decodeFacetValues(value json.RawMessage) ([]string, error) {
+	var one string
+	if err := json.Unmarshal(value, &one); err == nil {
+		return []string{one}, nil
+	}
+
+	var many []string
+	if err := json.Unmarshal(value, &many); err != nil {
+		return nil, err
+	}
+
+	return many, nil
 }
 
 // Dependency declares one dependency selector of a given kind.
@@ -455,26 +463,32 @@ func (s *Set) RevocationsFor(approvalID string) []*Revocation {
 		}
 	}
 
-	slices.SortStableFunc(out, func(a, b *Revocation) int {
-		if c := a.DecidedAt.Compare(b.DecidedAt); c != 0 {
-			return c
-		}
-
-		return canonjson.CompareUTF16(a.ID, b.ID)
-	})
+	slices.SortStableFunc(out, compareRevocations)
 
 	return out
 }
 
+// compareRevocations orders revocations by decision time, then id.
+func compareRevocations(a, b *Revocation) int {
+	if c := a.DecidedAt.Compare(b.DecidedAt); c != 0 {
+		return c
+	}
+
+	return canonjson.CompareUTF16(a.ID, b.ID)
+}
+
 // SortApprovals orders approvals by decision time, then id.
 func SortApprovals(list []*Approval) {
-	slices.SortStableFunc(list, func(a, b *Approval) int {
-		if c := a.DecidedAt.Compare(b.DecidedAt); c != 0 {
-			return c
-		}
+	slices.SortStableFunc(list, compareApprovals)
+}
 
-		return canonjson.CompareUTF16(a.ID, b.ID)
-	})
+// compareApprovals orders approvals by decision time, then id.
+func compareApprovals(a, b *Approval) int {
+	if c := a.DecidedAt.Compare(b.DecidedAt); c != 0 {
+		return c
+	}
+
+	return canonjson.CompareUTF16(a.ID, b.ID)
 }
 
 // DeclaredDependency is one dependency selector of an assessment with where it was declared.
@@ -508,9 +522,16 @@ func (s *Set) Declared(target *Assessment) []DeclaredDependency {
 			continue
 		}
 
-		for _, dep := range asm.Selectors {
-			out = append(out, DeclaredDependency{Dependency: dep, From: "assumption:" + id})
-		}
+		out = appendAssumptionSelectors(out, asm)
+	}
+
+	return out
+}
+
+func appendAssumptionSelectors(out []DeclaredDependency, asm *Assumption) []DeclaredDependency {
+	from := "assumption:" + asm.ID
+	for _, dep := range asm.Selectors {
+		out = append(out, DeclaredDependency{Dependency: dep, From: from})
 	}
 
 	return out

@@ -116,7 +116,7 @@ func contextDetails(input *Input) []assurance.Detail {
 
 	facts, ctx := input.Facts, input.Context
 
-	if facts.Environment != "" && ctx.Environment != "" && facts.Environment != ctx.Environment {
+	if differentEnvironment(facts.Environment, ctx.Environment) {
 		details = append(details, assurance.DetailDifferentEnvironment)
 	}
 
@@ -134,6 +134,14 @@ func contextDetails(input *Input) []assurance.Detail {
 	}
 
 	return ageDetails(input, details)
+}
+
+func differentEnvironment(statementEnv, contextEnv string) bool {
+	if statementEnv == "" || contextEnv == "" {
+		return false
+	}
+
+	return statementEnv != contextEnv
 }
 
 func ageDetails(input *Input, details []assurance.Detail) []assurance.Detail {

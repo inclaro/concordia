@@ -144,19 +144,35 @@ func relationshipClass(rel *intent.RelationshipDeclaration) string {
 
 // declaresTrust says whether any node, relationship, or binding assigns a trust value.
 func declaresTrust(input *trustInput) bool {
-	for i := range input.Model.Nodes {
-		if assignsTrust(input.Model.Nodes[i].Trust) {
-			return true
-		}
+	if nodesDeclareTrust(input.Model.Nodes) {
+		return true
 	}
 
-	for i := range input.Model.Relationships {
-		if assignsTrust(input.Model.Relationships[i].Trust) {
-			return true
-		}
+	if relationshipsDeclareTrust(input.Model.Relationships) {
+		return true
 	}
 
 	return slices.ContainsFunc(input.Bindings, func(b binding.Binding) bool { return assignsTrust(b.Trust) })
+}
+
+func nodesDeclareTrust(nodes []intent.NodeDeclaration) bool {
+	for i := range nodes {
+		if assignsTrust(nodes[i].Trust) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func relationshipsDeclareTrust(rels []intent.RelationshipDeclaration) bool {
+	for i := range rels {
+		if assignsTrust(rels[i].Trust) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // assignsTrust says whether a declaration has at least one value.

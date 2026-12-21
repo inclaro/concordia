@@ -267,28 +267,13 @@ func (d *approvalDecision) record(binding *assessment.Binding, recordID, file st
 	return record
 }
 
-func assessmentApprove(ctx context.Context, app *Context, id string, opts *assessmentDecisionOptions) error { //nolint:varnamelen // id is the assessment id, as in every command of the group.
+func assessmentApprove(ctx context.Context, app *Context, id string, opts *assessmentDecisionOptions) error {
 	cosignExe, err := decisionGuard(app, "approve", opts)
 	if err != nil {
 		return err
 	}
 
-	decision, err := parseDecision(opts.decision)
-	if err != nil {
-		return err
-	}
-
-	wsp, set, err := loadDecisionSet(app)
-	if err != nil {
-		return err
-	}
-
-	target, err := findApprovalTarget(wsp, set, id, opts.version)
-	if err != nil {
-		return err
-	}
-
-	dec, err := readApprovalDecision(app, target, opts, decision)
+	target, dec, err := prepareApproval(app, id, opts)
 	if err != nil {
 		return err
 	}
@@ -298,30 +283,61 @@ func assessmentApprove(ctx context.Context, app *Context, id string, opts *asses
 		return err
 	}
 
-	recordID, seq := target.nextRecord()
-
-	file := opts.path
-	if file == "" {
-		file = assessment.ApprovalPath(assessmentBase(wsp), id, target.version, seq)
+	recordFile, err := buildApprovalDecisionFile(target, dec, binding, opts.path)
+	if err != nil {
+		return err
 	}
 
+	return writeDecisionRecord(ctx, app, target.wsp, recordFile.withSigning(opts, cosignExe, mechanismHint(target.wsp, dec.authority)))
+}
+
+func prepareApproval(app *Context, id string, opts *assessmentDecisionOptions) (*approvalTarget, *approvalDecision, error) { //nolint:varnamelen // id is the assessment id, as in every command of the group.
+	decision, err := parseDecision(opts.decision)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	wsp, set, err := loadDecisionSet(app)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	target, err := findApprovalTarget(wsp, set, id, opts.version)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	dec, err := readApprovalDecision(app, target, opts, decision)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return target, dec, nil
+}
+
+func buildApprovalDecisionFile(
+	target *approvalTarget,
+	dec *approvalDecision,
+	binding *assessment.Binding,
+	pathOverride string,
+) (*decisionFile, error) {
+	recordID, seq := target.nextRecord()
+	file := cmp.Or(pathOverride, assessment.ApprovalPath(assessmentBase(target.wsp), target.id, target.version, seq))
 	record := dec.record(binding, recordID, file)
 
 	text, err := assessment.RenderApproval(record)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	parsed, err := assessment.ParseApproval(file, text)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	f := &decisionFile{
+	return &decisionFile{
 		kind: "approval", id: recordID, path: file, text: text, canonical: parsed.CanonicalJSON(), digest: parsed.Digest,
-	}
-
-	return writeDecisionRecord(ctx, app, wsp, f.withSigning(opts, cosignExe, mechanismHint(wsp, dec.authority)))
+	}, nil
 }
 
 // printApproval shows the approval that a reviewer revokes.
@@ -331,14 +347,20 @@ func printApproval(app *Context, approval *assessment.Approval) {
 		approval.Reviewer.Identity, approval.DecidedAt.UTC().Format(time.RFC3339), approval.Digest))
 }
 
+type revocationMeta struct {
+	decidedAt time.Time
+	authority string
+	file      string
+}
+
 // revocationRecord builds the revocation of an approval.
-func revocationRecord(approval *assessment.Approval, opts *assessmentDecisionOptions, authority, file string, decidedAt time.Time) *assessment.Revocation {
+func revocationRecord(approval *assessment.Approval, opts *assessmentDecisionOptions, meta revocationMeta) *assessment.Revocation {
 	record := &assessment.Revocation{
 		ID: approval.ID, Approval: assessment.Ref{ID: approval.ID, Digest: approval.Digest},
-		Reviewer:  assessment.Reviewer{Identity: opts.reviewer, Authority: authority},
-		DecidedAt: decidedAt, Reason: opts.reason,
+		Reviewer:  assessment.Reviewer{Identity: opts.reviewer, Authority: meta.authority},
+		DecidedAt: meta.decidedAt, Reason: opts.reason,
 	}
-	record.File = file
+	record.File = meta.file
 
 	return record
 }
@@ -371,7 +393,12 @@ func assessmentRevoke(ctx context.Context, app *Context, approvalID string, opts
 
 	authority := cmp.Or(opts.authority, approval.Reviewer.Authority)
 	file := cmp.Or(opts.path, assessment.RevocationPath(assessmentBase(wsp), approval.ID))
-	record := revocationRecord(approval, opts, authority, file, app.Now().UTC().Truncate(time.Second))
+	meta := revocationMeta{
+		decidedAt: app.Now().UTC().Truncate(time.Second),
+		authority: authority,
+		file:      file,
+	}
+	record := revocationRecord(approval, opts, meta)
 
 	text, err := assessment.RenderRevocation(record)
 	if err != nil {

@@ -93,23 +93,25 @@ func newMatcher(sel *Match, pkgs map[string]struct{}, cfg *resolveConfig) matche
 func newCodeMatcher(sel *Match, pkgs map[string]struct{}) matcher {
 	switch sel.Kind { //nolint:exhaustive // the deployed-resource kinds are matched by newDeployedMatcher.
 	case MatchQualifiedName:
-		return qualifiedNameMatcher(sel.Value)
+		return qualifiedNameMatcher(sel)
 	case MatchPackage:
-		return packageMatcher(sel.Value)
+		return packageMatcher(sel)
 	case MatchSourceRoot:
-		return sourceRootMatcher(sel.Value)
+		return sourceRootMatcher(sel)
 	case MatchBuildTarget:
-		if m, ok := buildTargetMatcher(sel.Value, pkgs); ok {
+		if m, ok := buildTargetMatcher(sel, pkgs); ok {
 			return m
 		}
 	case MatchOtelService:
-		return otelServiceMatcher(sel.Value)
+		return otelServiceMatcher(sel)
 	}
 
 	return matcher{test: func(*observation.ObservedNode, []string) bool { return false }}
 }
 
-func qualifiedNameMatcher(value string) matcher {
+func qualifiedNameMatcher(sel *Match) matcher {
+	value := sel.Value
+
 	return matcher{
 		spec: specificity{tierQualifiedName, len(value)},
 		test: func(n *observation.ObservedNode, _ []string) bool {
@@ -118,8 +120,8 @@ func qualifiedNameMatcher(value string) matcher {
 	}
 }
 
-func packageMatcher(value string) matcher {
-	needle := packageSegments(value)
+func packageMatcher(sel *Match) matcher {
+	needle := packageSegments(sel.Value)
 
 	return matcher{
 		spec: specificity{tierPackage, len(needle)},
@@ -129,7 +131,8 @@ func packageMatcher(value string) matcher {
 	}
 }
 
-func sourceRootMatcher(value string) matcher {
+func sourceRootMatcher(sel *Match) matcher {
+	value := sel.Value
 	isMatch := fsutil.GlobMatcher([]string{value})
 
 	return matcher{
@@ -141,8 +144,8 @@ func sourceRootMatcher(value string) matcher {
 }
 
 // buildTargetMatcher builds the matcher of a build target label. It gives false for a bad label.
-func buildTargetMatcher(value string, pkgs map[string]struct{}) (matcher, bool) {
-	pkg, recursive, ok := parseLabel(value)
+func buildTargetMatcher(sel *Match, pkgs map[string]struct{}) (matcher, bool) {
+	pkg, recursive, ok := parseLabel(sel.Value)
 	if !ok {
 		return matcher{}, false
 	}
@@ -166,7 +169,9 @@ func buildTargetMatcher(value string, pkgs map[string]struct{}) (matcher, bool) 
 	}, true
 }
 
-func otelServiceMatcher(value string) matcher {
+func otelServiceMatcher(sel *Match) matcher {
+	value := sel.Value
+
 	return matcher{
 		spec: specificity{tierOtelService, len(value)},
 		test: func(n *observation.ObservedNode, _ []string) bool { return isOtel(n) && n.QualifiedName == value },

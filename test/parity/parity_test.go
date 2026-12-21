@@ -87,13 +87,20 @@ type releaseDoc struct {
 	pattern bool
 }
 
+// recordedCase is a case with the recorded upstream outcomes of its runs.
+type recordedCase struct {
+	name     string
+	dir      string
+	expected parity.Expected
+}
+
 // declaredReleases gives the CALM releases that a run uses, as Concordia sees
 // them: the top-level `$schema` of the architecture and the timeline, and every
 // `$schema` and `$ref` of a pattern. A top-level `$schema` that names a local
 // document (a relative path, or a URL of the run's URL mapping) names a pattern,
 // which is read too.
-func declaredReleases(dir string, run *parity.Run) []string {
-	mapping := loadURLMapping(dir, run.URLMapping)
+func (rc *recordedCase) declaredReleases(run *parity.Run) []string {
+	mapping := rc.loadURLMapping(run)
 
 	var out []string
 
@@ -110,7 +117,7 @@ func declaredReleases(dir string, run *parity.Run) []string {
 
 		seen[path.Clean(next.file)] = true
 
-		tree, ok := readTree(dir, next.file)
+		tree, ok := rc.readTree(next)
 		if !ok {
 			continue
 		}
@@ -125,7 +132,7 @@ func declaredReleases(dir string, run *parity.Run) []string {
 
 		out = append(out, releasesOf(refs)...)
 
-		if linked, local := linkedPattern(schema, next.file, mapping); local {
+		if linked, local := linkedPattern(next, top, mapping); local {
 			queue = append(queue, releaseDoc{linked, true})
 		}
 	}
@@ -135,30 +142,30 @@ func declaredReleases(dir string, run *parity.Run) []string {
 
 // loadURLMapping gives the URL mapping of a run with the files relative to the case directory.
 // A missing or invalid mapping file gives an empty mapping.
-func loadURLMapping(dir, urlMapping string) map[string]string {
+func (rc *recordedCase) loadURLMapping(run *parity.Run) map[string]string {
 	mapping := map[string]string{}
 
-	if urlMapping == "" {
+	if run.URLMapping == "" {
 		return mapping
 	}
 
 	var raw map[string]string
 
-	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(urlMapping)))
+	data, err := os.ReadFile(filepath.Join(rc.dir, filepath.FromSlash(run.URLMapping)))
 	if err != nil || json.Unmarshal(data, &raw) != nil {
 		return mapping
 	}
 
 	for url, p := range raw {
-		mapping[url] = path.Join(path.Dir(urlMapping), p)
+		mapping[url] = path.Join(path.Dir(run.URLMapping), p)
 	}
 
 	return mapping
 }
 
 // readTree reads a JSON document of the case. It gives false when the file cannot be read or parsed.
-func readTree(dir, file string) (any, bool) {
-	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(file)))
+func (rc *recordedCase) readTree(doc releaseDoc) (any, bool) {
+	data, err := os.ReadFile(filepath.Join(rc.dir, filepath.FromSlash(doc.file)))
 	if err != nil {
 		return nil, false
 	}
@@ -187,14 +194,16 @@ func releasesOf(refs []string) []string {
 
 // linkedPattern gives the pattern file that the top-level `$schema` of a document names, when it
 // names a local document: a file of the URL mapping or a relative path.
-func linkedPattern(schema, file string, mapping map[string]string) (string, bool) {
+func linkedPattern(doc releaseDoc, top map[string]any, mapping map[string]string) (string, bool) {
+	schema, _ := top["$schema"].(string)
+
 	switch {
 	case releaseRe.MatchString(schema) || schema == "":
 		return "", false
 	case mapping[schema] != "":
 		return mapping[schema], true
 	case !strings.Contains(schema, "://"):
-		return path.Join(path.Dir(file), schema), true
+		return path.Join(path.Dir(doc.file), schema), true
 	default:
 		return "", false
 	}
@@ -244,22 +253,14 @@ func TestConcordiaMatchesCalmCLI(t *testing.T) {
 	ex := loadExclusions(t)
 
 	for _, name := range caseDirs(t) {
-		runCaseTests(t, &ex, name)
+		rc := &recordedCase{name: name, dir: filepath.Join(casesDir, filepath.FromSlash(name))}
+		rc.runTests(t, &ex)
 	}
 }
 
-// recordedCase is a case with the recorded upstream outcomes of its runs.
-type recordedCase struct {
-	name     string
-	dir      string
-	expected parity.Expected
-}
-
-// runCaseTests starts a parallel subtest for each run of the case.
-func runCaseTests(t *testing.T, ex *parity.Exclusions, name string) {
+// runTests starts a parallel subtest for each run of the case.
+func (rc *recordedCase) runTests(t *testing.T, ex *parity.Exclusions) {
 	t.Helper()
-
-	rc := &recordedCase{name: name, dir: filepath.Join(casesDir, filepath.FromSlash(name))}
 
 	c, err := parity.LoadCase(rc.dir)
 	if err != nil {
@@ -269,7 +270,7 @@ func runCaseTests(t *testing.T, ex *parity.Exclusions, name string) {
 	readJSON(t, filepath.Join(rc.dir, parity.ExpectedFile), &rc.expected)
 
 	for _, run := range c.Runs {
-		t.Run(name+"/"+run.Name, func(t *testing.T) {
+		t.Run(rc.name+"/"+run.Name, func(t *testing.T) {
 			t.Parallel()
 
 			rc.check(t, ex, &run)
@@ -286,20 +287,20 @@ func (rc *recordedCase) check(t *testing.T, ex *parity.Exclusions, run *parity.R
 		t.Skip(skip.Reason)
 	}
 
-	if slices.ContainsFunc(declaredReleases(rc.dir, run), ex.Release) {
-		checkExcludedRelease(t, rc.dir, run)
+	if slices.ContainsFunc(rc.declaredReleases(run), ex.Release) {
+		rc.checkExcludedRelease(t, run)
 
 		return
 	}
 
-	checkRecordedOutcome(t, rc.dir, run, &rc.expected)
+	rc.checkRecordedOutcome(t, run)
 }
 
 // checkExcludedRelease checks that Concordia reports a run of an excluded release as not supported.
-func checkExcludedRelease(t *testing.T, dir string, run *parity.Run) {
+func (rc *recordedCase) checkExcludedRelease(t *testing.T, run *parity.Run) {
 	t.Helper()
 
-	diags, err := parity.ConcordiaDiagnostics(t.Context(), dir, run)
+	diags, err := parity.ConcordiaDiagnostics(t.Context(), rc.dir, run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,21 +311,21 @@ func checkExcludedRelease(t *testing.T, dir string, run *parity.Run) {
 }
 
 // checkRecordedOutcome checks that Concordia gives the recorded upstream outcome of a run.
-func checkRecordedOutcome(t *testing.T, dir string, run *parity.Run, expected *parity.Expected) {
+func (rc *recordedCase) checkRecordedOutcome(t *testing.T, run *parity.Run) {
 	t.Helper()
 
-	want, ok := expected.Runs[run.Name]
+	want, ok := rc.expected.Runs[run.Name]
 	if !ok {
 		t.Fatal("no recorded upstream outcome; run mise run calm:record")
 	}
 
-	got, err := parity.RunConcordia(t.Context(), dir, run)
+	got, err := parity.RunConcordia(t.Context(), rc.dir, run)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	if diffs := parity.Compare(want, got); len(diffs) > 0 {
-		t.Errorf("Concordia differs from calm %s:\n  %s", expected.Tag, strings.Join(diffs, "\n  "))
+		t.Errorf("Concordia differs from calm %s:\n  %s", rc.expected.Tag, strings.Join(diffs, "\n  "))
 	}
 }
 

@@ -12,24 +12,32 @@ func StripProjectPrefix(project, qualifiedName string) string {
 	return strings.TrimPrefix(qualifiedName, project+".")
 }
 
-func observedID(project, nativeID string) string {
-	return "cbm:" + project + ":" + nativeID
+type nativeNodeRef struct {
+	project  string
+	nativeID string
+}
+
+type cellText string
+
+func observedID(ref nativeNodeRef) string {
+	return "cbm:" + ref.project + ":" + ref.nativeID
 }
 
 // parseLabels reads `labels(x)`, which CBM gives as a JSON string, for example `["Module"]`.
-func parseLabels(raw string) []string {
-	if raw == "" {
+func parseLabels(raw cellText) []string {
+	text := string(raw)
+	if text == "" {
 		return nil
 	}
 
 	var v any
-	if err := json.Unmarshal([]byte(raw), &v); err != nil {
-		return []string{raw}
+	if err := json.Unmarshal([]byte(text), &v); err != nil {
+		return []string{text}
 	}
 
 	list, ok := v.([]any)
 	if !ok {
-		return []string{raw}
+		return []string{text}
 	}
 
 	return stringElements(list)
@@ -75,8 +83,8 @@ func stringOf(v any) string {
 }
 
 // parseIntPrefix reads the leading integer of text as JavaScript parseInt(text, 10) does.
-func parseIntPrefix(text string) (int, bool) {
-	text = strings.TrimLeft(text, " \t\n\r\v\f")
+func parseIntPrefix(raw cellText) (int, bool) {
+	text := cellText(strings.TrimLeft(string(raw), " \t\n\r\v\f"))
 
 	signLen := leadingSignLength(text)
 	digitLen := leadingDigitLength(text[signLen:])
@@ -85,7 +93,7 @@ func parseIntPrefix(text string) (int, bool) {
 		return 0, false
 	}
 
-	num, err := strconv.Atoi(text[:signLen+digitLen])
+	num, err := strconv.Atoi(string(text[:signLen+digitLen]))
 	if err != nil {
 		return 0, false
 	}
@@ -94,7 +102,8 @@ func parseIntPrefix(text string) (int, bool) {
 }
 
 // leadingSignLength gives 1 when text starts with a `-` or `+`, else 0.
-func leadingSignLength(text string) int {
+func leadingSignLength(raw cellText) int {
+	text := string(raw)
 	if strings.HasPrefix(text, "-") || strings.HasPrefix(text, "+") {
 		return 1
 	}
@@ -103,7 +112,9 @@ func leadingSignLength(text string) int {
 }
 
 // leadingDigitLength gives the number of ASCII digits that text starts with.
-func leadingDigitLength(text string) int {
+func leadingDigitLength(raw cellText) int {
+	text := string(raw)
+
 	n := 0
 	for n < len(text) && text[n] >= '0' && text[n] <= '9' {
 		n++
@@ -132,22 +143,22 @@ func ToObservedNode(project string, cols *NodeColumns, fallbackLabel string) Obs
 	}
 
 	node := ObservedNode{
-		ObservedID:    observedID(project, stringOf(cols.ID)),
+		ObservedID:    observedID(nativeNodeRef{project: project, nativeID: stringOf(cols.ID)}),
 		Label:         label,
 		QualifiedName: StripProjectPrefix(project, stringOf(cols.QualifiedName)),
 		FilePath:      stringOf(cols.FilePath),
 	}
 
-	if line, ok := parseIntPrefix(stringOf(cols.StartLine)); ok && line > 0 {
+	if line, ok := parseIntPrefix(cellText(stringOf(cols.StartLine))); ok && line > 0 {
 		node.StartLine = line
 	}
 
 	return node
 }
 
-func labelText(v any) string {
+func labelText(v any) cellText {
 	if s, ok := v.(string); ok {
-		return s
+		return cellText(s)
 	}
 
 	return ""

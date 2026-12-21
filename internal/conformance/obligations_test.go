@@ -269,8 +269,9 @@ func TestBuildObligationsAreStableAndOrdered(t *testing.T) {
 	rule := allEnvironmentsRule("T-1", "ledger", "billing")
 	w := newWorld()
 
-	first := conformance.BuildObligations(&rule, w.model, w.typed.Workspace, w.loaded, nil)
-	second := conformance.BuildObligations(&rule, w.model, w.typed.Workspace, w.loaded, nil)
+	input := &conformance.ObligationInput{Model: w.model, Workspace: w.typed.Workspace, Bindings: w.loaded}
+	first := conformance.BuildObligations(&rule, input)
+	second := conformance.BuildObligations(&rule, input)
 
 	if len(first) != 4 {
 		t.Fatalf("obligations = %d, want 2 subjects x 2 environments", len(first))
@@ -291,7 +292,7 @@ func TestBuildObligationsAreStableAndOrdered(t *testing.T) {
 	}
 
 	other := allEnvironmentsRule("T-2", "billing")
-	if got := conformance.BuildObligations(&other, w.model, w.typed.Workspace, w.loaded, nil); got[0].ID == first[0].ID {
+	if got := conformance.BuildObligations(&other, input); got[0].ID == first[0].ID {
 		t.Fatal("two rules gave one obligation id")
 	}
 }
@@ -303,7 +304,9 @@ func TestBuildObligationsDropsExcludedEnvironments(t *testing.T) {
 	w := newWorld(observation.KindUsesImage)
 
 	selected := &conformance.RunEnvironments{Selected: []string{"production"}, Excluded: []string{"staging"}}
-	got := conformance.BuildObligations(&rule, w.model, w.typed.Workspace, w.loaded, selected)
+	got := conformance.BuildObligations(&rule, &conformance.ObligationInput{
+		Model: w.model, Workspace: w.typed.Workspace, Bindings: w.loaded, Environments: selected,
+	})
 
 	if len(got) != 1 || got[0].Environment != "production" {
 		t.Fatalf("obligations = %+v, want production only", got)
@@ -323,7 +326,7 @@ func TestBuildObligationsWithoutDeclaredEnvironments(t *testing.T) {
 
 	rule := allEnvironmentsRule("T-1", "billing")
 
-	got := conformance.BuildObligations(&rule, typedModel(), &workspace.Workspace{}, nil, nil)
+	got := conformance.BuildObligations(&rule, &conformance.ObligationInput{Model: typedModel(), Workspace: &workspace.Workspace{}})
 	if len(got) != 1 || got[0].Environment != "" {
 		t.Fatalf("obligations = %+v, want one with no environment", got)
 	}

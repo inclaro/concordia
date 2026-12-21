@@ -109,12 +109,16 @@ func Run(ctx context.Context, name string, args []string, opts Options) (Result,
 		limit = DefaultMaxBuffer
 	}
 
-	stdout := &limitedBuffer{max: limit, cancel: cancel}
-	stderr := &limitedBuffer{max: limit, cancel: cancel}
+	run := procRun{
+		name:   name,
+		limit:  limit,
+		stdout: &limitedBuffer{max: limit, cancel: cancel},
+		stderr: &limitedBuffer{max: limit, cancel: cancel},
+	}
 
 	cmd, grp, err := startCommand(runCtx, runCtx, name, args, &opts, func(cmd *exec.Cmd) {
-		cmd.Stdout = stdout
-		cmd.Stderr = stderr
+		cmd.Stdout = run.stdout
+		cmd.Stderr = run.stderr
 	})
 	if err != nil {
 		return Result{}, newSpawnError(name, err)
@@ -124,12 +128,23 @@ func Run(ctx context.Context, name string, args []string, opts Options) (Result,
 
 	grp.close()
 
-	res := Result{Stdout: stdout.buf.String(), Stderr: stderr.buf.String()}
+	return run.outcome(ctx, runCtx, waitErr)
+}
 
-	if stdout.overflow || stderr.overflow {
+type procRun struct {
+	stdout *limitedBuffer
+	stderr *limitedBuffer
+	name   string
+	limit  int
+}
+
+func (r *procRun) outcome(ctx, runCtx context.Context, waitErr error) (Result, error) {
+	res := Result{Stdout: r.stdout.buf.String(), Stderr: r.stderr.buf.String()}
+
+	if r.stdout.overflow || r.stderr.overflow {
 		res.Code = -1
 
-		return res, fmt.Errorf("run %s: %w (limit %d bytes)", name, ErrOutputTooLarge, limit)
+		return res, fmt.Errorf("run %s: %w (limit %d bytes)", r.name, ErrOutputTooLarge, r.limit)
 	}
 
 	if waitErr == nil {
@@ -139,14 +154,16 @@ func Run(ctx context.Context, name string, args []string, opts Options) (Result,
 	if ctx.Err() != nil {
 		res.Code = -1
 
-		return res, fmt.Errorf("run %s: %w", name, ctx.Err())
+		return res, fmt.Errorf("run %s: %w", r.name, ctx.Err())
 	}
 
-	if runCtx.Err() != nil {
+	select {
+	case <-runCtx.Done():
 		res.Code = -1
 		res.TimedOut = true
 
 		return res, nil
+	default:
 	}
 
 	var exitErr *exec.ExitError
@@ -158,7 +175,7 @@ func Run(ctx context.Context, name string, args []string, opts Options) (Result,
 
 	res.Code = -1
 
-	return res, fmt.Errorf("run %s: %w", name, waitErr)
+	return res, fmt.Errorf("run %s: %w", r.name, waitErr)
 }
 
 // newSpawnError describes why a program did not start.

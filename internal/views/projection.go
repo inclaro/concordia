@@ -500,7 +500,11 @@ func (l *layout) declaredRow(rel *intent.RelationshipDeclaration, target string,
 	from, okFrom := l.rollUp(rel.Source)
 	dest, okDest := l.rollUp(target)
 
-	if !okFrom || !okDest || !l.rowShown(from, dest, keepSelf) {
+	if !okFrom || !okDest {
+		return ProjectionRelationship{}, false
+	}
+
+	if !l.rowShown(from, dest, keepSelf) {
 		return ProjectionRelationship{}, false
 	}
 
@@ -564,12 +568,20 @@ func (l *layout) elementRows(view *Definition, shown map[string]string) []Projec
 	return rows
 }
 
+func isC4Element(e *projection.C4Element, role string) bool {
+	if e == nil || e.Synthetic {
+		return false
+	}
+
+	return role != roleHost
+}
+
 // elementRow gives the row of one shown element: its level and parent come from the C4 layout, unless it is a
 // deployment host or has no C4 element; its text comes from the semantic tokens that the view declares.
 func (l *layout) elementRow(view *Definition, id, role string, node *intent.NodeDeclaration) ProjectionElement {
 	row := ProjectionElement{ID: id, Type: node.NodeType, Level: LevelDeploymentNode}
 
-	if e := l.byID[id]; e != nil && !e.Synthetic && role != roleHost {
+	if e := l.byID[id]; isC4Element(e, role) {
 		row.Level = string(e.Level)
 		if parent := l.parentOf(e); parent != nil {
 			row.Parent = &parent.ID

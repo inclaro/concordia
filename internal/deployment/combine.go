@@ -163,16 +163,7 @@ func declaredContainers(model *intent.ArchitectureModel) map[string][]string {
 	}
 
 	for i := range model.Relationships {
-		rel := &model.Relationships[i]
-		if rel.Kind != intent.RelDeployedIn || rel.Container == "" {
-			continue
-		}
-
-		for _, target := range rel.Targets {
-			if !slices.Contains(out[target], rel.Container) {
-				out[target] = append(out[target], rel.Container)
-			}
-		}
+		addDeclaredRelationship(out, &model.Relationships[i])
 	}
 
 	for node := range out {
@@ -182,11 +173,23 @@ func declaredContainers(model *intent.ArchitectureModel) map[string][]string {
 	return out
 }
 
+func addDeclaredRelationship(out map[string][]string, rel *intent.RelationshipDeclaration) {
+	if rel.Kind != intent.RelDeployedIn || rel.Container == "" {
+		return
+	}
+
+	for _, target := range rel.Targets {
+		if !slices.Contains(out[target], rel.Container) {
+			out[target] = append(out[target], rel.Container)
+		}
+	}
+}
+
 // coverageComplete says whether `placed-in` has a complete record for the environment.
 func coverageComplete(coverage []observation.PredicateCoverage, environment string) bool {
 	for i := range coverage {
 		rec := &coverage[i]
-		if rec.Predicate == placedInPredicate && rec.Scope.Project == "" && rec.Scope.Environment == environment {
+		if isEnvPlacedInCoverage(rec, environment) {
 			return rec.Complete()
 		}
 	}
@@ -194,115 +197,220 @@ func coverageComplete(coverage []observation.PredicateCoverage, environment stri
 	return false
 }
 
-func combineEnvironment(environment string, declared map[string][]string, set PlacementSet, complete bool) EnvironmentPlacement {
-	result := EnvironmentPlacement{
-		Environment: environment, Elements: []ElementPlacement{}, Gaps: []PlacementGap{}, Declared: len(declared) > 0,
+func isEnvPlacedInCoverage(rec *observation.PredicateCoverage, environment string) bool {
+	if rec.Predicate != placedInPredicate || rec.Scope.Project != "" {
+		return false
 	}
 
-	records := map[string][]*Placement{}
-	gapsOf := map[string][]PlacementGap{}
-	nodes := map[string]struct{}{}
+	return rec.Scope.Environment == environment
+}
+
+type envCombiner struct {
+	declared    map[string][]string
+	records     map[string][]*Placement
+	gapsOf      map[string][]PlacementGap
+	nodes       map[string]struct{}
+	environment string
+	complete    bool
+}
+
+func combineEnvironment(environment string, declared map[string][]string, set PlacementSet, complete bool) EnvironmentPlacement {
+	combiner := &envCombiner{
+		environment: environment,
+		declared:    declared,
+		records:     map[string][]*Placement{},
+		gapsOf:      map[string][]PlacementGap{},
+		nodes:       map[string]struct{}{},
+		complete:    complete,
+	}
 
 	for node := range declared {
-		nodes[node] = struct{}{}
+		combiner.nodes[node] = struct{}{}
 	}
 
-	for i := range set.Placements {
-		if p := &set.Placements[i]; p.Environment == environment {
-			records[p.Node] = append(records[p.Node], p)
-			nodes[p.Node] = struct{}{}
-			result.Observed = true
+	observed := combiner.collectPlacements(set.Placements)
+	gaps := combiner.collectGaps(set.Gaps)
+	elements := combiner.buildElements()
+
+	return EnvironmentPlacement{
+		Environment: environment,
+		Elements:    elements,
+		Gaps:        gaps,
+		Declared:    len(declared) > 0,
+		Observed:    observed,
+	}
+}
+
+func (c *envCombiner) collectPlacements(placements []Placement) bool {
+	observed := false
+
+	for i := range placements {
+		if placement := &placements[i]; placement.Environment == c.environment {
+			c.records[placement.Node] = append(c.records[placement.Node], placement)
+			c.nodes[placement.Node] = struct{}{}
+			observed = true
 		}
 	}
 
-	for i := range set.Gaps {
-		g := &set.Gaps[i]
-		if g.Environment != environment {
+	return observed
+}
+
+func (c *envCombiner) collectGaps(gaps []PlacementGap) []PlacementGap {
+	envGaps := []PlacementGap{}
+
+	for i := range gaps {
+		gap := &gaps[i]
+		if gap.Environment != c.environment {
 			continue
 		}
 
-		result.Gaps = append(result.Gaps, *g)
-
-		if g.Node != "" {
-			gapsOf[g.Node] = append(gapsOf[g.Node], *g)
-			nodes[g.Node] = struct{}{}
-		}
+		envGaps = append(envGaps, *gap)
+		c.recordNodeGap(gap)
 	}
 
-	sorted := make([]string, 0, len(nodes))
-	for node := range nodes {
+	return envGaps
+}
+
+func (c *envCombiner) recordNodeGap(gap *PlacementGap) {
+	if gap.Node == "" {
+		return
+	}
+
+	c.gapsOf[gap.Node] = append(c.gapsOf[gap.Node], *gap)
+	c.nodes[gap.Node] = struct{}{}
+}
+
+func (c *envCombiner) buildElements() []ElementPlacement {
+	sorted := make([]string, 0, len(c.nodes))
+	for node := range c.nodes {
 		sorted = append(sorted, node)
 	}
 
 	slices.SortFunc(sorted, canonjson.CompareUTF16)
 
+	elements := make([]ElementPlacement, 0, len(sorted))
 	for _, node := range sorted {
-		instances := nodeInstances(environment, node, declared[node], records[node], gapsOf[node], complete)
-		statuses := make([]PlacementStatus, len(instances))
-
-		for i := range instances {
-			statuses[i] = instances[i].Status
+		state := &nodeCombineState{
+			node:       node,
+			containers: c.declared[node],
+			records:    c.records[node],
+			gaps:       c.gapsOf[node],
 		}
-
-		result.Elements = append(result.Elements, ElementPlacement{Node: node, Status: WorstPlacementStatus(statuses...), Instances: instances})
+		elements = append(elements, c.elementPlacement(state))
 	}
 
-	return result
+	return elements
+}
+
+type nodeCombineState struct {
+	node       string
+	containers []string
+	records    []*Placement
+	gaps       []PlacementGap
+}
+
+func (c *envCombiner) elementPlacement(state *nodeCombineState) ElementPlacement {
+	instances := c.nodeInstances(state)
+	statuses := make([]PlacementStatus, len(instances))
+
+	for i := range instances {
+		statuses[i] = instances[i].Status
+	}
+
+	return ElementPlacement{
+		Node:      state.node,
+		Status:    WorstPlacementStatus(statuses...),
+		Instances: instances,
+	}
 }
 
 // nodeInstances makes the instances of one node in one environment.
-func nodeInstances(environment, node string, containers []string, records []*Placement, gaps []PlacementGap, complete bool) []PlacedInstance {
-	instances := make([]PlacedInstance, 0, len(records)+len(containers))
-	conforming := map[string]bool{}
+func (c *envCombiner) nodeInstances(state *nodeCombineState) []PlacedInstance {
+	instances, conforming := c.observedInstances(state)
+	instances = append(instances, c.missingDeclaredInstances(state, conforming)...)
 
-	for _, rec := range records {
-		instance := PlacedInstance{
-			Node: node, Container: rec.Container, Environment: environment, Workload: rec.Workload, HostingTarget: rec.HostingTarget,
-			Observed: true, Reverse: rec.Reverse, Locations: rec.Locations,
-		}
+	if len(instances) == 0 && len(state.gaps) > 0 {
+		instances = append(instances, PlacedInstance{Node: state.node, Environment: c.environment, Status: PlacementUnknown, Gaps: state.gaps})
+	}
 
-		switch {
-		case rec.Reverse:
-			instance.Status = PlacementViolating
-		case len(containers) == 0:
-			instance.Status = PlacementObservedOnly
-		case slices.Contains(containers, rec.Container):
-			instance.Status = PlacementConforming
-			instance.Declared = true
+	sortPlacedInstances(instances)
+
+	return instances
+}
+
+func (c *envCombiner) observedInstances(state *nodeCombineState) (instances []PlacedInstance, conforming map[string]bool) {
+	instances = make([]PlacedInstance, 0, len(state.records)+len(state.containers))
+	conforming = map[string]bool{}
+
+	for _, rec := range state.records {
+		instance, isConforming := c.observedInstance(state, rec)
+		if isConforming {
 			conforming[rec.Container] = true
-		default:
-			instance.Status = PlacementViolating
 		}
 
 		instances = append(instances, instance)
 	}
 
-	for _, container := range containers {
+	return instances, conforming
+}
+
+func (c *envCombiner) observedInstance(state *nodeCombineState, rec *Placement) (PlacedInstance, bool) {
+	instance := PlacedInstance{
+		Node: state.node, Container: rec.Container, Environment: c.environment, Workload: rec.Workload, HostingTarget: rec.HostingTarget,
+		Observed: true, Reverse: rec.Reverse, Locations: rec.Locations,
+	}
+
+	switch {
+	case rec.Reverse:
+		instance.Status = PlacementViolating
+	case len(state.containers) == 0:
+		instance.Status = PlacementObservedOnly
+	case slices.Contains(state.containers, rec.Container):
+		instance.Status = PlacementConforming
+		instance.Declared = true
+
+		return instance, true
+	default:
+		instance.Status = PlacementViolating
+	}
+
+	return instance, false
+}
+
+func (c *envCombiner) missingDeclaredInstances(state *nodeCombineState, conforming map[string]bool) []PlacedInstance {
+	var instances []PlacedInstance
+
+	for _, container := range state.containers {
 		if conforming[container] {
 			continue
 		}
 
-		instance := PlacedInstance{Node: node, Container: container, Environment: environment, Declared: true, Status: PlacementDeclaredOnly}
-		if len(gaps) > 0 || !complete {
-			instance.Status = PlacementUnknown
-			instance.Gaps = gaps
-		}
-
-		instances = append(instances, instance)
+		instances = append(instances, c.declaredInstance(state, container))
 	}
 
-	if len(instances) == 0 && len(gaps) > 0 {
-		instances = append(instances, PlacedInstance{Node: node, Environment: environment, Status: PlacementUnknown, Gaps: gaps})
+	return instances
+}
+
+func (c *envCombiner) declaredInstance(state *nodeCombineState, container string) PlacedInstance {
+	instance := PlacedInstance{
+		Node: state.node, Container: container, Environment: c.environment, Declared: true, Status: PlacementDeclaredOnly,
 	}
 
+	if len(state.gaps) > 0 || !c.complete {
+		instance.Status = PlacementUnknown
+		instance.Gaps = state.gaps
+	}
+
+	return instance
+}
+
+func sortPlacedInstances(instances []PlacedInstance) {
 	slices.SortFunc(instances, func(a, b PlacedInstance) int {
 		return cmp.Or(
 			canonjson.CompareUTF16(a.Container, b.Container), canonjson.CompareUTF16(a.Workload, b.Workload),
 			canonjson.CompareUTF16(a.HostingTarget, b.HostingTarget), cmp.Compare(boolRank(b.Declared && !b.Observed), boolRank(a.Declared && !a.Observed)),
 		)
 	})
-
-	return instances
 }
 
 func boolRank(b bool) int {

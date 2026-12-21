@@ -131,7 +131,7 @@ func matchScenarioPattern(root, pattern string) ([]string, *diag.Error) {
 func loadScenarioFile(root, file string) (*Set, []*diag.Error) {
 	text, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file))) //nolint:gosec // the path matched assurance.quality.scenarios.
 	if err != nil {
-		return nil, []*diag.Error{invalid(file, "cannot read: "+err.Error(), "", nil)}
+		return nil, []*diag.Error{invalid(yamlFault{file: file, detail: "cannot read: " + err.Error()})}
 	}
 
 	return Parse(file, text)
@@ -149,7 +149,7 @@ func Parse(file string, text []byte) (*Set, []*diag.Error) {
 
 	doc, ok := tree.(map[string]any)
 	if !ok {
-		return nil, []*diag.Error{invalid(file, "the document must be a mapping", "", nil)}
+		return nil, []*diag.Error{invalid(yamlFault{file: file, detail: "the document must be a mapping"})}
 	}
 
 	node, _ := yamlparse.ParseNode(text)
@@ -165,7 +165,7 @@ func Parse(file string, text []byte) (*Set, []*diag.Error) {
 
 	set, err := build(src, doc)
 	if err != nil {
-		return nil, []*diag.Error{invalid(file, err.Error(), "", node)}
+		return nil, []*diag.Error{invalid(yamlFault{file: file, detail: err.Error(), node: node})}
 	}
 
 	set.Files = []File{{Path: file, Digest: digest.OfBytes(text)}}
@@ -183,8 +183,9 @@ func schemaErrors(src sourceDoc, doc map[string]any) []*diag.Error {
 	errs := make([]*diag.Error, 0, len(verrs))
 
 	for _, verr := range verrs {
-		detail := describe(doc, verr.InstancePath) + verr.Message + " at " + orRoot(verr.InstancePath)
-		errs = append(errs, invalid(src.file, detail, verr.InstancePath, src.nodeAt(verr.InstancePath)))
+		pointer := jsonPointer(verr.InstancePath)
+		detail := describe(doc, pointer) + verr.Message + " at " + pointer.orRoot()
+		errs = append(errs, src.invalidAt(pointerIssue{detail: detail, pointer: verr.InstancePath}))
 	}
 
 	return errs

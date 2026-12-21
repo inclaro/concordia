@@ -65,13 +65,16 @@ func runMCPStdio(t *testing.T, dir string, requests []string) []string {
 
 	input := strings.Join(requests, "\n") + "\n"
 
-	code := cli.Run(t.Context(), []string{"mcp"}, &cli.IO{
-		Stdin:  strings.NewReader(input),
-		Stdout: &stdout,
-		Stderr: &stderr,
-		Cwd:    dir,
-		Env:    map[string]string{},
-	}, cli.Deps{}, cli.BuildInfo{Version: "test"})
+	code := cli.Run(t.Context(), []string{"mcp"}, &cli.RunOptions{
+		IO: &cli.IO{
+			Stdin:  strings.NewReader(input),
+			Stdout: &stdout,
+			Stderr: &stderr,
+			Cwd:    dir,
+			Env:    map[string]string{},
+		},
+		Build: cli.BuildInfo{Version: "test"},
+	})
 
 	if code != 0 {
 		t.Fatalf("mcp exit = %d, stderr = %q", code, stderr.String())

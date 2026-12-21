@@ -181,10 +181,20 @@ func composeDescendants(model *intent.ArchitectureModel, out map[string]bool) bo
 			continue
 		}
 
-		for _, target := range rel.Targets {
-			if !out[target] {
-				out[target], changed = true, true
-			}
+		if addNewElements(out, rel.Targets) {
+			changed = true
+		}
+	}
+
+	return changed
+}
+
+func addNewElements(out map[string]bool, targets []string) bool {
+	changed := false
+
+	for _, target := range targets {
+		if !out[target] {
+			out[target], changed = true, true
 		}
 	}
 

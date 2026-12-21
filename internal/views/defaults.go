@@ -33,36 +33,68 @@ func IsProductionEnvironment(id string) bool {
 // findings: they never change an exit code. The result is sorted and never nil. A nil model
 // gives no system suggestion.
 func SuggestDefaults(model *intent.ArchitectureModel, wsp *workspace.Workspace) []diag.Diagnostic {
-	out := []diag.Diagnostic{}
+	details := slices.Concat(
+		suggestSystemDefaults(model, wsp.Views),
+		missingDeploymentViews(wsp.Environments, wsp.Views),
+	)
+
+	out := make([]diag.Diagnostic, 0, len(details))
 	uri := diag.Source{URI: workspaceURI(wsp)}
 
-	suggest := func(detail string) {
+	for _, detail := range details {
 		out = append(out, diag.New(diag.DGM005, diag.Detail(detail), diag.WithSource(uri)))
 	}
 
-	if model != nil {
-		systems := softwareSystems(model)
-
-		for _, id := range systems {
-			if !declares(wsp.Views, KindSystemContext, id, "") {
-				suggest(fmt.Sprintf("a system-context view for the system '%s'", id))
-			}
-		}
-
-		for _, id := range systems {
-			if hasService(model, id) && !declares(wsp.Views, KindContainer, id, "") {
-				suggest(fmt.Sprintf("a container view for the system '%s', which has services", id))
-			}
-		}
-	}
-
-	for _, env := range wsp.Environments {
-		if IsProductionEnvironment(env.ID) && !declares(wsp.Views, KindDeployment, "", env.ID) {
-			suggest(fmt.Sprintf("a deployment view for the production environment '%s'", env.ID))
-		}
-	}
-
 	return out
+}
+
+func suggestSystemDefaults(model *intent.ArchitectureModel, existing []Definition) []string {
+	if model == nil {
+		return nil
+	}
+
+	systems := softwareSystems(model)
+
+	return slices.Concat(
+		missingContextViews(systems, existing),
+		missingContainerViews(model, systems, existing),
+	)
+}
+
+func missingContextViews(systems []string, existing []Definition) []string {
+	var details []string
+
+	for _, id := range systems {
+		if !declares(existing, KindSystemContext, id, "") {
+			details = append(details, fmt.Sprintf("a system-context view for the system '%s'", id))
+		}
+	}
+
+	return details
+}
+
+func missingContainerViews(model *intent.ArchitectureModel, systems []string, existing []Definition) []string {
+	var details []string
+
+	for _, id := range systems {
+		if hasService(model, id) && !declares(existing, KindContainer, id, "") {
+			details = append(details, fmt.Sprintf("a container view for the system '%s', which has services", id))
+		}
+	}
+
+	return details
+}
+
+func missingDeploymentViews(envs []workspace.Environment, existing []Definition) []string {
+	var details []string
+
+	for _, env := range envs {
+		if IsProductionEnvironment(env.ID) && !declares(existing, KindDeployment, "", env.ID) {
+			details = append(details, fmt.Sprintf("a deployment view for the production environment '%s'", env.ID))
+		}
+	}
+
+	return details
 }
 
 // declares says whether a view of the kind covers the system (scope) or the environment.

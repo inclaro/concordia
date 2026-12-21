@@ -100,8 +100,12 @@ func newRatifyCmd(host *Host) *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&opts.witnessID, "witness", "", "witness ID emitted by `concordia diff --witnesses` (required)")
-	addChoiceFlag(cmd, false, &opts.kind, "kind", "ratification artifact kind",
-		ratifyKindAttestation, ratifyKindArchitecture, ratifyKindWaiver)
+	addChoiceFlag(cmd, choiceFlag{
+		target:  &opts.kind,
+		name:    "kind",
+		usage:   "ratification artifact kind",
+		choices: []string{ratifyKindAttestation, ratifyKindArchitecture, ratifyKindWaiver},
+	})
 	cmd.Flags().StringVar(&opts.from, "from", opts.from, "base side (worktree, git ref, results file, or bundle)")
 	cmd.Flags().StringVar(&opts.to, "to", opts.to, "head side (worktree, git ref, results file, or bundle)")
 	cmd.Flags().StringVar(&opts.by, "by", "", "actor recording the ratification (defaults to $USER or architect)")

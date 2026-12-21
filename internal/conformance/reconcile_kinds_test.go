@@ -19,7 +19,7 @@ func TestReconciliationIgnoresInfrastructureKinds(t *testing.T) {
 	ledger := obs("services.ledger.api", "services/ledger/api.py")
 	nodes := append(slices.Clone(observed), ledger)
 	codeEdges := func() []*observation.EvidenceEdge {
-		return []*observation.EvidenceEdge{edge(inv, store), edgeOf(inv, ledger, observation.KindCalls, observation.ConfidenceResolved, 3)}
+		return []*observation.EvidenceEdge{edge(inv, store), edgeOf(inv, ledger, edgeSpec{observation.KindCalls, observation.ConfidenceResolved, 3})}
 	}
 	relationships := []intent.RelationshipDeclaration{
 		connects("c1", "billing", "fulfillment", &intent.RelationshipObservation{
@@ -40,15 +40,15 @@ func TestReconciliationIgnoresInfrastructureKinds(t *testing.T) {
 	want := reconcile()
 
 	infrastructure := []*observation.EvidenceEdge{
-		edgeOf(inv, store, observation.KindDeploysArtifact, observation.ConfidenceSyntactic, 4),
-		edgeOf(store, inv, observation.KindSelectsWorkload, observation.ConfidenceSyntactic, 5),
-		edgeOf(ledger, inv, observation.KindUsesImage, observation.ConfidenceSyntactic, 6),
-		edgeOf(inv, ledger, observation.KindAmbiguous, observation.ConfidenceHeuristic, 7),
-		edgeOf(store, ledger, observation.KindRoutesTo, observation.ConfidenceSyntactic, 8),
+		edgeOf(inv, store, edgeSpec{observation.KindDeploysArtifact, observation.ConfidenceSyntactic, 4}),
+		edgeOf(store, inv, edgeSpec{observation.KindSelectsWorkload, observation.ConfidenceSyntactic, 5}),
+		edgeOf(ledger, inv, edgeSpec{observation.KindUsesImage, observation.ConfidenceSyntactic, 6}),
+		edgeOf(inv, ledger, edgeSpec{observation.KindAmbiguous, observation.ConfidenceHeuristic, 7}),
+		edgeOf(store, ledger, edgeSpec{observation.KindRoutesTo, observation.ConfidenceSyntactic, 8}),
 		// A derived placement between bound nodes, in both directions, is no code fact.
-		edgeOf(inv, store, observation.KindPlacedIn, observation.ConfidenceSyntactic, 9),
-		edgeOf(store, inv, observation.KindPlacedIn, observation.ConfidenceSyntactic, 10),
-		edgeOf(ledger, store, observation.KindPlacedIn, observation.ConfidenceSyntactic, 11),
+		edgeOf(inv, store, edgeSpec{observation.KindPlacedIn, observation.ConfidenceSyntactic, 9}),
+		edgeOf(store, inv, edgeSpec{observation.KindPlacedIn, observation.ConfidenceSyntactic, 10}),
+		edgeOf(ledger, store, edgeSpec{observation.KindPlacedIn, observation.ConfidenceSyntactic, 11}),
 	}
 
 	if got := reconcile(infrastructure...); !reflect.DeepEqual(got, want) {

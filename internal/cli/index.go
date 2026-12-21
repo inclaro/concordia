@@ -25,6 +25,7 @@ const (
 	keyProject    = "project"
 
 	keyName            = "name"
+	keyMode            = "mode"
 	keyGraphGeneration = "graphGeneration"
 	keySourceRevision  = "sourceRevision"
 
@@ -67,7 +68,7 @@ func newIndexCmd(host *Host) *cobra.Command {
 	}
 
 	cmd.Flags().StringArrayVar(&opts.projects, "project", nil, "workspace project name; repeatable (default: all projects)")
-	addChoiceFlag(cmd, false, &opts.mode, "mode", "CBM index mode", "fast", "moderate", "full")
+	addChoiceFlag(cmd, choiceFlag{target: &opts.mode, name: keyMode, usage: "CBM index mode", choices: []string{"fast", "moderate", "full"}})
 	cmd.Flags().BoolVar(&opts.persist, "persist", false, "write the CBM graph artifact to the repository")
 	cmd.Flags().StringArrayVar(&opts.include, "include", nil, "coverage include glob; repeatable")
 	cmd.Flags().StringArrayVar(&opts.exclude, "exclude", nil, "coverage exclude glob; repeatable")

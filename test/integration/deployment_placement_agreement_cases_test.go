@@ -70,18 +70,20 @@ func plcWrongHostingTargetCase() plcAgreementCase {
 	}
 }
 
+func plcProdAPIBindingsCase(name string, pair plcPair, bindings ...string) plcAgreementCase {
+	return plcAgreementCase{
+		name:   name,
+		spec:   func(*testing.T) *deploymentSpec { return &deploymentSpec{bindings: plcBindings(bindings...)} },
+		expect: []plcExpectation{{"api-service", "production", []plcPair{pair}}},
+	}
+}
+
 // The workload payments/reports is bound to prod-cluster and its namespace to api-service.
 func plcWrongDirectionCase() plcAgreementCase {
-	return plcAgreementCase{
-		name: "wrong_direction",
-		spec: func(*testing.T) *deploymentSpec {
-			return &deploymentSpec{bindings: plcBindings(
-				workloadBinding("bind-reports-workload", "prod-cluster", "production", "reports", "payments"),
-				plcNamespace("bind-ns-prod", "api-service", "production", "payments"),
-			)}
-		},
-		expect: []plcExpectation{{"api-service", "production", []plcPair{pairWrongDirection}}},
-	}
+	return plcProdAPIBindingsCase("wrong_direction", pairWrongDirection,
+		workloadBinding(&workloadBindingSpec{id: "bind-reports-workload", node: "prod-cluster", env: "production", name: "reports", namespace: "payments"}),
+		plcNamespace("bind-ns-prod", "api-service", "production", "payments"),
+	)
 }
 
 // The production api workload matches non-exclusive bindings of two nodes at the same tier.
@@ -90,8 +92,8 @@ func plcAmbiguousWorkloadCase() plcAgreementCase {
 		name: "ambiguous_workload",
 		spec: func(*testing.T) *deploymentSpec {
 			return &deploymentSpec{bindings: plcBindings(
-				plcNonExclusive(workloadBinding("bind-api-workload", "api-service", "production", "api", "payments")),
-				plcNonExclusive(workloadBinding("bind-api-workload-twin", "worker-service", "production", "api", "payments")),
+				plcNonExclusive(workloadBinding(&workloadBindingSpec{id: "bind-api-workload", node: "api-service", env: "production", name: "api", namespace: "payments"})),
+				plcNonExclusive(workloadBinding(&workloadBindingSpec{id: "bind-api-workload-twin", node: "worker-service", env: "production", name: "api", namespace: "payments"})),
 				plcNamespace("bind-ns-prod", "prod-cluster", "production", "payments"),
 			)}
 		},
@@ -104,16 +106,10 @@ func plcAmbiguousWorkloadCase() plcAgreementCase {
 
 // The production api workload has no binding: it is a gap with no node and the node shows an absence.
 func plcUnboundWorkloadCase() plcAgreementCase {
-	return plcAgreementCase{
-		name: "unbound_workload",
-		spec: func(*testing.T) *deploymentSpec {
-			return &deploymentSpec{bindings: plcBindings(
-				workloadBinding("bind-api-staging", "api-service", "staging", "api", "payments-staging"),
-				plcNamespace("bind-ns-prod", "prod-cluster", "production", "payments"),
-			)}
-		},
-		expect: []plcExpectation{{"api-service", "production", []plcPair{pairAbsent}}},
-	}
+	return plcProdAPIBindingsCase("unbound_workload", pairAbsent,
+		workloadBinding(&workloadBindingSpec{id: "bind-api-staging", node: "api-service", env: "staging", name: "api", namespace: "payments-staging"}),
+		plcNamespace("bind-ns-prod", "prod-cluster", "production", "payments"),
+	)
 }
 
 // Both workloads of staging are bound to api-service: api is in the container, worker is in dev-cluster.
@@ -124,8 +120,8 @@ func plcSplitContainerCase() plcAgreementCase {
 			t.Helper()
 
 			return &deploymentSpec{architecture: plcArchitecture(t, "dev-cluster"), bindings: plcBindings(
-				workloadBinding("bind-api-staging", "api-service", "staging", "api", "payments-staging"),
-				workloadBinding("bind-worker-staging", "api-service", "staging", "worker", "payments"),
+				workloadBinding(&workloadBindingSpec{id: "bind-api-staging", node: "api-service", env: "staging", name: "api", namespace: "payments-staging"}),
+				workloadBinding(&workloadBindingSpec{id: "bind-worker-staging", node: "api-service", env: "staging", name: "worker", namespace: "payments"}),
 				plcNamespace("bind-ns-api", "prod-cluster", "staging", "payments-staging"),
 				plcNamespace("bind-ns-worker", "dev-cluster", "staging", "payments"),
 			)}

@@ -90,7 +90,7 @@ func Generate(inputs *Inputs, view *Definition, snap *Snapshot) (*Generated, err
 
 	out := &Generated{View: view, Model: snap.Model, Observed: snap.Observed, Digests: snap.Digests}
 
-	dsl, err := committedDSL(inputs, view, snap.Placements, snap.Coverage, &out.Diagnostics)
+	dsl, err := committedDSL(inputs, view, snap, &out.Diagnostics)
 	if err != nil {
 		return nil, fmt.Errorf("view %s: %w", view.ID, err)
 	}
@@ -124,7 +124,7 @@ var dslKinds = map[Kind]projection.ViewKind{
 // (the first one has the key of the view ID). Only a deployment view has deployment environments, and then only
 // its own: the DSL of the other kinds has no `deployed-in` placement, so a move of a workload leaves their bytes
 // unchanged (their semantic digest does not cover placement either).
-func committedDSL(inputs *Inputs, view *Definition, set deployment.PlacementSet, coverage []observation.PredicateCoverage, diagnostics *[]diag.Diagnostic) (string, error) {
+func committedDSL(inputs *Inputs, view *Definition, snap *Snapshot, diagnostics *[]diag.Diagnostic) (string, error) {
 	kind := dslKinds[view.Kind]
 	model := inputs.Model
 	opts := projection.DSLOptions{
@@ -137,7 +137,7 @@ func committedDSL(inputs *Inputs, view *Definition, set deployment.PlacementSet,
 	}
 
 	if view.Kind == KindDeployment {
-		opts.Environments, opts.Placements, opts.Coverage = []string{view.Environment}, set, coverage
+		opts.Environments, opts.Placements, opts.Coverage = []string{view.Environment}, snap.Placements, snap.Coverage
 	} else {
 		model = withoutPlacement(model)
 	}
@@ -227,15 +227,22 @@ func RenderExports(ctx context.Context, generated *Generated, tools *Tools) Expo
 	}
 
 	run.Version = version
+	runner := &exportRunner{generated: generated, tools: tools, cli: cli}
 
 	for i, export := range exports {
-		run.Outcomes[i] = renderExport(ctx, generated, tools, cli, export)
+		run.Outcomes[i] = runner.render(ctx, export)
 	}
 
 	return run
 }
 
-func renderExport(ctx context.Context, generated *Generated, tools *Tools, cli string, export workspace.ViewExport) ExportOutcome {
+type exportRunner struct {
+	generated *Generated
+	tools     *Tools
+	cli       string
+}
+
+func (r *exportRunner) render(ctx context.Context, export workspace.ViewExport) ExportOutcome {
 	format := projection.ExportFormat(export.Format)
 
 	rule, ok := projection.CanonicalizationFor(format)
@@ -244,14 +251,14 @@ func renderExport(ctx context.Context, generated *Generated, tools *Tools, cli s
 	}
 
 	res, err := projection.RunConfined(ctx, &projection.ConfinedOptions{
-		Getenv: tools.Getenv, CLI: cli, Format: format, WorkspaceRoot: tools.WorkspaceRoot, DSL: generated.DSL,
-		AllowIncludes: tools.AllowIncludes, VerifiedPin: true,
+		Getenv: r.tools.Getenv, CLI: r.cli, Format: format, WorkspaceRoot: r.tools.WorkspaceRoot, DSL: r.generated.DSL,
+		AllowIncludes: r.tools.AllowIncludes, VerifiedPin: true,
 	})
 	if err != nil {
 		return ExportOutcome{Err: err}
 	}
 
-	name := exportFileName(format, generated.View.ID)
+	name := exportFileName(format, r.generated.View.ID)
 
 	idx := slices.IndexFunc(res.Files, func(f projection.ExportFile) bool { return f.Path == name })
 	if idx < 0 {

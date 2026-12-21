@@ -124,7 +124,39 @@ func TestRecordWithoutLogReportsMissingPin(t *testing.T) {
 func TestWithoutTempPathsMakesRecordedMessagesStable(t *testing.T) {
 	t.Parallel()
 
-	link := filepath.Join(t.TempDir(), "link")
+	link, target := makeTempSymlink(t)
+	outcome := parity.Outcome{LoadError: true, Findings: []parity.Finding{
+		{Rule: "r", Severity: "error", Path: "/nodes/0", Message: "ENOENT: open '" + filepath.Join(link, "case", "configs", "missing.json") + "'"},
+		{Rule: "r", Severity: "error", Path: "/nodes/1", Message: "home is " + link + "/.calm and " + filepath.Join(target, "case", "a.json")},
+		{Rule: "r", Severity: "warning", Path: "/nodes/2", Message: "no path here"},
+	}}
+
+	got := parity.WithoutTempPaths(outcome, link)
+	want := []string{
+		"ENOENT: open '<case>/configs/missing.json'",
+		"home is <tmp>/.calm and <case>/a.json",
+		"no path here",
+	}
+
+	for i, f := range got.Findings {
+		wantFinding := outcome.Findings[i]
+		wantFinding.Rule = "r"
+		wantFinding.Message = want[i]
+
+		if f != wantFinding {
+			t.Errorf("finding %d = %+v, want message %q", i, f, want[i])
+		}
+	}
+
+	if !got.LoadError || !strings.Contains(outcome.Findings[0].Message, link) {
+		t.Error("the other fields are kept and the input outcome is not changed")
+	}
+}
+
+func makeTempSymlink(t *testing.T) (link, target string) {
+	t.Helper()
+
+	link = filepath.Join(t.TempDir(), "link")
 	// The resolved form of link, as the calm CLI names it: t.TempDir() itself is a symlink on macOS (/var).
 	target, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -135,27 +167,5 @@ func TestWithoutTempPathsMakesRecordedMessagesStable(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 
-	outcome := parity.Outcome{LoadError: true, Findings: []parity.Finding{
-		{Rule: "r", Severity: "error", Path: "/nodes/0", Message: "ENOENT: open '" + filepath.Join(link, "case", "configs", "missing.json") + "'"},
-		{Rule: "r", Severity: "error", Path: "/nodes/1", Message: "home is " + link + "/.calm and " + filepath.Join(target, "case", "a.json")},
-		{Rule: "r", Severity: "warning", Path: "/nodes/2", Message: "no path here"},
-	}}
-
-	got := parity.WithoutTempPaths(outcome, link)
-
-	want := []string{
-		"ENOENT: open '<case>/configs/missing.json'",
-		"home is <tmp>/.calm and <case>/a.json",
-		"no path here",
-	}
-
-	for i, f := range got.Findings {
-		if f.Message != want[i] || f.Path != outcome.Findings[i].Path || f.Rule != "r" {
-			t.Errorf("finding %d = %+v, want message %q", i, f, want[i])
-		}
-	}
-
-	if !got.LoadError || !strings.Contains(outcome.Findings[0].Message, link) {
-		t.Error("the other fields are kept and the input outcome is not changed")
-	}
+	return link, target
 }

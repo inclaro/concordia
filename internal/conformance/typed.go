@@ -28,7 +28,9 @@ func plannedObligations(plans []policy.RulePlan, model *intent.ArchitectureModel
 			continue
 		}
 
-		built := BuildObligations(plan, model, ctx.Workspace, ctx.Bindings, ctx.Environments)
+		built := BuildObligations(plan, &ObligationInput{
+			Model: model, Workspace: ctx.Workspace, Bindings: ctx.Bindings, Environments: ctx.Environments,
+		})
 		for i := range built {
 			out = append(out, PlannedObligation{Obligation: built[i], Plan: plan})
 		}

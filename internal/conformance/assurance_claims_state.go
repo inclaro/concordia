@@ -56,53 +56,92 @@ func buildClaimEvidence(loaded *evidence.Evidence, cfg *workspace.Assurance, bas
 		return out
 	}
 
-	contract := provenance.NewTrustContract(cfg)
-	statements := admitProvenance(loaded, cfg, base)
-	byEnvironment := map[string]*provenance.Evidence{}
+	builder := &claimEvidenceBuilder{
+		loaded:        loaded,
+		cfg:           cfg,
+		base:          base,
+		contract:      provenance.NewTrustContract(cfg),
+		statements:    admitProvenance(loaded, cfg, base),
+		byEnvironment: map[string]*provenance.Evidence{},
+	}
 
 	for _, result := range loaded.Renders {
-		if len(result.Occurrences) == 0 {
-			continue
-		}
-
-		deployed := byEnvironment[result.Environment]
-		if deployed == nil {
-			deployed = admitDeployments(loaded, cfg, base, result.Environment)
-			byEnvironment[result.Environment] = deployed
-		}
-
-		locations := make(map[render.ResourceID]string, len(result.Resources))
-		for i := range result.Resources {
-			locations[result.Resources[i].ID] = result.Resources[i].Location
-		}
-
-		for i := range result.Occurrences {
-			occ := &result.Occurrences[i]
-
-			out.occurrences = append(out.occurrences, occurrenceEvidence{
-				occ: occ, location: locations[occ.Workload],
-				lineage: provenance.Lineage(occ, statements, &contract), deployment: provenance.Deployment(occ, deployed),
-			})
-		}
+		out.occurrences = append(out.occurrences, builder.evaluateRender(result)...)
 	}
 
 	slices.SortStableFunc(out.occurrences, func(a, b occurrenceEvidence) int {
 		return canonjson.CompareUTF16(occurrenceSortKey(a.occ), occurrenceSortKey(b.occ))
 	})
 
-	for i := range out.occurrences {
-		occ := out.occurrences[i].occ
+	out.index = indexOccurrences(out.occurrences)
+
+	return out
+}
+
+type claimEvidenceBuilder struct {
+	loaded        *evidence.Evidence
+	cfg           *workspace.Assurance
+	byEnvironment map[string]*provenance.Evidence
+	base          assurance.Context
+	statements    []provenance.Statement
+	contract      provenance.TrustContract
+}
+
+func (b *claimEvidenceBuilder) deploymentEvidence(environment string) *provenance.Evidence {
+	deployed := b.byEnvironment[environment]
+	if deployed == nil {
+		deployed = admitDeployments(b.loaded, b.cfg, b.base, environment)
+		b.byEnvironment[environment] = deployed
+	}
+
+	return deployed
+}
+
+func (b *claimEvidenceBuilder) evaluateRender(result *render.Result) []occurrenceEvidence {
+	if len(result.Occurrences) == 0 {
+		return nil
+	}
+
+	deployed := b.deploymentEvidence(result.Environment)
+	locations := renderResourceLocations(result.Resources)
+	out := make([]occurrenceEvidence, 0, len(result.Occurrences))
+
+	for i := range result.Occurrences {
+		occ := &result.Occurrences[i]
+		out = append(out, occurrenceEvidence{
+			occ: occ, location: locations[occ.Workload],
+			lineage: provenance.Lineage(occ, b.statements, &b.contract), deployment: provenance.Deployment(occ, deployed),
+		})
+	}
+
+	return out
+}
+
+func renderResourceLocations(resources []render.Resource) map[render.ResourceID]string {
+	locations := make(map[render.ResourceID]string, len(resources))
+	for i := range resources {
+		locations[resources[i].ID] = resources[i].Location
+	}
+
+	return locations
+}
+
+func indexOccurrences(occurrences []occurrenceEvidence) map[deployment.OccurrenceKey]int {
+	index := make(map[deployment.OccurrenceKey]int, len(occurrences))
+
+	for i := range occurrences {
+		occ := occurrences[i].occ
 		key := deployment.OccurrenceKey{
 			Environment: occ.Workload.Environment, Kind: occ.Workload.Kind, Namespace: occ.Workload.Namespace,
 			Name: occ.Workload.Name, Container: occ.Container,
 		}
 
-		if _, taken := out.index[key]; !taken {
-			out.index[key] = i
+		if _, taken := index[key]; !taken {
+			index[key] = i
 		}
 	}
 
-	return out
+	return index
 }
 
 // occurrenceSortKey orders occurrences by environment, workload, and container (init and ephemeral containers after
@@ -131,21 +170,34 @@ func admitDeployments(loaded *evidence.Evidence, cfg *workspace.Assurance, base 
 	ctx := base
 	ctx.Environment = environment
 
-	out := &provenance.Evidence{}
+	return &provenance.Evidence{
+		Records:      admitDeploymentRecords(loaded.Deployments, cfg, ctx),
+		Observations: admitWorkloadObservations(loaded.Observations, cfg, ctx),
+	}
+}
 
-	for i := range loaded.Deployments {
-		if rec, err := provenance.NewRecord(&loaded.Deployments[i].Loaded, loaded.Deployments[i].Verification, ctx, cfg); err == nil {
-			out.Records = append(out.Records, rec)
+func admitDeploymentRecords(items []evidence.Statement, cfg *workspace.Assurance, ctx assurance.Context) []provenance.Record {
+	var records []provenance.Record
+
+	for i := range items {
+		if rec, err := provenance.NewRecord(&items[i].Loaded, items[i].Verification, ctx, cfg); err == nil {
+			records = append(records, rec)
 		}
 	}
 
-	for i := range loaded.Observations {
-		if obs, err := provenance.NewObservation(&loaded.Observations[i].Loaded, loaded.Observations[i].Verification, ctx, cfg); err == nil {
-			out.Observations = append(out.Observations, obs)
+	return records
+}
+
+func admitWorkloadObservations(items []evidence.Statement, cfg *workspace.Assurance, ctx assurance.Context) []provenance.Observation {
+	var observations []provenance.Observation
+
+	for i := range items {
+		if obs, err := provenance.NewObservation(&items[i].Loaded, items[i].Verification, ctx, cfg); err == nil {
+			observations = append(observations, obs)
 		}
 	}
 
-	return out
+	return observations
 }
 
 // lineageStatus is the deployment.LineageFunc of the run: the image-to-build step of the trace shows `verified` only

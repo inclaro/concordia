@@ -30,37 +30,62 @@ func ResolveSubjects(model *intent.ArchitectureModel, entry *Entry) ([]string, e
 	set := map[string]struct{}{}
 
 	for i := range entry.Governs {
-		item := &entry.Governs[i]
+		if err := addGovernsSubjects(model, entry, &entry.Governs[i], set); err != nil {
+			return nil, err
+		}
+	}
 
-		if item.Select != nil {
-			ids := policy.ResolveNodeSelector(model, item.Select.CalmNodes, item.Select.NodeTypes, item.Select.Tags)
-			if len(ids) == 0 {
-				return nil, subjectProblem(entry, item.Line, fmt.Sprintf("decision %s: select %s matches no CALM node",
-					entry.ID, describeSelector(item.Select)))
-			}
+	if err := checkReleasedSubjects(model, entry); err != nil {
+		return nil, err
+	}
 
-			for _, id := range ids {
-				set[nodeSubjectPrefix+id] = struct{}{}
-			}
+	return sortedSubjectKeys(set), nil
+}
 
+func addGovernsSubjects(model *intent.ArchitectureModel, entry *Entry, item *GovernsRef, set map[string]struct{}) error {
+	if item.Select != nil {
+		return addSelectedSubjects(model, entry, item, set)
+	}
+
+	if err := checkSubjectRef(model, entry, item.Ref, item.Line); err != nil {
+		return err
+	}
+
+	set[item.Ref] = struct{}{}
+
+	return nil
+}
+
+func addSelectedSubjects(model *intent.ArchitectureModel, entry *Entry, item *GovernsRef, set map[string]struct{}) error {
+	ids := policy.ResolveNodeSelector(model, item.Select.CalmNodes, item.Select.NodeTypes, item.Select.Tags)
+	if len(ids) == 0 {
+		return subjectProblem(entry, item.Line, fmt.Sprintf("decision %s: select %s matches no CALM node",
+			entry.ID, describeSelector(item.Select)))
+	}
+
+	for _, id := range ids {
+		set[nodeSubjectPrefix+id] = struct{}{}
+	}
+
+	return nil
+}
+
+func checkReleasedSubjects(model *intent.ArchitectureModel, entry *Entry) error {
+	for i := range entry.Released {
+		rel := &entry.Released[i]
+		if rel.Rule != nil {
 			continue
 		}
 
-		if err := checkSubjectRef(model, entry, item.Ref, item.Line); err != nil {
-			return nil, err
-		}
-
-		set[item.Ref] = struct{}{}
-	}
-
-	for i := range entry.Released {
-		if rel := &entry.Released[i]; rel.Rule == nil {
-			if err := checkSubjectRef(model, entry, rel.Ref, rel.Line); err != nil {
-				return nil, err
-			}
+		if err := checkSubjectRef(model, entry, rel.Ref, rel.Line); err != nil {
+			return err
 		}
 	}
 
+	return nil
+}
+
+func sortedSubjectKeys(set map[string]struct{}) []string {
 	out := make([]string, 0, len(set))
 	for ref := range set {
 		out = append(out, ref)
@@ -68,7 +93,7 @@ func ResolveSubjects(model *intent.ArchitectureModel, entry *Entry) ([]string, e
 
 	slices.SortFunc(out, canonjson.CompareUTF16)
 
-	return out, nil
+	return out
 }
 
 func subjectProblem(entry *Entry, line int, detail string) *diag.Error {

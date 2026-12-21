@@ -39,7 +39,13 @@ func SnapshotOf(inputs *Inputs, view *Definition) (*Snapshot, error) {
 		out.Coverage = inputs.Observed.Coverage
 		if view.Kind == KindDeployment {
 			envs := environmentsOf(inputs.Workspace)
-			raw := deployment.Placements(inputs.Observed.Evidence, &inputs.Observed.Reconcile.BindingSet, inputs.Bindings, envs, inputs.Model)
+			raw := deployment.Placements(&deployment.PlacementsInput{
+				Evidence:     inputs.Observed.Evidence,
+				BindingSet:   &inputs.Observed.Reconcile.BindingSet,
+				Model:        inputs.Model,
+				Bindings:     inputs.Bindings,
+				Environments: envs,
+			})
 			out.Placements = canonicalizePlacementIdentities(raw, inputs.Observed.Evidence, envs)
 		}
 	}

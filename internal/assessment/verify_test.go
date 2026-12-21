@@ -15,12 +15,16 @@ import (
 func TestProtectedReviewVerifiesARecordOnTheAnchor(t *testing.T) {
 	t.Parallel()
 
-	res := verifyProtectedApproval(t, map[string]string{
-		"concordia.yaml": protectedWorkspace("alice@example.com, bob@example.com"),
-		approvalAt:       approvalYAML,
-	}, approvalAt, approvalYAML)
+	res := verifyProtectedApproval(t, protectedCase{
+		anchorFiles: map[string]string{
+			"concordia.yaml": protectedWorkspace("alice@example.com, bob@example.com"),
+			approvalAt:       approvalYAML,
+		},
+		file: approvalAt,
+		text: approvalYAML,
+	})
 
-	if !verifyIsApplied(&res, assessment.MechanismProtectedReview, "security-review") || res.Diagnostic != nil {
+	if !verifyIsApplied(&res, appliedCheck{mechanism: assessment.MechanismProtectedReview, authority: "security-review"}) || res.Diagnostic != nil {
 		t.Fatalf("result = %+v, want applied with protected-review", res)
 	}
 }
@@ -29,8 +33,11 @@ func TestProtectedReviewVerifiesARecordOnTheAnchor(t *testing.T) {
 func TestProtectedReviewDoesNotApplyARecordOnlyInTheCandidate(t *testing.T) {
 	t.Parallel()
 
-	res := verifyProtectedApproval(t, map[string]string{"concordia.yaml": protectedWorkspace("alice@example.com")},
-		approvalAt, approvalYAML)
+	res := verifyProtectedApproval(t, protectedCase{
+		anchorFiles: map[string]string{"concordia.yaml": protectedWorkspace("alice@example.com")},
+		file:        approvalAt,
+		text:        approvalYAML,
+	})
 	wantNotApplied(t, &res, assessment.NotOnAnchor)
 
 	if !strings.Contains(res.Detail, "trust anchor") {
@@ -78,7 +85,7 @@ func TestProtectedReviewDoesNotApplyARecordThatTheAnchorDoesNotBack(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			res := verifyProtectedApproval(t, tc.anchorFiles, tc.file, tc.text)
+			res := verifyProtectedApproval(t, protectedCase{anchorFiles: tc.anchorFiles, file: tc.file, text: tc.text})
 			wantNotApplied(t, &res, tc.reason)
 		})
 	}
@@ -174,18 +181,18 @@ func TestACandidateCannotAddItselfAsReviewer(t *testing.T) {
 	record := strings.Replace(approvalYAML, "alice@example.com", mallory, 1)
 	bob := map[string]string{"concordia.yaml": protectedWorkspace("bob@example.com")}
 
-	res := verifyProtectedApproval(t, bob, approvalAt, record)
+	res := verifyProtectedApproval(t, protectedCase{anchorFiles: bob, file: approvalAt, text: record})
 	wantNotApplied(t, &res, assessment.NotOnAnchor)
 
 	// Even when the approval is already on the anchor, the reviewer list of the anchor decides.
 	onAnchor := map[string]string{"concordia.yaml": bob["concordia.yaml"], approvalAt: record}
 
-	res = verifyProtectedApproval(t, onAnchor, approvalAt, record)
+	res = verifyProtectedApproval(t, protectedCase{anchorFiles: onAnchor, file: approvalAt, text: record})
 	wantNotApplied(t, &res, assessment.ReviewerNotListed)
 
 	// The candidate working tree is a governance change against the anchor.
 	anchor := readAnchor(t, anchorRepo(onAnchor), "origin/main")
-	candidate := verifyLoadWorkspace(t, verifyWriteWorkspace(t, protectedWorkspace("bob@example.com, "+mallory)))
+	candidate := verifyWorkspaceFile(t, protectedWorkspace("bob@example.com, "+mallory)).ws
 
 	diffs := anchor.Differences(candidate)
 	if len(diffs) != 1 || diffs[0].Item != "authority security-review" {
@@ -210,16 +217,16 @@ func TestRunningOnTheAnchorReportsNoGovernanceChange(t *testing.T) {
 	git := anchorRepo(map[string]string{"concordia.yaml": text})
 	git.Rev = anchorSHA // HEAD is the anchor itself.
 
-	path := verifyWriteWorkspace(t, text)
+	wf := verifyWorkspaceFile(t, text)
 
 	anchor := assessment.ReadAnchor(context.Background(), &assessment.AnchorSource{
-		Git: git, Ref: "origin/main", WorkspacePath: path,
+		Git: git, Ref: "origin/main", WorkspacePath: wf.path,
 	})
 	if !verifyAnchorIsAt(anchor, anchorSHA) {
 		t.Fatalf("anchor = %+v", anchor)
 	}
 
-	if diffs := anchor.Differences(verifyLoadWorkspace(t, path)); len(diffs) != 0 {
+	if diffs := anchor.Differences(wf.ws); len(diffs) != 0 {
 		t.Errorf("differences = %+v, want none", diffs)
 	}
 
@@ -241,7 +248,7 @@ func TestTheAnchorReportsRelaxedEnforcementAndRequiredChanges(t *testing.T) {
 	changed := strings.Replace(protectedWorkspace("alice@example.com"), "mode: advisory", "mode: shadow", 1)
 	changed = strings.Replace(changed, "id: edge,", "id: other,", 1)
 
-	diffs := anchor.Differences(verifyLoadWorkspace(t, verifyWriteWorkspace(t, changed)))
+	diffs := anchor.Differences(verifyWorkspaceFile(t, changed).ws)
 	items := make([]string, 0, len(diffs))
 
 	for _, d := range diffs {
@@ -361,7 +368,7 @@ func TestAnchorDifferencesReportsDigestModeAndEnvelopes(t *testing.T) {
 		"assessments:\n  digestMode: tiered\n  preAuthorizedEnvelopes:\n    - id: ENV-IMPL\n      maxTier: tier-2-recommended\n      allowedKinds: [implementation]\n",
 		1,
 	)
-	diffs := anchor.Differences(verifyLoadWorkspace(t, verifyWriteWorkspace(t, changed)))
+	diffs := anchor.Differences(verifyWorkspaceFile(t, changed).ws)
 
 	items := make([]string, 0, len(diffs))
 	for _, d := range diffs {
@@ -374,7 +381,7 @@ func TestAnchorDifferencesReportsDigestModeAndEnvelopes(t *testing.T) {
 
 	// Explicit digestMode: strict matches omitted digestMode on anchor.
 	strictOnly := strings.Replace(base, "assessments:\n", "assessments:\n  digestMode: strict\n", 1)
-	if diffs := anchor.Differences(verifyLoadWorkspace(t, verifyWriteWorkspace(t, strictOnly))); len(diffs) != 0 {
+	if diffs := anchor.Differences(verifyWorkspaceFile(t, strictOnly).ws); len(diffs) != 0 {
 		t.Fatalf("explicit strict vs omitted anchor differences = %+v, want none", diffs)
 	}
 }

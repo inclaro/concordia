@@ -29,16 +29,55 @@ func checkDeploysWorkspace(t *testing.T, workspaceText string, edits ...func(*co
 	return run
 }
 
-// A43 in the rollout report: the rule with `deploys` gives `pass` or `violation`, with the family advisory the
-// violation is on the would-block list, and the exit code stays 0.
-func TestFoundationA43DeploysRuleInTheRolloutReport(t *testing.T) {
+func deploysAdvisoryWorkspace(t *testing.T) string {
+	t.Helper()
+
 	workspaceText := strings.Replace(deploysWorkspace, "  failOn: error\n",
 		"  failOn: error\n  enforcement:\n    - {rules: [CO-DEP-001, CO-DEP-002], mode: advisory}\n", 1)
 	if workspaceText == deploysWorkspace {
 		t.Fatal("the workspace text has no failOn line to extend")
 	}
 
-	run := checkDeploysWorkspace(t, workspaceText)
+	return workspaceText
+}
+
+func requireDeploysWouldBlock(t *testing.T, blocks []conformance.RolloutBlock) {
+	t.Helper()
+
+	if len(blocks) == 0 {
+		t.Fatal("the would-block list is empty")
+	}
+
+	for i := range blocks {
+		b := &blocks[i]
+		if b.RuleID != "CO-DEP-001" || b.Enforcement != policy.EnforcementAdvisory {
+			t.Errorf("would block %+v, want CO-DEP-001 findings with the mode advisory", *b)
+		}
+	}
+}
+
+func requireAdvisoryDeploysRow(t *testing.T, row *conformance.RolloutFamily) {
+	t.Helper()
+
+	if row.Enforcement != string(policy.EnforcementAdvisory) || row.Verdicts.Violation != 1 {
+		t.Errorf("row = %+v, want advisory with one violation, one pass and no unknown", *row)
+	}
+
+	if row.Verdicts.Pass != 1 || row.Verdicts.Unknown != 0 {
+		t.Errorf("row = %+v, want advisory with one violation, one pass and no unknown", *row)
+	}
+
+	if len(row.Unknown) != 0 {
+		t.Errorf("unknown = %+v, want none: the deploys family is supported", row.Unknown)
+	}
+
+	requireDeploysWouldBlock(t, row.WouldBlock)
+}
+
+// A43 in the rollout report: the rule with `deploys` gives `pass` or `violation`, with the family advisory the
+// violation is on the would-block list, and the exit code stays 0.
+func TestFoundationA43DeploysRuleInTheRolloutReport(t *testing.T) {
+	run := checkDeploysWorkspace(t, deploysAdvisoryWorkspace(t))
 	report := conformance.BuildRolloutReport(run)
 
 	if run.Summary.ExitCode != 0 {
@@ -49,24 +88,7 @@ func TestFoundationA43DeploysRuleInTheRolloutReport(t *testing.T) {
 		t.Fatalf("rows = %+v", report.Families)
 	}
 
-	row := report.Families[0]
-	if row.Enforcement != string(policy.EnforcementAdvisory) || row.Verdicts.Violation != 1 || row.Verdicts.Pass != 1 || row.Verdicts.Unknown != 0 {
-		t.Errorf("row = %+v, want advisory with one violation, one pass and no unknown", row)
-	}
-
-	if len(row.Unknown) != 0 {
-		t.Errorf("unknown = %+v, want none: the deploys family is supported", row.Unknown)
-	}
-
-	if len(row.WouldBlock) == 0 {
-		t.Fatal("the would-block list is empty")
-	}
-
-	for _, b := range row.WouldBlock {
-		if b.RuleID != "CO-DEP-001" || b.Enforcement != policy.EnforcementAdvisory {
-			t.Errorf("would block %+v, want CO-DEP-001 findings with the mode advisory", b)
-		}
-	}
+	requireAdvisoryDeploysRow(t, &report.Families[0])
 
 	// Without the entry the rules are mandatory: the same violation blocks and nothing would block.
 	mandatory := conformance.BuildRolloutReport(checkDeploysWorkspace(t, deploysWorkspace))

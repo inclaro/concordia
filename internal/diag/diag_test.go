@@ -266,7 +266,13 @@ func checkInvalidADR(t *testing.T, code string) {
 	t.Helper()
 
 	entry, ok := diag.Lookup(code)
-	if !ok || !strings.HasPrefix(code, "CO-ADR-") || !hasShape(entry, diag.SeverityError, diag.InvalidInput) {
+	if !ok || !strings.HasPrefix(code, "CO-ADR-") {
+		t.Errorf("%s = %+v, want an error with exit code %d", code, entry, diag.InvalidInput)
+
+		return
+	}
+
+	if !hasShape(entry, diag.SeverityError, diag.InvalidInput) {
 		t.Errorf("%s = %+v, want an error with exit code %d", code, entry, diag.InvalidInput)
 	}
 }

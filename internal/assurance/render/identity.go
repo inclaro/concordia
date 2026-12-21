@@ -26,11 +26,7 @@ type conflict struct {
 // exist, and drops the container occurrences of a conflicting workload (claims about it are unknown, so it must not
 // look like one complete workload). The order of the kept entries is the order of their first document.
 func settleIdentities(entries []entry) ([]entry, []conflict) {
-	byID := make(map[ResourceID][]int, len(entries))
-
-	for i := range entries {
-		byID[entries[i].resource.ID] = append(byID[entries[i].resource.ID], i)
-	}
+	byID := groupEntriesByID(entries)
 
 	var (
 		kept      []entry
@@ -38,33 +34,52 @@ func settleIdentities(entries []entry) ([]entry, []conflict) {
 	)
 
 	for i := range entries {
-		ident := entries[i].resource.ID
-		group := byID[ident]
-
+		group := byID[entries[i].resource.ID]
 		if group[0] != i {
 			continue
 		}
 
-		head := entries[i]
-
-		if len(group) > 1 {
-			head.resource.Conflict = true
-			head.occurrences = nil
-
-			item := conflict{ID: ident}
-			for _, j := range group {
-				item.Locations = append(item.Locations, entries[j].resource.Location)
-			}
-
-			conflicts = append(conflicts, item)
-		}
-
+		head, dup := settleGroup(entries, group)
 		kept = append(kept, head)
+
+		if dup != nil {
+			conflicts = append(conflicts, *dup)
+		}
 	}
 
 	slices.SortFunc(conflicts, func(a, b conflict) int { return CompareResourceIDs(a.ID, b.ID) })
 
 	return kept, conflicts
+}
+
+func groupEntriesByID(entries []entry) map[ResourceID][]int {
+	byID := make(map[ResourceID][]int, len(entries))
+
+	for i := range entries {
+		byID[entries[i].resource.ID] = append(byID[entries[i].resource.ID], i)
+	}
+
+	return byID
+}
+
+func settleGroup(entries []entry, group []int) (entry, *conflict) {
+	head := entries[group[0]]
+	if len(group) <= 1 {
+		return head, nil
+	}
+
+	head.resource.Conflict = true
+	head.occurrences = nil
+
+	item := &conflict{
+		ID:        head.resource.ID,
+		Locations: make([]string, 0, len(group)),
+	}
+	for _, j := range group {
+		item.Locations = append(item.Locations, entries[j].resource.Location)
+	}
+
+	return head, item
 }
 
 // sortEntries puts the resources in a stable order: identity first, then the document content, so the order does

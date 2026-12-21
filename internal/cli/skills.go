@@ -57,11 +57,15 @@ func newSkillsCmd(host *Host) *cobra.Command {
 		}),
 	}
 
-	addChoiceFlag(installCmd, false, &agent, "agent", "target AI coding agent harness",
-		skills.AgentClaude, skills.AgentCursor, skills.AgentCodex, skills.AgentAntigravity, skills.AgentGeneric)
+	addChoiceFlag(installCmd, choiceFlag{
+		target:  &agent,
+		name:    "agent",
+		usage:   "target AI coding agent harness",
+		choices: []string{skills.AgentClaude, skills.AgentCursor, skills.AgentCodex, skills.AgentAntigravity, skills.AgentGeneric},
+	})
 	agent = skills.AgentGeneric
 
-	addChoiceFlag(installCmd, false, &scope, "scope", "install scope", skills.ScopeProject, skills.ScopeUser)
+	addChoiceFlag(installCmd, choiceFlag{target: &scope, name: "scope", usage: "install scope", choices: []string{skills.ScopeProject, skills.ScopeUser}})
 	scope = skills.ScopeProject
 
 	installCmd.Flags().StringVar(&dirOverride, "dir", "", "override target skills directory")

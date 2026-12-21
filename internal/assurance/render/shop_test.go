@@ -218,7 +218,7 @@ func replayShop(t *testing.T, tc shopCase) {
 	run := &recorder{}
 	body := `cat "` + filepath.Join(fixtures(t), filepath.FromSlash(tc.recorded)) + `"`
 
-	res, err := render.Render(context.Background(), fakeOptions(t, fixtures(t), tc.src, body, run.run))
+	res, err := render.Render(context.Background(), fakeOptions(t, fakeRenderSpec{root: fixtures(t), src: tc.src, body: body, run: run.run}))
 	if err != nil {
 		t.Fatalf("%s: Render: %v", tc.name, err)
 	}

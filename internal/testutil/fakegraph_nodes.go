@@ -46,12 +46,21 @@ func (d Discriminators) Props() map[string]string { //nolint:gocritic // a liter
 	return props
 }
 
+// InfraNodeSpec describes a node of any label with a file path and properties.
+type InfraNodeSpec struct {
+	Props map[string]string
+	ID    string
+	Label string
+	QN    string
+	Path  string
+}
+
 // InfraNode makes a node of any label with a file path and properties, for
 // example a `Resource`, `Image`, `Module`, `Chart` or `EnvVar`. The qualified
 // name has no project prefix; a pseudo node such as `__image__<repo>` has
 // no file path.
-func InfraNode(id, label, qn, filePath string, props map[string]string) FakeNode {
-	return FakeNode{ID: id, Label: label, QN: qn, Path: filePath, Props: maps.Clone(props)}
+func InfraNode(spec *InfraNodeSpec) FakeNode {
+	return FakeNode{ID: spec.ID, Label: spec.Label, QN: spec.QN, Path: spec.Path, Props: maps.Clone(spec.Props)}
 }
 
 // ADRNode makes an `ADR` node of a decision file (CBM 0.12.1 observations, O12). The qualified name is
@@ -78,27 +87,45 @@ const (
 	NamespaceUnknown = "?"
 )
 
-// ObjKey gives `<group>/<Kind>/<namespace>/<name>`, the `obj_key` of a Resource.
+// ResourceKey identifies a Resource: `<group>/<Kind>/<namespace>/<name>`.
 // Use "core" for the core API group, ClusterScoped for a cluster-scoped kind
 // and NamespaceUnknown for a manifest without namespace.
-func ObjKey(group, kind, namespace, name string) string {
-	return group + "/" + kind + "/" + namespace + "/" + name
+type ResourceKey struct {
+	Group     string
+	Kind      string
+	Namespace string
+	Name      string
+}
+
+// ObjKey gives `<group>/<Kind>/<namespace>/<name>`, the `obj_key` of a Resource.
+func ObjKey(key *ResourceKey) string {
+	return key.Group + "/" + key.Kind + "/" + key.Namespace + "/" + key.Name
+}
+
+// ResourceNodeSpec describes a `Resource` node of a manifest document.
+type ResourceNodeSpec struct {
+	ID        string
+	Path      string
+	Group     string
+	Kind      string
+	Namespace string
+	Name      string
 }
 
 // ResourceNode makes a `Resource` node of a manifest document, with the
 // properties `kind`, `group`, `namespace`, `obj_key` and `source: k8s`. Its
 // qualified name is `<file path with dots>::<obj_key>`, so the same obj_key in
 // two files gives two nodes.
-func ResourceNode(id, filePath, group, kind, namespace, name string) FakeNode {
-	objKey := ObjKey(group, kind, namespace, name)
+func ResourceNode(spec *ResourceNodeSpec) FakeNode {
+	objKey := ObjKey(&ResourceKey{Group: spec.Group, Kind: spec.Kind, Namespace: spec.Namespace, Name: spec.Name})
 
 	return FakeNode{
-		ID:    id,
+		ID:    spec.ID,
 		Label: "Resource",
-		QN:    strings.ReplaceAll(filePath, "/", ".") + "::" + objKey,
-		Path:  filePath,
+		QN:    strings.ReplaceAll(spec.Path, "/", ".") + "::" + objKey,
+		Path:  spec.Path,
 		Props: map[string]string{
-			"source": "k8s", "group": group, "kind": kind, "namespace": namespace, "obj_key": objKey, "name": name,
+			"source": "k8s", "group": spec.Group, "kind": spec.Kind, "namespace": spec.Namespace, "obj_key": objKey, "name": spec.Name,
 		},
 	}
 }
@@ -119,38 +146,62 @@ func ImageNode(id, repository string) FakeNode {
 	}
 }
 
+// DiagramNodeSpec describes a `Diagram` node of a diagram block.
+type DiagramNodeSpec struct {
+	ID      string
+	Path    string
+	Section string
+	Kind    string
+	Format  string
+	Ordinal int
+}
+
 // DiagramNode makes a `Diagram` node of a diagram block. The qualified name is
 // `<file path without extension, "/" as ".">.<section>#diagram-<ordinal>`, as
-// CBM 0.12.1 gives it (O12); kind and format are `diagram_kind` and `format`.
-func DiagramNode(id, filePath, section string, ordinal int, kind, format string) FakeNode {
-	stem := strings.ReplaceAll(strings.TrimSuffix(filePath, path.Ext(filePath)), "/", ".")
+// CBM 0.12.1 gives it (O12); Kind and Format are `diagram_kind` and `format`.
+func DiagramNode(spec *DiagramNodeSpec) FakeNode {
+	stem := strings.ReplaceAll(strings.TrimSuffix(spec.Path, path.Ext(spec.Path)), "/", ".")
 
 	return FakeNode{
-		ID:    id,
+		ID:    spec.ID,
 		Label: "Diagram",
-		QN:    stem + "." + section + "#diagram-" + strconv.Itoa(ordinal),
-		Path:  filePath,
-		Props: map[string]string{"diagram_kind": kind, "format": format},
+		QN:    stem + "." + spec.Section + "#diagram-" + strconv.Itoa(spec.Ordinal),
+		Path:  spec.Path,
+		Props: map[string]string{"diagram_kind": spec.Kind, "format": spec.Format},
 	}
 }
 
+// DiagramElementSpec describes a `DiagramElement` node of a diagram.
+type DiagramElementSpec struct {
+	Diagram     *FakeNode
+	ID          string
+	ElementID   string
+	ElementKind string
+	Label       string
+}
+
 // DiagramElementNode makes a `DiagramElement` node of a diagram. Its
-// qualified name is `<diagram qualified name>.<element_id>`; elementID is the
+// qualified name is `<diagram qualified name>.<element_id>`; ElementID is the
 // node ID that the author wrote in the diagram source. Its `name` is the node
 // ID, as CBM 0.12.1 gives it for a node without a label text (O12).
-func DiagramElementNode(id string, diagram *FakeNode, elementID, elementKind string) FakeNode {
-	return DiagramElementLabeled(id, diagram, elementID, elementKind, elementID)
+func DiagramElementNode(spec *DiagramElementSpec) FakeNode {
+	labeled := *spec
+	if labeled.Label == "" {
+		labeled.Label = labeled.ElementID
+	}
+
+	return DiagramElementLabeled(&labeled)
 }
 
 // DiagramElementLabeled is DiagramElementNode for a node with a label text:
 // `api[Orders API]` has the element_id `api` and the name `Orders API`.
-func DiagramElementLabeled(id string, diagram *FakeNode, elementID, elementKind, label string) FakeNode {
+func DiagramElementLabeled(spec *DiagramElementSpec) FakeNode {
 	return FakeNode{
-		ID:    id,
+		ID:    spec.ID,
 		Label: "DiagramElement",
-		QN:    diagram.QN + "." + elementID,
-		Path:  diagram.Path,
-		Props: map[string]string{"element_id": elementID, "element_kind": elementKind, fakeNameProp: label},
+		QN:    spec.Diagram.QN + "." + spec.ElementID,
+		Path:  spec.Diagram.Path,
+		Props: map[string]string{"element_id": spec.ElementID, "element_kind": spec.ElementKind, fakeNameProp: spec.Label},
 	}
 }
 
@@ -158,24 +209,33 @@ func DiagramElementLabeled(id string, diagram *FakeNode, elementID, elementKind,
 // keeps it out of `properties(n)`; the fake gives it in the column `n.name`.
 const fakeNameProp = "name"
 
+// DiagramEdgeSpec describes a `DIAGRAM_ARROW` edge from Tail to Head.
+type DiagramEdgeSpec struct {
+	Tail  *FakeNode
+	Head  *FakeNode
+	Label string
+	Style string
+	Line  int
+}
+
 // DiagramArrowEdge makes a `DIAGRAM_ARROW` edge from the element at the tail
 // to the element at the head. Empty label, style and line are not set.
-func DiagramArrowEdge(tail, head *FakeNode, label, style string, line int) FakeEdge {
+func DiagramArrowEdge(spec *DiagramEdgeSpec) FakeEdge {
 	props := map[string]string{}
 
-	if label != "" {
-		props["label"] = label
+	if spec.Label != "" {
+		props["label"] = spec.Label
 	}
 
-	if style != "" {
-		props["style"] = style
+	if spec.Style != "" {
+		props["style"] = spec.Style
 	}
 
-	if line > 0 {
-		props["line"] = strconv.Itoa(line)
+	if spec.Line > 0 {
+		props["line"] = strconv.Itoa(spec.Line)
 	}
 
-	return FakeEdge{From: tail, To: head, Type: "DIAGRAM_ARROW", Props: props}
+	return FakeEdge{From: spec.Tail, To: spec.Head, Type: "DIAGRAM_ARROW", Props: props}
 }
 
 // NewEdge makes an edge with properties.
@@ -183,12 +243,21 @@ func NewEdge(from, to *FakeNode, edgeType string, props map[string]string) FakeE
 	return FakeEdge{From: from, To: to, Type: edgeType, Props: maps.Clone(props)}
 }
 
-// InfraEdge makes an edge with discriminators and further properties
-// (`container`, `image`, `line`, ...). A property in extra wins over a
-// discriminator of the same name.
-func InfraEdge(from, to *FakeNode, edgeType string, discriminators Discriminators, extra map[string]string) FakeEdge { //nolint:gocritic // a literal of six strings: a pointer would only add noise at the call sites.
-	props := discriminators.Props()
-	maps.Copy(props, extra)
+// InfraEdgeSpec describes an edge with discriminators and further properties.
+type InfraEdgeSpec struct {
+	From           *FakeNode
+	To             *FakeNode
+	Extra          map[string]string
+	Type           string
+	Discriminators Discriminators
+}
 
-	return FakeEdge{From: from, To: to, Type: edgeType, Props: props}
+// InfraEdge makes an edge with discriminators and further properties
+// (`container`, `image`, `line`, ...). A property in Extra wins over a
+// discriminator of the same name.
+func InfraEdge(spec *InfraEdgeSpec) FakeEdge {
+	props := spec.Discriminators.Props()
+	maps.Copy(props, spec.Extra)
+
+	return FakeEdge{From: spec.From, To: spec.To, Type: spec.Type, Props: props}
 }

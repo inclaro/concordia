@@ -127,33 +127,40 @@ func SelectProjects(wspace *workspace.Workspace, names []string) ([]workspace.Pr
 		return slices.Clone(wspace.Observation.Projects), nil
 	}
 
+	wanted := make(map[string]bool, len(names))
 	for _, n := range names {
 		if _, ok := wspace.ProjectByName(n); !ok {
 			return nil, unknownProjectError(wspace, n)
 		}
+
+		wanted[n] = true
 	}
 
+	return filterWorkspaceProjects(wspace, wanted), nil
+}
+
+func filterWorkspaceProjects(wspace *workspace.Workspace, wanted map[string]bool) []workspace.Project {
 	var out []workspace.Project
 
 	for _, p := range wspace.Observation.Projects {
-		if slices.Contains(names, p.Name) {
+		if wanted[p.Name] {
 			out = append(out, p)
 		}
 	}
 
-	return out, nil
+	return out
 }
 
-// partitionEnvironments splits the declared environment ids into the selected ones (all when ids is empty) and the
+// partitionEnvironments splits the declared environment ids into the selected ones (all when wanted is empty) and the
 // excluded ones.
-func partitionEnvironments(declared, ids []string) RunEnvironments {
+func partitionEnvironments(wspace *workspace.Workspace, wanted map[string]bool) RunEnvironments {
 	out := RunEnvironments{Selected: []string{}, Excluded: []string{}}
 
-	for _, id := range declared {
-		if len(ids) == 0 || slices.Contains(ids, id) {
-			out.Selected = append(out.Selected, id)
+	for _, env := range wspace.Environments {
+		if len(wanted) == 0 || wanted[env.ID] {
+			out.Selected = append(out.Selected, env.ID)
 		} else {
-			out.Excluded = append(out.Excluded, id)
+			out.Excluded = append(out.Excluded, env.ID)
 		}
 	}
 
@@ -168,14 +175,17 @@ func SelectEnvironments(wspace *workspace.Workspace, ids []string) (RunEnvironme
 		declared[i] = e.ID
 	}
 
+	wanted := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if !slices.Contains(declared, id) {
 			return RunEnvironments{}, diag.Fail(diag.WRK017,
 				diag.Detail(fmt.Sprintf("'%s'; the declared environments are '%s'", id, strings.Join(declared, "', '"))))
 		}
+
+		wanted[id] = true
 	}
 
-	out := partitionEnvironments(declared, ids)
+	out := partitionEnvironments(wspace, wanted)
 
 	text, err := canonjson.Marshal(wspace.Environments)
 	if err != nil {

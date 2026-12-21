@@ -73,6 +73,29 @@ func twoViews() string {
 	return viewsText(generatedView("view-a", viewAPath, ""), generatedView("view-b", viewBPath, ""), authoredContextView)
 }
 
+func readViewFiles(t *testing.T, s *chkSetup) map[string]string {
+	t.Helper()
+
+	files := []string{viewAPath, viewAPath + ".manifest.json", viewBPath, viewBPath + ".manifest.json"}
+	out := make(map[string]string, len(files))
+
+	for _, f := range files {
+		out[f] = readFile(t, s.dir, f)
+	}
+
+	return out
+}
+
+func assertViewFilesUnchanged(t *testing.T, s *chkSetup, first map[string]string) {
+	t.Helper()
+
+	for f, want := range first {
+		if got := readFile(t, s.dir, f); got != want {
+			t.Errorf("%s changed between two renders:\n%s\n---\n%s", f, want, got)
+		}
+	}
+}
+
 // Scenario "Repeated render is identical": two runs on identical inputs write byte-identical artifacts and
 // manifests, and the manifest records the view, the paths and the digests.
 func TestRenderViewsRepeatedRenderIsIdentical(t *testing.T) {
@@ -80,18 +103,16 @@ func TestRenderViewsRepeatedRenderIsIdentical(t *testing.T) {
 
 	s := viewsSetup(t, twoViews())
 
-	if res := s.run(t, "render", "--views"); res.Code != 0 {
+	res := s.run(t, "render", "--views")
+	if res.Code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
-	} else if !strings.Contains(res.Stderr, "view written: "+viewAPath+".manifest.json") {
+	}
+
+	if !strings.Contains(res.Stderr, "view written: "+viewAPath+".manifest.json") {
 		t.Errorf("stderr = %q", res.Stderr)
 	}
 
-	files := []string{viewAPath, viewAPath + ".manifest.json", viewBPath, viewBPath + ".manifest.json"}
-	first := map[string]string{}
-
-	for _, f := range files {
-		first[f] = readFile(t, s.dir, f)
-	}
+	first := readViewFiles(t, s)
 
 	if !strings.Contains(first[viewAPath], `container gu_payments_system "view-a"`) {
 		t.Errorf("the Structurizr view is not named with the view ID:\n%s", first[viewAPath])
@@ -105,11 +126,7 @@ func TestRenderViewsRepeatedRenderIsIdentical(t *testing.T) {
 		t.Fatalf("second render: exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
 
-	for _, f := range files {
-		if got := readFile(t, s.dir, f); got != first[f] {
-			t.Errorf("%s changed between two renders:\n%s\n---\n%s", f, first[f], got)
-		}
-	}
+	assertViewFilesUnchanged(t, s, first)
 
 	if exists(s.dir, "docs/arch/payments.md.manifest.json") {
 		t.Error("an authored view got a manifest")

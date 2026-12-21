@@ -32,15 +32,10 @@ var dslClassStatus = map[conformance.Classification]relStatus{
 	conformance.ClassUnknown:       statusUnknown,
 }
 
-func findingFingerprints(run *RunView, from, to string) ([]string, bool) {
-	var (
-		fps    []string
-		active bool
-	)
-
+func findingFingerprints(run *RunView, ends dslEnds) (fps []string, active bool) {
 	for i := range run.Findings {
 		f := &run.Findings[i]
-		if f.Source.ArchitectureID != from || f.Target.ArchitectureID != to {
+		if f.Source.ArchitectureID != ends.from || f.Target.ArchitectureID != ends.to {
 			continue
 		}
 
@@ -59,8 +54,8 @@ func dslDispositionActive(disposition exceptions.Disposition) bool {
 }
 
 // reconciledStatus gives the status of the reconciliation entry of a relationship; no entry is declared-only.
-func reconciledStatus(run *RunView, from, target string) relStatus {
-	idx := slices.IndexFunc(run.Reconciliation, func(r conformance.ReconciliationEntry) bool { return r.From == from && r.To == target })
+func reconciledStatus(run *RunView, ends dslEnds) relStatus {
+	idx := slices.IndexFunc(run.Reconciliation, func(r conformance.ReconciliationEntry) bool { return r.From == ends.from && r.To == ends.to })
 	if idx < 0 {
 		return statusDeclaredOnly
 	}
@@ -74,7 +69,7 @@ func reconciledStatus(run *RunView, from, target string) relStatus {
 
 // relationshipStatus gives the status of a relationship. In committed mode it reads the reconciliation
 // classification only: no finding, so no disposition, waiver, or expiry (design D6).
-func relationshipStatus(from, target string, run *RunView, committed bool) (status relStatus, fingerprints []string) {
+func relationshipStatus(ends dslEnds, run *RunView, committed bool) (status relStatus, fingerprints []string) {
 	if run == nil {
 		return statusDeclaredOnly, nil
 	}
@@ -84,23 +79,23 @@ func relationshipStatus(from, target string, run *RunView, committed bool) (stat
 	if !committed {
 		var active bool
 
-		fps, active = findingFingerprints(run, from, target)
+		fps, active = findingFingerprints(run, ends)
 		if active {
 			return statusViolating, fps
 		}
 	}
 
-	return reconciledStatus(run, from, target), fps
+	return reconciledStatus(run, ends), fps
 }
 
-func (m *dslModel) isAncestor(a, b string) bool {
-	child := m.byID[b]
+func (m *dslModel) isAncestor(ends dslEnds) bool {
+	child := m.byID[ends.to]
 	if child == nil {
 		return false
 	}
 
 	for p := child.Parent; p != ""; {
-		if p == a {
+		if p == ends.from {
 			return true
 		}
 
@@ -116,13 +111,13 @@ func (m *dslModel) isAncestor(a, b string) bool {
 }
 
 // hasBoth is true when both IDs are elements of the DSL.
-func (m *dslModel) hasBoth(a, b string) bool {
-	return m.byID[a] != nil && m.byID[b] != nil
+func (m *dslModel) hasBoth(ends dslEnds) bool {
+	return m.byID[ends.from] != nil && m.byID[ends.to] != nil
 }
 
 // isNested is true when one of the elements contains the other.
-func (m *dslModel) isNested(a, b string) bool {
-	return m.isAncestor(a, b) || m.isAncestor(b, a)
+func (m *dslModel) isNested(ends dslEnds) bool {
+	return m.isAncestor(ends) || m.isAncestor(dslEnds{from: ends.to, to: ends.from})
 }
 
 // declaredEnds gives the pairs of elements that a relationship declaration joins.
@@ -156,11 +151,11 @@ func (m *dslModel) declaredRelationships(model *intent.ArchitectureModel) []rel 
 		decl := &sorted[i]
 
 		for _, pair := range declaredEnds(decl) {
-			if !m.hasBoth(pair.from, pair.to) {
+			if !m.hasBoth(pair) {
 				continue
 			}
 
-			status, fps := relationshipStatus(pair.from, pair.to, m.run, m.committed)
+			status, fps := relationshipStatus(pair, m.run, m.committed)
 			rels = append(rels, rel{
 				id: decl.ID, from: pair.from, to: pair.to, description: decl.Description, protocol: decl.Protocol,
 				status: status, findings: fps,
@@ -177,14 +172,16 @@ func (m *dslModel) isObservedOnly(rec *conformance.ReconciliationEntry) bool {
 		return false
 	}
 
-	return m.hasBoth(rec.From, rec.To) && !m.isNested(rec.From, rec.To)
+	ends := dslEnds{from: rec.From, to: rec.To}
+
+	return m.hasBoth(ends) && !m.isNested(ends)
 }
 
 // observedRel makes the relationship of an observed-only reconciliation entry.
 func (m *dslModel) observedRel(rec *conformance.ReconciliationEntry) rel {
 	var fps []string
 	if !m.committed {
-		fps, _ = findingFingerprints(m.run, rec.From, rec.To)
+		fps, _ = findingFingerprints(m.run, dslEnds{from: rec.From, to: rec.To})
 	}
 
 	kinds := make([]string, len(rec.ObservedKinds))

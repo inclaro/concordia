@@ -121,6 +121,16 @@ func classificationOfKind(k observation.CanonicalEdgeKind) kindClassification {
 	}
 }
 
+func requireKindsClassified(t *testing.T, label string, kinds []observation.CanonicalEdgeKind, want kindClassification) {
+	t.Helper()
+
+	for _, k := range kinds {
+		if classificationOfKind(k) != want {
+			t.Errorf("%s kind %s is classified wrongly", label, k)
+		}
+	}
+}
+
 func TestCodeAndInfrastructureKinds(t *testing.T) {
 	code := observation.CodeKinds()
 	infra := observation.InfrastructureKinds()
@@ -129,18 +139,8 @@ func TestCodeAndInfrastructureKinds(t *testing.T) {
 		t.Fatalf("code kinds = %d, infrastructure kinds = %d, want 21 and 29", len(code), len(infra))
 	}
 
-	for _, k := range code {
-		if classificationOfKind(k) != (kindClassification{code: true, canonical: true}) {
-			t.Errorf("code kind %s is classified wrongly", k)
-		}
-	}
-
-	for _, k := range infra {
-		if classificationOfKind(k) != (kindClassification{infrastructure: true, canonical: true}) {
-			t.Errorf("infrastructure kind %s is classified wrongly", k)
-		}
-	}
-
+	requireKindsClassified(t, "code", code, kindClassification{code: true, canonical: true})
+	requireKindsClassified(t, "infrastructure", infra, kindClassification{infrastructure: true, canonical: true})
 	requireNamedCodeKinds(t)
 	requireNeitherCodeNorInfrastructureKinds(t)
 
@@ -345,6 +345,27 @@ func fullEdge() *observation.EvidenceEdge {
 	}
 }
 
+func requireRawEvidenceKeys(t *testing.T, raw map[string]any, data []byte) {
+	t.Helper()
+
+	for _, key := range optionalEvidenceKeys {
+		if _, ok := raw[key]; !ok {
+			t.Errorf("JSON has no key %q: %s", key, data)
+		}
+	}
+}
+
+func requireRawDimensions(t *testing.T, raw map[string]any, data []byte) {
+	t.Helper()
+
+	wantDimensions := map[string]string{"role": "parsed-source-fact", "resolution": "exact", "integrity": "verified", "confidence": "syntactic"}
+	for key, want := range wantDimensions {
+		if raw[key] != want {
+			t.Errorf("dimension values are wrong: %s", data)
+		}
+	}
+}
+
 func TestEvidenceEdgeJSONRoundTrip(t *testing.T) {
 	edge := fullEdge()
 
@@ -355,18 +376,8 @@ func TestEvidenceEdgeJSONRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, key := range optionalEvidenceKeys {
-		if _, ok := raw[key]; !ok {
-			t.Errorf("JSON has no key %q: %s", key, data)
-		}
-	}
-
-	wantDimensions := map[string]string{"role": "parsed-source-fact", "resolution": "exact", "integrity": "verified", "confidence": "syntactic"}
-	for key, want := range wantDimensions {
-		if raw[key] != want {
-			t.Errorf("dimension values are wrong: %s", data)
-		}
-	}
+	requireRawEvidenceKeys(t, raw, data)
+	requireRawDimensions(t, raw, data)
 
 	back := unmarshalEdgeOrFail(t, data)
 	if !reflect.DeepEqual(&back, edge) {

@@ -50,6 +50,17 @@ type chunk struct {
 	source string
 }
 
+type docRef struct {
+	location string
+	number   int
+}
+
+type diagSpec struct {
+	code     string
+	detail   string
+	location string
+}
+
 // splitDocuments cuts a YAML stream at the separator lines and keeps the Helm `# Source:` comment of each part.
 func splitDocuments(text string) []chunk {
 	var (
@@ -85,8 +96,8 @@ func splitDocuments(text string) []chunk {
 	return out
 }
 
-func isBlankDocument(text string) bool {
-	for _, line := range strings.Split(text, "\n") {
+func (c chunk) isBlank() bool {
+	for _, line := range strings.Split(c.text, "\n") {
 		t := strings.TrimSpace(line)
 		if t != "" && !strings.HasPrefix(t, "#") {
 			return false
@@ -103,7 +114,7 @@ func (b *builder) add(src input) {
 	b.redactions = append(b.redactions, records...)
 
 	for i, c := range splitDocuments(redacted) {
-		if isBlankDocument(c.text) {
+		if c.isBlank() {
 			continue
 		}
 
@@ -114,12 +125,16 @@ func (b *builder) add(src input) {
 
 		value, problems := yamlparse.Parse([]byte(c.text))
 		if len(problems) > 0 {
-			b.gap(GapUnparseableDocument, fmt.Sprintf("document %d: %s", i+1, describeProblem(problems[0])), location)
+			b.addGap(assurance.Gap{
+				Kind:   GapUnparseableDocument,
+				Detail: fmt.Sprintf("document %d: %s", i+1, describeProblem(problems[0])),
+				Path:   location,
+			})
 
 			continue
 		}
 
-		b.addValue(value, location, i+1)
+		b.addValue(value, docRef{location: location, number: i + 1})
 	}
 }
 
@@ -131,21 +146,25 @@ func describeProblem(p yamlparse.Problem) string {
 	return p.Message
 }
 
-func (b *builder) addValue(value any, location string, number int) {
+func (b *builder) addValue(value any, ref docRef) {
+	if value == nil {
+		return
+	}
+
 	doc := asMap(value)
 	if doc == nil {
-		if value != nil {
-			b.gap(GapUnparseableDocument, fmt.Sprintf("document %d is not a mapping", number), location)
-		}
+		b.addGap(assurance.Gap{
+			Kind:   GapUnparseableDocument,
+			Detail: fmt.Sprintf("document %d is not a mapping", ref.number),
+			Path:   ref.location,
+		})
 
 		return
 	}
 
 	// A List holds several objects.
 	if items := listItems(doc); items != nil {
-		for _, item := range items {
-			b.addValue(item, location, number)
-		}
+		b.addList(items, ref)
 
 		return
 	}
@@ -153,12 +172,22 @@ func (b *builder) addValue(value any, location string, number int) {
 	b.documents++
 
 	if !hasKindAndName(doc) {
-		b.gap(GapInvalidResource, fmt.Sprintf("document %d has no kind or no metadata.name", number), location)
+		b.addGap(assurance.Gap{
+			Kind:   GapInvalidResource,
+			Detail: fmt.Sprintf("document %d has no kind or no metadata.name", ref.number),
+			Path:   ref.location,
+		})
 
 		return
 	}
 
-	b.addResource(doc, location, number)
+	b.addResource(doc, ref)
+}
+
+func (b *builder) addList(items []any, ref docRef) {
+	for _, item := range items {
+		b.addValue(item, ref)
+	}
 }
 
 // listItems gives the objects of a `kind: *List` document, or nil when the document is not a list.
@@ -176,16 +205,20 @@ func hasKindAndName(doc map[string]any) bool {
 }
 
 // addResource reads one valid resource document and keeps it with its canonical JSON and digest.
-func (b *builder) addResource(doc map[string]any, location string, number int) {
+func (b *builder) addResource(doc map[string]any, ref docRef) {
 	dctx := b.ctx
-	dctx.location = location
+	dctx.location = ref.location
 
 	res, occs, gaps := readDocument(doc, &dctx)
 	b.gaps = append(b.gaps, gaps...)
 
 	canonical, err := canonjson.Marshal(doc)
 	if err != nil {
-		b.gap(GapUnparseableDocument, fmt.Sprintf("document %d cannot be written as JSON: %v", number, err), location)
+		b.addGap(assurance.Gap{
+			Kind:   GapUnparseableDocument,
+			Detail: fmt.Sprintf("document %d cannot be written as JSON: %v", ref.number, err),
+			Path:   ref.location,
+		})
 
 		return
 	}
@@ -194,28 +227,31 @@ func (b *builder) addResource(doc map[string]any, location string, number int) {
 	b.entries = append(b.entries, entry{resource: res, occurrences: occs, canonical: canonical})
 }
 
-func (b *builder) gap(kind, detail, location string) {
-	b.gaps = append(b.gaps, assurance.Gap{Kind: kind, Detail: detail, Path: location})
+func (b *builder) addGap(g assurance.Gap) {
+	b.gaps = append(b.gaps, g)
 }
 
-func (b *builder) warn(code, detail, location string) {
-	b.diagnostics = append(b.diagnostics, newDiagnostic(code, detail, location))
+func (b *builder) addDiagnostic(spec diagSpec) {
+	b.diagnostics = append(b.diagnostics, newDiagnostic(spec))
 }
 
-func newDiagnostic(code, detail, location string) diag.Diagnostic {
+func newDiagnostic(spec diagSpec) diag.Diagnostic {
 	var opts []diag.Option
-	if location != "" {
-		opts = append(opts, diag.WithSource(diag.Source{URI: location}))
+	if spec.location != "" {
+		opts = append(opts, diag.WithSource(diag.Source{URI: spec.location}))
 	}
 
-	return diag.New(code, diag.Detail(detail), opts...)
+	return diag.New(spec.code, diag.Detail(spec.detail), opts...)
 }
 
 // finish settles identities, resolves selections, and computes the output digest and the coverage. The caller sets
 // the result header (environment, tool, renderer, confinement, input digest) before or after.
 func (b *builder) finish(res *Result, limits Limits) {
 	if limits.MaxResources > 0 && b.documents > limits.MaxResources {
-		b.fail(res, "resource-limit", fmt.Sprintf("the render has %d resources, above the limit of %d", b.documents, limits.MaxResources))
+		b.fail(res, assurance.Gap{
+			Kind:   "resource-limit",
+			Detail: fmt.Sprintf("the render has %d resources, above the limit of %d", b.documents, limits.MaxResources),
+		})
 
 		return
 	}
@@ -234,8 +270,12 @@ func (b *builder) finish(res *Result, limits Limits) {
 
 	for _, c := range conflicts {
 		detail := fmt.Sprintf("%d documents have the identity %s", len(c.Locations), c.ID)
-		b.gap(GapDuplicateIdentity, detail, c.Locations[0])
-		b.warn(diag.PRV007, detail+" ("+strings.Join(dedupe(c.Locations), ", ")+")", c.Locations[0])
+		b.addGap(assurance.Gap{Kind: GapDuplicateIdentity, Detail: detail, Path: c.Locations[0]})
+		b.addDiagnostic(diagSpec{
+			code:     diag.PRV007,
+			detail:   detail + " (" + strings.Join(dedupe(c.Locations), ", ") + ")",
+			location: c.Locations[0],
+		})
 	}
 
 	for i := range kept {
@@ -273,7 +313,7 @@ func gapDiagnostics(gaps []assurance.Gap) []diag.Diagnostic {
 	for _, g := range gaps {
 		switch g.Kind {
 		case GapUnparseableImage, GapUnsupportedSelector, GapUnparseableDocument, GapInvalidResource:
-			out = append(out, newDiagnostic(diag.PRV005, g.Kind+": "+g.Detail, g.Path))
+			out = append(out, newDiagnostic(diagSpec{code: diag.PRV005, detail: g.Kind + ": " + g.Detail, location: g.Path}))
 		}
 	}
 
@@ -291,17 +331,21 @@ func coverageOfGaps(gaps []assurance.Gap) assurance.Coverage {
 // fail marks the source as failed: no resource set is kept, so a partial set is never used as complete evidence.
 // A kind adds a gap and a detail adds a CO-PRV-005 warning; both may be empty when the findings that caused the
 // failure are recorded already.
-func (b *builder) fail(res *Result, kind, detail string) {
+func (b *builder) fail(res *Result, reason assurance.Gap) {
 	res.Coverage = assurance.CoverageFailed
 	res.OutputDigest = ""
 	res.Resources, res.Occurrences, res.Selections = nil, nil, nil
 
-	if kind != "" {
-		b.gaps = append(b.gaps, assurance.Gap{Kind: kind, Detail: detail})
+	if reason.Kind != "" {
+		b.gaps = append(b.gaps, assurance.Gap{Kind: reason.Kind, Detail: reason.Detail})
 	}
 
-	if detail != "" {
-		b.diagnostics = append(b.diagnostics, newDiagnostic(diag.PRV005, fmt.Sprintf("environment %s (%s): %s", res.Environment, res.Path, detail), res.Path))
+	if reason.Detail != "" {
+		b.diagnostics = append(b.diagnostics, newDiagnostic(diagSpec{
+			code:     diag.PRV005,
+			detail:   fmt.Sprintf("environment %s (%s): %s", res.Environment, res.Path, reason.Detail),
+			location: res.Path,
+		}))
 	}
 
 	b.seal(res)
@@ -391,9 +435,9 @@ func isOutsideChart(rest string) bool {
 }
 
 // newResult makes the header of a result.
-func newResult(env, cluster, tool, srcPath string) *Result {
+func newResult(opts *Options) *Result {
 	return &Result{
-		Environment: env, Cluster: cluster, Tool: tool, Path: srcPath,
+		Environment: opts.Source.Environment, Cluster: opts.Cluster, Tool: opts.Source.Tool, Path: opts.Source.Path,
 		Level: deployment.LevelRenderedOrEvaluated, Confinement: ConfinementNone,
 	}
 }
@@ -405,13 +449,13 @@ func (b *builder) recordFindings(res *Result, findings []finding) bool {
 
 	for _, f := range findings {
 		b.gaps = append(b.gaps, f.Gap)
-		b.warn(findingCode(f.Kind), f.Kind+": "+f.Detail, f.Path)
+		b.addDiagnostic(diagSpec{code: f.diagnosticCode(), detail: f.Kind + ": " + f.Detail, location: f.Path})
 
 		blocked = blocked || f.Blocking
 	}
 
 	if blocked {
-		b.fail(res, "", fmt.Sprintf("environment %s (%s) was not rendered", res.Environment, res.Path))
+		b.fail(res, assurance.Gap{Detail: fmt.Sprintf("environment %s (%s) was not rendered", res.Environment, res.Path)})
 	}
 
 	return blocked
@@ -420,10 +464,10 @@ func (b *builder) recordFindings(res *Result, findings []finding) bool {
 // sourceFailed is recordFindings for findings that are all blocking.
 func (b *builder) sourceFailed(res *Result, findings []finding) { b.recordFindings(res, findings) }
 
-// findingCode gives the diagnostic of a finding: embedded commands, remote includes, and ignored requests are
+// diagnosticCode gives the diagnostic of a finding: embedded commands, remote includes, and ignored requests are
 // CO-PRV-006; a source that cannot be read is a failed render.
-func findingCode(kind string) string {
-	switch kind {
+func (f finding) diagnosticCode() string {
+	switch f.Kind {
 	case GapRemoteBase, GapRemoteChartRepo, GapUnvendoredDependency, GapExecGenerator, GapKRMFunction, GapHelmInflation, GapPostRenderer:
 		return diag.PRV006
 	default:

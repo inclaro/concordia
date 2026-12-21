@@ -31,9 +31,9 @@ func TestFindingFingerprintsSurviveBodyEditsAndRenames(t *testing.T) {
 	base := a12World(t, a12Before).evaluate()
 
 	renamed := newWorld(t, "docs/adr/archive/0003-moved.md", adr7Path)
-	renamed.addADR("1", "docs/adr/archive/0003-moved.md", "ADR-3", "ADR-0003: A new title after a body edit", "accepted", "Accepted")
-	renamed.addADR("2", adr7Path, "ADR-7", "ADR-0007: Managed database", "accepted", "Accepted")
-	renamed.supersede("2", "1")
+	renamed.addADR(&testADR{id: "1", path: "docs/adr/archive/0003-moved.md", adrID: "ADR-3", title: "ADR-0003: A new title after a body edit", status: "accepted", statusText: "Accepted"})
+	renamed.addADR(&testADR{id: "2", path: adr7Path, adrID: "ADR-7", title: "ADR-0007: Managed database", status: "accepted", statusText: "Accepted"})
+	renamed.supersede(testSupersede{newID: "2", oldID: "1"})
 	renamed.register = a12Before
 
 	got := renamed.evaluate()
@@ -51,7 +51,7 @@ func TestFindingFingerprintChangesWithTheReason(t *testing.T) {
 	t.Parallel()
 
 	proposed := newWorld(t, adr3Path)
-	proposed.addADR("1", adr3Path, "ADR-3", "ADR-0003: Orders", "proposed", "Proposed")
+	proposed.addADR(&testADR{id: "1", path: adr3Path, adrID: "ADR-3", title: "ADR-0003: Orders", status: "proposed", statusText: "Proposed"})
 	proposed.register = a12Before
 
 	superseded := a12World(t, a12Before)
@@ -137,30 +137,37 @@ func TestFindingFingerprintGoldenVectors(t *testing.T) {
 	t.Parallel()
 
 	seen := map[string]bool{}
+	vectors := loadGoldenFingerprintVectors(t)
 
-	for _, v := range loadGoldenFingerprintVectors(t) {
-		if !strings.HasPrefix(v.Input.RuleID, "GOV-ADR-") {
-			continue
-		}
-
-		reason, ok := adrVectorReason(v.Input.Kind, v.Input.Path)
-		if !ok {
-			t.Errorf("vector %+v is not an ADR vector", v)
-
-			continue
-		}
-
-		seen[reason] = true
-
-		if got := adr.FindingFingerprint(v.Input.RuleID, v.Input.Source, strings.Split(v.Input.Target, ","), reason); got != v.Result {
-			t.Errorf("%s %s: got %s, want %s", v.Input.RuleID, reason, got, v.Result)
-		}
+	for i := range vectors {
+		checkGoldenADRVector(t, &vectors[i], seen)
 	}
 
 	for _, reason := range adr.Reasons {
 		if !seen[string(reason)] {
 			t.Errorf("no golden vector for the reason %s", reason)
 		}
+	}
+}
+
+func checkGoldenADRVector(t *testing.T, v *goldenFingerprintVector, seen map[string]bool) {
+	t.Helper()
+
+	if !strings.HasPrefix(v.Input.RuleID, "GOV-ADR-") {
+		return
+	}
+
+	reason, ok := adrVectorReason(v.Input.Kind, v.Input.Path)
+	if !ok {
+		t.Errorf("vector %+v is not an ADR vector", v)
+
+		return
+	}
+
+	seen[reason] = true
+
+	if got := adr.FindingFingerprint(v.Input.RuleID, v.Input.Source, strings.Split(v.Input.Target, ","), reason); got != v.Result {
+		t.Errorf("%s %s: got %s, want %s", v.Input.RuleID, reason, got, v.Result)
 	}
 }
 
@@ -235,7 +242,7 @@ func assertIndexOnlyFindingLocation(t *testing.T) {
 	t.Helper()
 
 	idx := newWorld(t) // the decision is indexed but not tracked
-	idx.addADR("1", adr3Path, "ADR-3", "ADR-0003: Orders", "accepted", "Accepted")
+	idx.addADR(&testADR{id: "1", path: adr3Path, adrID: "ADR-3", title: "ADR-0003: Orders", status: "accepted", statusText: "Accepted"})
 	idx.register = a12Before
 
 	only := findingsOf(idx.evaluate(), adr.RulePresence)

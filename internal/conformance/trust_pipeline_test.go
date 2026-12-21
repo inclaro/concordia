@@ -65,48 +65,74 @@ func TestRunWithoutTrustHasNoTrustKey(t *testing.T) {
 	}
 }
 
-func TestCrossingsInResults(t *testing.T) {
-	t.Parallel()
+type trustResultsTree struct {
+	SchemaVersion string `json:"schemaVersion"`
+	Trust         struct {
+		Crossings []map[string]any `json:"crossings"`
+	} `json:"trust"`
+}
 
-	s := trustSetup(t, map[string]any{"zone": "internet", "account": "a1"})
-	run := s.mustCheck(t, nil)
-	text := canonicalOf(t, run)
+func parseTrustResults(t *testing.T, text []byte) trustResultsTree {
+	t.Helper()
 
 	if errs := conformance.ValidateResultJSON(text); len(errs) > 0 {
 		t.Fatalf("results.json does not validate: %v", errs)
 	}
 
-	var tree struct {
-		SchemaVersion string `json:"schemaVersion"`
-		Trust         struct {
-			Crossings []map[string]any `json:"crossings"`
-		} `json:"trust"`
-	}
+	var tree trustResultsTree
 	if err := json.Unmarshal(text, &tree); err != nil {
 		t.Fatal(err)
 	}
+
+	return tree
+}
+
+func crossingsByDimension(crossings []map[string]any, flow string) map[string]map[string]any {
+	byDimension := map[string]map[string]any{}
+
+	for _, c := range crossings {
+		if dimension, _ := c["dimension"].(string); c["flow"] == flow {
+			byDimension[dimension] = c
+		}
+	}
+
+	return byDimension
+}
+
+func assertZoneCrossing(t *testing.T, zone map[string]any) {
+	t.Helper()
+
+	want := map[string]string{
+		"state": "crossing", "from": "internet", "to": "internal",
+		"direction": "internet → internal", "classification": "restricted",
+	}
+
+	for key, val := range want {
+		if zone[key] != val {
+			t.Errorf("zone = %+v", zone)
+
+			return
+		}
+	}
+}
+
+func TestCrossingsInResults(t *testing.T) {
+	t.Parallel()
+
+	s := trustSetup(t, map[string]any{"zone": "internet", "account": "a1"})
+	tree := parseTrustResults(t, canonicalOf(t, s.mustCheck(t, nil)))
 
 	// Scenario: Crossings in results (the schema version stays 1.1).
 	if tree.SchemaVersion != "1.1" {
 		t.Errorf("schemaVersion = %s", tree.SchemaVersion)
 	}
 
-	byDimension := map[string]map[string]any{}
-
-	for _, c := range tree.Trust.Crossings {
-		if dimension, _ := c["dimension"].(string); c["flow"] == "billing-to-fulfillment" {
-			byDimension[dimension] = c
-		}
-	}
-
+	byDimension := crossingsByDimension(tree.Trust.Crossings, "billing-to-fulfillment")
 	if len(byDimension) != 5 {
 		t.Fatalf("crossings = %+v", tree.Trust.Crossings)
 	}
 
-	zone := byDimension["zone"]
-	if zone["state"] != "crossing" || zone["from"] != "internet" || zone["to"] != "internal" || zone["direction"] != "internet → internal" || zone["classification"] != "restricted" {
-		t.Errorf("zone = %+v", zone)
-	}
+	assertZoneCrossing(t, byDimension["zone"])
 
 	if byDimension["account"]["state"] != "crossing" || byDimension["region"]["state"] != "unknown" {
 		t.Errorf("account = %+v, region = %+v", byDimension["account"], byDimension["region"])
@@ -147,33 +173,34 @@ func TestUndeclaredDimensionFailsTheCheckWithExit2(t *testing.T) {
 	}
 }
 
+func hashWorkspaceFiles(t *testing.T, dir string, files []string) map[string]string {
+	t.Helper()
+
+	out := map[string]string{}
+
+	for _, f := range files {
+		data, err := os.ReadFile(filepath.Join(dir, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out[f] = digest.OfBytes(data)
+	}
+
+	return out
+}
+
 func TestCheckDoesNotWriteTheModelOrBindingFiles(t *testing.T) {
 	t.Parallel()
 
 	s := trustSetup(t, map[string]any{"zone": "internet"})
 	files := []string{"architecture/a.calm.json", "bindings/concordia.bindings.yaml", "concordia.yaml"}
-
-	sum := func() map[string]string {
-		out := map[string]string{}
-
-		for _, f := range files {
-			data, err := os.ReadFile(filepath.Join(s.dir, f))
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			out[f] = digest.OfBytes(data)
-		}
-
-		return out
-	}
-
-	before := sum()
+	before := hashWorkspaceFiles(t, s.dir, files)
 
 	s.mustCheck(t, nil)
 
 	// Scenario: Check does not write the model.
-	for f, h := range sum() {
+	for f, h := range hashWorkspaceFiles(t, s.dir, files) {
 		if before[f] != h {
 			t.Errorf("%s changed during check", f)
 		}

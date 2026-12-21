@@ -177,7 +177,11 @@ func TestASRPRV001ReportsOneFindingForEachOccurrenceThatIsNotPass(t *testing.T) 
 
 	// The environment that has no rendered source cannot be traced at all: its own unknown, never a pass.
 	staging := provFindingsIn(run, "ASR-PRV-001", "staging")
-	if len(staging) != 1 || staging[0].Reason != conformance.ReasonRenderedEvidenceMissing || staging[0].Occurrence != "" {
+	if len(staging) != 1 {
+		t.Fatalf("staging findings = %+v", staging)
+	}
+
+	if staging[0].Reason != conformance.ReasonRenderedEvidenceMissing || staging[0].Occurrence != "" {
 		t.Errorf("staging findings = %+v", staging)
 	}
 }

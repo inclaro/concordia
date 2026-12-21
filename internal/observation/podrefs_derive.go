@@ -342,7 +342,7 @@ func (d *podRefDeriver) buildEdge(target *workloadDocEnv, ref *reference, kind C
 	edge.SourceLabel = labelResource
 	edge.TargetLabel = labelResource
 	edge.Environment = target.env
-	edge.Properties = map[string]string{"ref": ref.mode}
+	edge.Properties = map[string]string{propRef: ref.mode}
 	edge.Derivation = &Derivation{Rule: PodTemplateRefRule, Version: PodTemplateRefRuleVersion, Inputs: []string{fromID}}
 
 	if target.doc.path != "" {
@@ -356,7 +356,7 @@ func (d *podRefDeriver) ensureWorkloadNode(target *workloadDocEnv) string {
 	doc := target.doc
 	wantNS := cleanNamespace(doc.namespace)
 
-	for _, r := range d.crosser.provider.resources(doc.path, doc.kind, doc.name, target.env) {
+	for _, r := range d.crosser.provider.resources(doc, target.env) {
 		if cleanNamespace(r.namespace) == wantNS && len(r.ids) > 0 {
 			return r.ids[0]
 		}

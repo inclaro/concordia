@@ -38,52 +38,88 @@ func qualityRows(run *conformance.Run) []string {
 		return nil
 	}
 
-	var rows []string
+	rows := qualityScenarioRows(report.Quality)
+	rows = append(rows, qualityAreaRows(report.QualityAreas)...)
 
-	for i := range report.Quality {
-		entry := &report.Quality[i]
+	return sanitized(rows)
+}
+
+func qualityScenarioRows(entries []conformance.QualityEntry) []string {
+	rows := make([]string, 0, len(entries))
+
+	for i := range entries {
+		entry := &entries[i]
 
 		rows = append(rows, fmt.Sprintf("  %s (%s, %s, %s): %s",
 			entry.Scenario, entry.Mode, entry.Enforcement, entry.Area, verdictWithReason(entry.Verdict, entry.Reason)))
+		rows = append(rows, qualityLinkRows(entry)...)
+	}
 
-		for _, link := range entry.Links {
-			if link.Status != "active" {
-				rows = append(rows, fmt.Sprintf("    %s: decision %s is %s", entry.Scenario, link.Canonical, linkText(&link)))
-			}
+	return rows
+}
+
+func qualityLinkRows(entry *conformance.QualityEntry) []string {
+	var rows []string
+
+	for _, link := range entry.Links {
+		if link.Status != "active" {
+			rows = append(rows, fmt.Sprintf("    %s: decision %s is %s", entry.Scenario, link.Canonical, linkText(&link)))
 		}
 	}
 
-	var covered, uncovered, open []string
+	return rows
+}
 
-	for i := range report.QualityAreas {
-		area := &report.QualityAreas[i]
+type qualityCoverage struct {
+	covered   []string
+	uncovered []string
+}
 
-		switch {
-		case len(area.Scenarios) > 0:
-			covered = append(covered, area.Area+" "+strings.ReplaceAll(area.Verdict, "-", " "))
-		case area.Required:
-			uncovered = append(uncovered, area.Area+" (required: "+strings.ReplaceAll(area.Verdict, "-", " ")+")")
-		default:
-			uncovered = append(uncovered, area.Area)
+func (c *qualityCoverage) add(area *conformance.QualityAreaEntry) {
+	switch {
+	case len(area.Scenarios) > 0:
+		c.covered = append(c.covered, area.Area+" "+strings.ReplaceAll(area.Verdict, "-", " "))
+	case area.Required:
+		c.uncovered = append(c.uncovered, area.Area+" (required: "+strings.ReplaceAll(area.Verdict, "-", " ")+")")
+	default:
+		c.uncovered = append(c.uncovered, area.Area)
+	}
+}
+
+func qualityAreaRows(areas []conformance.QualityAreaEntry) []string {
+	var (
+		coverage qualityCoverage
+		open     []string
+	)
+
+	for i := range areas {
+		area := &areas[i]
+		coverage.add(area)
+		open = appendOpenFindings(open, area)
+	}
+
+	var rows []string
+
+	if len(coverage.covered) > 0 {
+		rows = append(rows, "  Areas with a scenario: "+strings.Join(coverage.covered, ", "))
+	}
+
+	if len(coverage.uncovered) > 0 {
+		rows = append(rows, "  Areas without a scenario: "+strings.Join(coverage.uncovered, ", "))
+	}
+
+	return append(rows, open...)
+}
+
+func appendOpenFindings(open []string, area *conformance.QualityAreaEntry) []string {
+	for i := range area.Findings {
+		finding := &area.Findings[i]
+		if finding.Status == "open" {
+			open = append(open, fmt.Sprintf("  Open %s %s next to %s: %s", finding.Type, finding.ID, area.Area, finding.Statement))
 		}
-
-		for i := range area.Findings {
-			finding := &area.Findings[i]
-			if finding.Status == "open" {
-				open = append(open, fmt.Sprintf("  Open %s %s next to %s: %s", finding.Type, finding.ID, area.Area, finding.Statement))
-			}
-		}
 	}
 
-	if len(covered) > 0 {
-		rows = append(rows, "  Areas with a scenario: "+strings.Join(covered, ", "))
-	}
-
-	if len(uncovered) > 0 {
-		rows = append(rows, "  Areas without a scenario: "+strings.Join(uncovered, ", "))
-	}
-
-	return sanitized(append(rows, open...))
+	return open
 }
 
 // linkText says what an addressedBy link that does not count as active tells.

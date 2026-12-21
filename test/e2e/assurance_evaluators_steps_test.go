@@ -231,7 +231,7 @@ func asrEvVerifyFailedRun(t *testing.T, run *asrEvCheckRun) {
 	containsAll(t, run.out, "obligation-violation", entry.at("statementDigest").str())
 
 	dir, paths := run.r.bundleFiles()
-	requireStatementInBundle(t, dir, paths, entry.at("statementDigest").str(), "sha256:"+strings.Repeat("c", 64))
+	requireStatementInBundle(t, dir, paths, bundleStatementWant{digest: entry.at("statementDigest").str(), subject: "sha256:" + strings.Repeat("c", 64)})
 }
 
 func asrEvVerifyDifferentRevision(t *testing.T, run *asrEvCheckRun) {

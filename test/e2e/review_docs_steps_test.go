@@ -9,15 +9,20 @@ import (
 	"testing"
 )
 
+type rvDocExpect struct {
+	what     string
+	wantCode int
+}
+
 // rvParseDoc reads the results of a check that ran with its own flags and wants the exit code.
-func rvParseDoc(t *testing.T, res cliResult, wantCode int, what string) *rvDoc {
+func rvParseDoc(t *testing.T, res cliResult, want rvDocExpect) *rvDoc {
 	t.Helper()
 
 	doc := new(rvDoc)
 
 	err := json.Unmarshal([]byte(res.stdout), doc)
-	if err != nil || res.code != wantCode {
-		t.Fatalf("%s: exit %d, want %d: %v %s", what, res.code, wantCode, err, res.stderr)
+	if err != nil || res.code != want.wantCode {
+		t.Fatalf("%s: exit %d, want %d: %v %s", want.what, res.code, want.wantCode, err, res.stderr)
 	}
 
 	return doc
@@ -38,13 +43,19 @@ func rvWrote(res cliResult, parts ...string) bool {
 	return true
 }
 
-// rvWantParts reports each part that the text lacks. what names the text in the message.
-func rvWantParts(t *testing.T, what, text string, parts ...string) {
+type rvTextExpect struct {
+	what  string
+	text  string
+	parts []string
+}
+
+// rvWantParts reports each part that the text lacks.
+func rvWantParts(t *testing.T, want rvTextExpect) {
 	t.Helper()
 
-	for _, part := range parts {
-		if !strings.Contains(text, part) {
-			t.Errorf("%s lacks %q:\n%s", what, part, text)
+	for _, part := range want.parts {
+		if !strings.Contains(want.text, part) {
+			t.Errorf("%s lacks %q:\n%s", want.what, part, want.text)
 		}
 	}
 }
@@ -95,13 +106,21 @@ func rvDocsRefusals(r *repo) {
 	r.wantNoFile(rvEdgeRecord)
 }
 
-// rvDocsRejectedDecision: `--decision rejected` writes a rejection to the path that `--path` names.
-func rvDocsRejectedDecision(r *repo, digest string) {
+// rvDocsProtectedFlow tracks the repository, confirmed subject digest, and approval record through the protected-review flow.
+type rvDocsProtectedFlow struct {
+	r      *repo
+	digest string
+	record string
+}
+
+// rejectedDecision: `--decision rejected` writes a rejection to the path that `--path` names.
+func (f *rvDocsProtectedFlow) rejectedDecision() {
+	r := f.r
 	r.t.Helper()
 
 	rejected := "assessments/approvals/ASM-EDGE-rejected.yaml"
 
-	res := r.approve(nil, "--confirm-subject", digest, "--decision", "rejected", "--path", rejected)
+	res := r.approve(nil, "--confirm-subject", f.digest, "--decision", "rejected", "--path", rejected)
 	if !rvWrote(res, "approval written: "+rejected) {
 		r.t.Fatalf("approve --decision rejected (%d): %s", res.code, res.output())
 	}
@@ -113,36 +132,40 @@ func rvDocsRejectedDecision(r *repo, digest string) {
 	r.rvRemoveFile(rejected)
 }
 
-// rvDocsApproveRecord writes the approval with `--expires` and `--condition` and gives the text of the record.
-func rvDocsApproveRecord(r *repo, digest string) string {
+// approveRecord writes the approval with `--expires` and `--condition` and records its text on the flow.
+func (f *rvDocsProtectedFlow) approveRecord() {
+	r := f.r
 	r.t.Helper()
 
-	res := r.approve(nil, "--confirm-subject", digest, "--expires", "2027-01-31", "--condition", "a new public route is added")
+	res := r.approve(nil, "--confirm-subject", f.digest, "--expires", "2027-01-31", "--condition", "a new public route is added")
 	if !rvWrote(res, "approval written: "+rvEdgeRecord, "Record digest: sha256:", "merge it into the anchor branch") {
 		r.t.Fatalf("approve (%d): %s", res.code, res.output())
 	}
 
-	record := r.read(rvEdgeRecord)
-	rvWantParts(r.t, "the record", record, "expiresAt: \"2027-02-01T00:00:00Z\"", "a new public route is added", "authority: "+rvAuthority, "decision: approved")
-
-	return record
+	f.record = r.read(rvEdgeRecord)
+	rvWantParts(r.t, rvTextExpect{
+		what:  "the record",
+		text:  f.record,
+		parts: []string{`expiresAt: "2027-02-01T00:00:00Z"`, "a new public route is added", "authority: " + rvAuthority, "decision: approved"},
+	})
 }
 
-// rvDocsNoOverwrite: a record is never overwritten; a file that exists is refused, and a second decision takes the next number.
-func rvDocsNoOverwrite(r *repo, digest, record string) {
+// noOverwrite: a record is never overwritten; a file that exists is refused, and a second decision takes the next number.
+func (f *rvDocsProtectedFlow) noOverwrite() {
+	r := f.r
 	r.t.Helper()
 
-	r.refused(r.approve(nil, "--confirm-subject", digest, "--path", rvEdgeRecord), "CO-ASM-005", "approve over an existing record")
+	r.refused(r.approve(nil, "--confirm-subject", f.digest, "--path", rvEdgeRecord), "CO-ASM-005", "approve over an existing record")
 
 	const second = "assessments/approvals/ASM-EDGE-v1-2.yaml"
 
-	if res := r.approve(nil, "--confirm-subject", digest); !rvWrote(res, "approval written: "+second) {
+	if res := r.approve(nil, "--confirm-subject", f.digest); !rvWrote(res, "approval written: "+second) {
 		r.t.Fatalf("a second approve (%d): %s", res.code, res.output())
 	}
 
 	r.rvRemoveFile(second)
 
-	if r.read(rvEdgeRecord) != record {
+	if r.read(rvEdgeRecord) != f.record {
 		r.t.Error("the record was overwritten")
 	}
 }
@@ -169,7 +192,11 @@ func rvDocsRecordOnlyInCandidate(r *repo) {
 func rvDocsApprovalOnAnchor(r *repo) {
 	r.t.Helper()
 
-	r.pullRequest("approve-asm-edge", "docs: approve ASM-EDGE v1", rvEdgeFile, rvEdgeRecord)
+	r.pullRequest(rvPullRequest{
+		branch:  "approve-asm-edge",
+		message: "docs: approve ASM-EDGE v1",
+		files:   []string{rvEdgeFile, rvEdgeRecord},
+	})
 
 	current := r.check(0)
 	a := current.assessment(r.t, "ASM-EDGE")
@@ -180,7 +207,7 @@ func rvDocsApprovalOnAnchor(r *repo) {
 	}
 
 	status := r.cli(rvEnv(), "assessment", "status", "--json")
-	if status.code != 0 || !rvStateIsCurrent(status.stdout) {
+	if status.code != 0 || !rvStateIsCurrent(status) {
 		r.t.Errorf("assessment status --json (%d): %s", status.code, status.output())
 	}
 }
@@ -190,9 +217,9 @@ func rvProtectedApproval(a *rvAssessment) bool {
 	return rvVerifiedApproval(a, "protected-review") && a.Approval.ID == "ASM-EDGE-v1-1"
 }
 
-// rvStateIsCurrent tells whether the JSON text of `assessment status` shows the state current.
-func rvStateIsCurrent(text string) bool {
-	return strings.Contains(text, `"state":"current"`) || strings.Contains(text, `"state": "current"`)
+// rvStateIsCurrent tells whether the JSON output of `assessment status` shows the state current.
+func rvStateIsCurrent(status cliResult) bool {
+	return strings.Contains(status.stdout, `"state":"current"`) || strings.Contains(status.stdout, `"state": "current"`)
 }
 
 // rvDocsRevocation: the first run prints the approval and its digest and writes nothing (exit 2), the second writes the
@@ -219,7 +246,11 @@ func rvDocsRevocation(r *repo) {
 
 	r.commit("docs: revoke ASM-EDGE-v1-1 in the candidate")
 
-	r.pullRequest("revoke-asm-edge", "docs: revoke ASM-EDGE-v1-1", rvEdgeRevoke)
+	r.pullRequest(rvPullRequest{
+		branch:  "revoke-asm-edge",
+		message: "docs: revoke ASM-EDGE-v1-1",
+		files:   []string{rvEdgeRevoke},
+	})
 
 	revoked := r.check(1)
 	revoked.assessment(r.t, "ASM-EDGE").want(r.t, "revoked", "revoked")
@@ -233,6 +264,7 @@ type rvDocsNotCountedCase struct {
 	name      string
 	reason    string
 	path      string
+	record    string
 }
 
 // rvDocsNotCountedCases are the reasons of the table.
@@ -251,23 +283,22 @@ func rvDocsNotCountedCases() []rvDocsNotCountedCase {
 	}
 }
 
-// rvDocsEdited applies an optional edit to a text.
-func rvDocsEdited(edit func(string) string, text string) string {
-	if edit == nil {
-		return text
+func (c *rvDocsNotCountedCase) anchorRecord() string {
+	if c.anchor == nil {
+		return c.record
 	}
 
-	return edit(text)
+	return c.anchor(c.record)
 }
 
 // rvDocsCheckNotCounted runs one case of the table: the record is changed and the assessment shows the reason.
-func rvDocsCheckNotCounted(t *testing.T, record string, c rvDocsNotCountedCase) {
+func rvDocsCheckNotCounted(t *testing.T, c *rvDocsNotCountedCase) {
 	t.Helper()
 
 	r := newRvRepo(t, &rvSpec{name: "docs-" + c.name, docs: []string{"ASM-EDGE"}, required: []rvRequired{{id: "edge", assessment: "ASM-EDGE"}}})
 
-	onAnchor := rvDocsEdited(c.anchor, record)
-	r.toAnchor("docs: a record that Concordia does not count", map[string]string{c.path: onAnchor})
+	onAnchor := c.anchorRecord()
+	r.toAnchor(anchorCommit{message: "docs: a record that Concordia does not count", files: map[string]string{c.path: onAnchor}})
 
 	if c.candidate != nil {
 		r.write(c.path, c.candidate(onAnchor))
@@ -299,25 +330,24 @@ func (f *rvDocsSignedFlow) env() []string {
 	return rvEnv(f.cosign...)
 }
 
-// approveAs signs an approval of the reviewer and wants exit 0.
-func (f *rvDocsSignedFlow) approveAs(reviewer, what string) {
-	f.r.t.Helper()
-
-	res := f.r.cli(f.env(), "assessment", "approve", "ASM-EDGE", "--reviewer", reviewer, "--confirm-subject", f.digest, "--sign")
-	if res.code != 0 {
-		f.r.t.Fatalf("%s (%d): %s", what, res.code, res.output())
-	}
-}
-
 // refusals: a missing cosign is CO-WRK-014 (exit 5); signing with --offline, keyless or with a key, is CO-WRK-016 (exit 6).
 func (f *rvDocsSignedFlow) refusals() {
 	r := f.r
 	r.t.Helper()
 
-	r.refused2(r.approve([]string{"COSIGN=", "PATH=" + rvPathWithout(r.t)}, "--confirm-subject", f.digest, "--sign"), 5, "CO-WRK-014", "approve --sign without cosign")
-	r.refused2(r.approve([]string{"COSIGN=" + filepath.Join(r.t.TempDir(), "no-cosign")}, "--confirm-subject", f.digest, "--sign"), 5, "CO-REP-003", "approve --sign with a COSIGN path that cannot start")
+	r.refused2(
+		r.approve([]string{"COSIGN=", "PATH=" + rvPathWithout(r.t)}, "--confirm-subject", f.digest, "--sign"),
+		rvRefusalWant{code: 5, diagCode: "CO-WRK-014", what: "approve --sign without cosign"},
+	)
+	r.refused2(
+		r.approve([]string{"COSIGN=" + filepath.Join(r.t.TempDir(), "no-cosign")}, "--confirm-subject", f.digest, "--sign"),
+		rvRefusalWant{code: 5, diagCode: "CO-REP-003", what: "approve --sign with a COSIGN path that cannot start"},
+	)
 	r.wantNoFile(rvEdgeRecord + ".sigstore.json")
-	r.refused2(r.cli(f.env(), "--offline", "assessment", "approve", "ASM-EDGE", "--reviewer", rvReviewer, "--confirm-subject", f.digest, "--sign"), 6, "CO-WRK-016", "approve --sign --offline")
+	r.refused2(
+		r.cli(f.env(), "--offline", "assessment", "approve", "ASM-EDGE", "--reviewer", rvReviewer, "--confirm-subject", f.digest, "--sign"),
+		rvRefusalWant{code: 6, diagCode: "CO-WRK-016", what: "approve --sign --offline"},
+	)
 }
 
 // signedRecord: the signed record travels with the candidate; no second merge is needed.
@@ -330,7 +360,7 @@ func (f *rvDocsSignedFlow) signedRecord() {
 		r.t.Fatalf("approve --sign (%d): %s", res.code, res.output())
 	}
 
-	doc := r.checkWith(0, f.env())
+	doc := r.checkWith(rvCheckOpts{wantCode: 0, env: f.env()})
 	a := doc.assessment(r.t, "ASM-EDGE")
 	a.want(r.t, "current")
 
@@ -346,7 +376,7 @@ func (f *rvDocsSignedFlow) offline() {
 	r.t.Helper()
 
 	res := r.cli(f.env(), "--offline", "--format", "json", "check")
-	offline := rvParseDoc(r.t, res, 4, "check --offline")
+	offline := rvParseDoc(r.t, res, rvDocExpect{wantCode: 4, what: "check --offline"})
 	a := offline.assessment(r.t, "ASM-EDGE")
 
 	unknown := a.UnknownReason == "verification-unavailable" && offline.verdict("REV-APR-001") == "unknown"
@@ -365,7 +395,7 @@ func (f *rvDocsSignedFlow) withoutBundle() {
 
 	r.rvRemoveFile(bundle)
 
-	unsigned := r.checkWith(1, f.env())
+	unsigned := r.checkWith(rvCheckOpts{wantCode: 1, env: f.env()})
 	if a := unsigned.assessment(r.t, "ASM-EDGE"); !rvNotAppliedIs(a, "not-signed") {
 		r.t.Errorf("without the bundle: notApplied = %v, want not-signed", a.NotApplied)
 	}
@@ -380,9 +410,13 @@ func (f *rvDocsSignedFlow) otherSigner() {
 
 	r.rvRemoveFile(rvEdgeRecord)
 	r.rvRemoveFile(rvEdgeRecord + ".sigstore.json")
-	f.approveAs("bob@example.com", "approve --sign as bob")
 
-	other := r.checkWith(1, f.env())
+	res := r.cli(f.env(), "assessment", "approve", "ASM-EDGE", "--reviewer", "bob@example.com", "--confirm-subject", f.digest, "--sign")
+	if res.code != 0 {
+		r.t.Fatalf("approve --sign as bob (%d): %s", res.code, res.output())
+	}
+
+	other := r.checkWith(rvCheckOpts{wantCode: 1, env: f.env()})
 	if a := other.assessment(r.t, "ASM-EDGE"); !rvNotAppliedIs(a, "signer-not-listed") {
 		r.t.Errorf("a reviewer that no signer matches: notApplied = %v, want signer-not-listed", a.NotApplied)
 	}

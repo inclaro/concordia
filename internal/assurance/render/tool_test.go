@@ -7,7 +7,6 @@ import (
 
 	"github.com/inclaro/concordia/internal/assurance/render"
 	"github.com/inclaro/concordia/internal/assurance/renderer"
-	"github.com/inclaro/concordia/internal/diag"
 )
 
 func TestResolveRendererWithMatchingPin(t *testing.T) {
@@ -16,7 +15,9 @@ func TestResolveRendererWithMatchingPin(t *testing.T) {
 	exe, pin := fakeRenderer(t, "echo unused")
 	run := &recorder{}
 
-	got, id, err := render.ResolveRenderer(context.Background(), run.run, locator(map[string]string{"helm": exe}), "helm", render.Pins{"helm": pin})
+	req := &render.ResolveRequest{Run: run.run, Locate: locator(map[string]string{"helm": exe}), Tool: "helm", Pins: render.Pins{"helm": pin}}
+
+	got, id, err := render.ResolveRenderer(context.Background(), req)
 	if err != nil {
 		t.Fatalf("ResolveRenderer: %v", err)
 	}
@@ -33,8 +34,9 @@ func TestResolveRendererWithMatchingPin(t *testing.T) {
 	// A pin without the `v` and without the `sha256:` prefix, in upper case, still matches.
 	pin.Version = "4.3.0"
 	pin.SHA256 = strings.ToUpper(strings.TrimPrefix(pin.SHA256, "sha256:"))
+	req.Pins = render.Pins{"helm": pin}
 
-	if _, _, err := render.ResolveRenderer(context.Background(), run.run, locator(map[string]string{"helm": exe}), "helm", render.Pins{"helm": pin}); err != nil {
+	if _, _, err := render.ResolveRenderer(context.Background(), req); err != nil {
 		t.Errorf("a pin in another spelling: %v", err)
 	}
 }
@@ -59,10 +61,10 @@ func assertRendererNotStarted(t *testing.T, exe string, pins render.Pins) {
 
 	run := &recorder{}
 
-	_, _, err := render.ResolveRenderer(context.Background(), run.run, locator(map[string]string{"helm": exe}), "helm", pins)
-	if de := diagError(t, err); de.Diagnostic.Code != diag.PRV003 || de.ExitCode != diag.Toolchain {
-		t.Errorf("error = %v", err)
-	}
+	_, _, err := render.ResolveRenderer(context.Background(), &render.ResolveRequest{
+		Run: run.run, Locate: locator(map[string]string{"helm": exe}), Tool: "helm", Pins: pins,
+	})
+	expectToolchainPRV003(t, err)
 
 	if len(run.calls) != 0 {
 		t.Errorf("renderer was started before its digest was trusted: %v", run.calls)
@@ -98,38 +100,41 @@ func TestResolveRendererToolchainErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, _, err := render.ResolveRenderer(context.Background(), nil, tc.locate, "helm", tc.pins)
-
-			de := diagError(t, err)
-			if de.Diagnostic.Code != diag.PRV003 || de.ExitCode != diag.Toolchain {
-				t.Fatalf("got %s exit %d, want CO-PRV-003 exit 5", de.Diagnostic.Code, de.ExitCode)
-			}
-
-			for _, w := range tc.want {
-				if !strings.Contains(de.Diagnostic.Message, w) {
-					t.Errorf("message %q does not contain %q", de.Diagnostic.Message, w)
-				}
-			}
+			_, _, err := render.ResolveRenderer(context.Background(), &render.ResolveRequest{
+				Locate: tc.locate, Tool: "helm", Pins: tc.pins,
+			})
+			assertToolchainErrorContains(t, err, tc.want)
 		})
+	}
+}
+
+func assertToolchainErrorContains(t *testing.T, err error, want []string) {
+	t.Helper()
+
+	d := expectToolchainPRV003(t, err)
+
+	for _, w := range want {
+		if !strings.Contains(d.Message, w) {
+			t.Errorf("message %q does not contain %q", d.Message, w)
+		}
 	}
 }
 
 func TestIdentifyReadsRealToolVersion(t *testing.T) {
 	t.Parallel()
 
-	exe := realTool(t, "helm")
-	if exe == "" {
-		t.Skip("helm is not installed")
-	}
-
-	id, err := renderer.Identify(context.Background(), nil, "helm", exe)
-	if err != nil {
-		t.Fatalf("Identify: %v", err)
-	}
-
-	if !strings.HasPrefix(id.Version, "v") || !strings.HasPrefix(id.SHA256, "sha256:") || len(id.SHA256) != len("sha256:")+64 {
+	_, id := requireRealHelm(t)
+	if !isWellFormedIdentity(id) {
 		t.Errorf("identity = %+v", id)
 	}
+}
+
+func isWellFormedIdentity(id renderer.Identity) bool {
+	if !strings.HasPrefix(id.Version, "v") {
+		return false
+	}
+
+	return strings.HasPrefix(id.SHA256, "sha256:") && len(id.SHA256) == len("sha256:")+64
 }
 
 func TestRenderStopsWithoutPin(t *testing.T) {
@@ -143,15 +148,22 @@ func TestRenderStopsWithoutPin(t *testing.T) {
 		Run: run.run, Locate: locator(map[string]string{"helm": exe}),
 	})
 
-	if de := diagError(t, err); de.Diagnostic.Code != diag.PRV003 || de.ExitCode != diag.Toolchain {
-		t.Errorf("error = %v", err)
-	}
-
-	if res.Renderer != nil || len(res.Resources) != 0 || res.OutputDigest != "" {
-		t.Errorf("no rendered evidence from a renderer that failed its pin: %+v", res)
-	}
+	expectToolchainPRV003(t, err)
+	assertNoRenderedEvidence(t, res)
 
 	if len(run.renders()) != 0 {
 		t.Errorf("the renderer rendered: %v", run.renders())
+	}
+}
+
+func assertNoRenderedEvidence(t *testing.T, res *render.Result) {
+	t.Helper()
+
+	if res.Renderer != nil {
+		t.Errorf("no rendered evidence from a renderer that failed its pin: %+v", res)
+	}
+
+	if len(res.Resources) != 0 || res.OutputDigest != "" {
+		t.Errorf("no rendered evidence from a renderer that failed its pin: %+v", res)
 	}
 }

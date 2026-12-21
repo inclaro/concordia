@@ -29,6 +29,16 @@ const (
 	lowControl = 0x20
 )
 
+var stringEscapes = map[rune]string{
+	'"':  `\"`,
+	'\\': `\\`,
+	'\b': `\b`,
+	'\f': `\f`,
+	'\n': `\n`,
+	'\r': `\r`,
+	'\t': `\t`,
+}
+
 // SortedKeys gives the keys of a map, ordered by UTF-16 code units.
 func SortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
@@ -269,31 +279,28 @@ func writeString(out *bytes.Buffer, s string) {
 	out.WriteByte('"')
 
 	for _, char := range s {
-		switch {
-		case char == '"':
-			out.WriteString(`\"`)
-		case char == '\\':
-			out.WriteString(`\\`)
-		case char == '\b':
-			out.WriteString(`\b`)
-		case char == '\f':
-			out.WriteString(`\f`)
-		case char == '\n':
-			out.WriteString(`\n`)
-		case char == '\r':
-			out.WriteString(`\r`)
-		case char == '\t':
-			out.WriteString(`\t`)
-		case char < lowControl:
-			out.WriteString(`\u00`)
-			out.WriteByte(hexDigits[char>>4])
-			out.WriteByte(hexDigits[char&0xF])
-		default:
-			out.WriteRune(char)
-		}
+		writeStringRune(out, char)
 	}
 
 	out.WriteByte('"')
+}
+
+func writeStringRune(out *bytes.Buffer, char rune) {
+	if esc, ok := stringEscapes[char]; ok {
+		out.WriteString(esc)
+
+		return
+	}
+
+	if char < lowControl {
+		out.WriteString(`\u00`)
+		out.WriteByte(hexDigits[char>>4])
+		out.WriteByte(hexDigits[char&0xF])
+
+		return
+	}
+
+	out.WriteRune(char)
 }
 
 // CompareUTF16 compares two strings in UTF-16 code unit order, as the

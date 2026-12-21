@@ -108,13 +108,20 @@ func (s seenTraceFields) noteSubject(t *testing.T, subject map[string]any) {
 	}
 }
 
-// requireDocumentedKind checks one kind of object: every documented field shows in the output and in the docs, and
-// every field of the output is documented.
-func requireDocumentedKind(t *testing.T, kind string, documented []string, seen map[string]bool, docs string) {
+type traceFieldDocChecker struct {
+	seen seenTraceFields
+	docs string
+}
+
+// requireKind checks one kind of object: every documented field shows in the output and in the docs, and every field
+// of the output is documented.
+func (c *traceFieldDocChecker) requireKind(t *testing.T, kind string, documented []string) {
 	t.Helper()
 
+	seen := c.seen[kind]
+
 	for _, field := range documented {
-		requireDocumentedField(t, kind, field, seen[field], docs)
+		c.requireField(t, kind, field)
 	}
 
 	for field := range seen {
@@ -124,14 +131,14 @@ func requireDocumentedKind(t *testing.T, kind string, documented []string, seen 
 	}
 }
 
-func requireDocumentedField(t *testing.T, kind, field string, inOutput bool, docs string) {
+func (c *traceFieldDocChecker) requireField(t *testing.T, kind, field string) {
 	t.Helper()
 
-	if !inOutput && !slices.Contains(optionalTraceFields, field) {
+	if !c.seen[kind][field] && !slices.Contains(optionalTraceFields, field) {
 		t.Errorf("documented %s field %q is not in the output", kind, field)
 	}
 
-	if !strings.Contains(docs, "`"+field+"`") {
+	if !strings.Contains(c.docs, "`"+field+"`") {
 		t.Errorf("docs/reference/results.md does not document %q", field)
 	}
 }
@@ -151,14 +158,15 @@ func TestDeploymentTraceDocumentedFieldsExist(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	docs := string(mustRead(t, "../../docs/reference/results.md"))
-
 	// Every field that the output has is documented, and every documented field of an object shows in the output.
-	seen := seenTraceFields{}
-	seen.noteSection(t, section)
+	checker := &traceFieldDocChecker{
+		seen: seenTraceFields{},
+		docs: string(mustRead(t, "../../docs/reference/results.md")),
+	}
+	checker.seen.noteSection(t, section)
 
 	for kind, fields := range documentedTraceFields {
-		requireDocumentedKind(t, kind, fields, seen[kind], docs)
+		checker.requireKind(t, kind, fields)
 	}
 
 	if _, err = os.Stat("../../docs/reference/results.md"); err != nil {

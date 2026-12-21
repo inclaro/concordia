@@ -51,7 +51,14 @@ func (r *repo) subject() string {
 		r.t.Fatalf("approve printed no subject digest:\n%s", res.stdout)
 	}
 
-	rvWantParts(r.t, "the subject", res.stdout, "Assessment ASM-EDGE@v1", "Digest contract: review-digest/1", "capability profile: cbm-0.12.1", "Dependencies (1):", "runtime-identity", "Assumptions: 0, evidence: 0")
+	rvWantParts(r.t, rvTextExpect{
+		what: "the subject",
+		text: res.stdout,
+		parts: []string{
+			"Assessment ASM-EDGE@v1", "Digest contract: review-digest/1", "capability profile: cbm-0.12.1",
+			"Dependencies (1):", "runtime-identity", "Assumptions: 0, evidence: 0",
+		},
+	})
 
 	return m[1]
 }
@@ -64,16 +71,22 @@ func (r *repo) wantNoFile(rel string) {
 	}
 }
 
+type rvPullRequest struct {
+	branch  string
+	message string
+	files   []string
+}
+
 // pullRequest simulates the pull request of step 3: a branch from `origin/main` with the files of the candidate, merged
 // into main by a fast-forward push (the review on the forge is not part of Concordia), then the candidate is rebuilt
 // on the anchor (step 4).
-func (r *repo) pullRequest(branch, message string, files ...string) {
+func (r *repo) pullRequest(pr rvPullRequest) {
 	r.t.Helper()
 
-	r.git("switch", "-q", "-c", branch, "origin/main")
-	r.git(append([]string{"checkout", "candidate", "--"}, files...)...)
-	r.commitAll(message)
-	r.git("push", "-q", "origin", branch+":main")
+	r.git("switch", "-q", "-c", pr.branch, "origin/main")
+	r.git(append([]string{"checkout", "candidate", "--"}, pr.files...)...)
+	r.commitAll(pr.message)
+	r.git("push", "-q", "origin", pr.branch+":main")
 	r.git("switch", "-q", "candidate")
 	r.git("fetch", "-q", "origin")
 	r.git("merge", "-q", "--no-edit", "origin/main")
@@ -97,13 +110,11 @@ func TestReviewDocsProtectedReviewFlow(t *testing.T) {
 
 	// Step 1: look at the subject. Step 2: write the record with the digest that was read; `--expires`, `--condition`,
 	// and `--decision rejected` as documented.
-	digest := r.subject()
+	flow := &rvDocsProtectedFlow{r: r, digest: r.subject()}
+	flow.rejectedDecision()
+	flow.approveRecord()
+	flow.noOverwrite()
 
-	rvDocsRejectedDecision(r, digest)
-
-	record := rvDocsApproveRecord(r, digest)
-
-	rvDocsNoOverwrite(r, digest, record)
 	rvDocsRecordOnlyInCandidate(r)
 	rvDocsApprovalOnAnchor(r)
 	rvDocsRevocation(r)
@@ -121,10 +132,12 @@ func TestReviewDocsRecordsNotCounted(t *testing.T) {
 	}
 
 	for _, c := range rvDocsNotCountedCases() {
+		c.record = string(record)
+
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 
-			rvDocsCheckNotCounted(t, string(record), c)
+			rvDocsCheckNotCounted(t, &c)
 		})
 	}
 }
@@ -148,12 +161,18 @@ func TestReviewDocsSignedFlow(t *testing.T) {
 	flow.otherSigner()
 }
 
+type rvRefusalWant struct {
+	diagCode string
+	what     string
+	code     int
+}
+
 // refused2 wants the exit code and the diagnostic.
-func (r *repo) refused2(res cliResult, code int, diagCode, what string) {
+func (r *repo) refused2(res cliResult, want rvRefusalWant) {
 	r.t.Helper()
 
-	if res.code != code || !strings.Contains(res.stderr, diagCode) {
-		r.t.Errorf("%s: exit %d, want %d with %s: %s", what, res.code, code, diagCode, res.output())
+	if res.code != want.code || !strings.Contains(res.stderr, want.diagCode) {
+		r.t.Errorf("%s: exit %d, want %d with %s: %s", want.what, res.code, want.code, want.diagCode, res.output())
 	}
 }
 

@@ -69,89 +69,135 @@ type AreaCoverage struct {
 // whatever its status and whatever the scenarios of the other areas say: a passing `performance` scenario does not
 // close an open tradeoff that lowers `modifiability`. Findings never change an area verdict.
 func Coverage(set *Set, results map[string]Result, required []string) []AreaCoverage {
-	rows := make([]AreaCoverage, len(Areas))
+	rows := initAreaRows(required)
 
-	for i, area := range Areas {
-		rows[i] = AreaCoverage{
-			Area: area, Required: slices.Contains(required, area), Scenarios: []AreaScenario{}, Findings: []AreaFinding{},
-		}
-	}
-
-	rowOf := func(area string) *AreaCoverage {
-		if i := slices.Index(Areas, area); i >= 0 {
-			return &rows[i]
-		}
-
-		return nil
-	}
-
-	for _, scenario := range set.Scenarios {
-		row := rowOf(scenario.Area)
-		if row == nil {
-			continue
-		}
-
-		verdict := VerdictUnknown
-		if res, ok := results[scenario.ID]; ok {
-			verdict = res.Verdict
-		}
-
-		row.Scenarios = append(row.Scenarios, AreaScenario{ID: scenario.ID, Mode: scenario.Mode, Verdict: verdict})
-	}
-
-	for _, f := range set.Findings {
-		entry := AreaFinding{
-			ID: f.ID, Type: f.Type, Status: f.Status, Statement: f.Statement, Owner: f.Owner, Scenarios: slices.Clone(f.Scenarios),
-		}
-
-		for _, area := range findingAreas(set, f) {
-			if row := rowOf(area); row != nil {
-				row.Findings = append(row.Findings, entry)
-			}
-		}
-	}
+	populateAreaScenarios(rows, set.Scenarios, results)
+	populateAreaFindings(rows, set)
 
 	for i := range rows {
-		row := &rows[i]
-
-		slices.SortStableFunc(row.Scenarios, func(a, b AreaScenario) int { return canonjson.CompareUTF16(a.ID, b.ID) })
-		slices.SortStableFunc(row.Findings, func(a, b AreaFinding) int { return canonjson.CompareUTF16(a.ID, b.ID) })
-
-		row.Verdict, row.Detail = areaVerdict(row)
+		finalizeAreaRow(&rows[i])
 	}
 
 	return rows
 }
 
+func initAreaRows(required []string) []AreaCoverage {
+	rows := make([]AreaCoverage, len(Areas))
+
+	for i, area := range Areas {
+		rows[i] = AreaCoverage{
+			Area:      area,
+			Required:  slices.Contains(required, area),
+			Scenarios: []AreaScenario{},
+			Findings:  []AreaFinding{},
+		}
+	}
+
+	return rows
+}
+
+func areaRow(rows []AreaCoverage, area string) *AreaCoverage {
+	if i := slices.Index(Areas, area); i >= 0 {
+		return &rows[i]
+	}
+
+	return nil
+}
+
+func populateAreaScenarios(rows []AreaCoverage, scenarios []*Scenario, results map[string]Result) {
+	for _, scenario := range scenarios {
+		row := areaRow(rows, scenario.Area)
+		if row == nil {
+			continue
+		}
+
+		row.Scenarios = append(row.Scenarios, AreaScenario{
+			ID:      scenario.ID,
+			Mode:    scenario.Mode,
+			Verdict: scenarioVerdict(scenario.ID, results),
+		})
+	}
+}
+
+func scenarioVerdict(id string, results map[string]Result) Verdict {
+	if res, ok := results[id]; ok {
+		return res.Verdict
+	}
+
+	return VerdictUnknown
+}
+
+func populateAreaFindings(rows []AreaCoverage, set *Set) {
+	for _, f := range set.Findings {
+		entry := AreaFinding{
+			ID:        f.ID,
+			Type:      f.Type,
+			Status:    f.Status,
+			Statement: f.Statement,
+			Owner:     f.Owner,
+			Scenarios: slices.Clone(f.Scenarios),
+		}
+
+		addFindingToAreas(rows, &entry, findingAreas(set, f))
+	}
+}
+
+func addFindingToAreas(rows []AreaCoverage, entry *AreaFinding, areas []string) {
+	for _, area := range areas {
+		if row := areaRow(rows, area); row != nil {
+			row.Findings = append(row.Findings, *entry)
+		}
+	}
+}
+
+func finalizeAreaRow(row *AreaCoverage) {
+	slices.SortStableFunc(row.Scenarios, func(a, b AreaScenario) int { return canonjson.CompareUTF16(a.ID, b.ID) })
+	slices.SortStableFunc(row.Findings, func(a, b AreaFinding) int { return canonjson.CompareUTF16(a.ID, b.ID) })
+
+	row.Verdict, row.Detail = areaVerdict(row)
+}
+
 // areaVerdict is the worst verdict of the scenarios of an area, or the verdict of an area without a scenario.
 func areaVerdict(row *AreaCoverage) (verdict AreaVerdict, detail string) {
 	if len(row.Scenarios) == 0 {
-		if row.Required {
-			return AreaViolation, DetailRequiredAreaNoScenario
-		}
-
-		return AreaNoScenario, ""
+		return emptyAreaVerdict(row.Required)
 	}
 
+	return verdictToArea(worstScenarioVerdict(row.Scenarios)), ""
+}
+
+func emptyAreaVerdict(required bool) (verdict AreaVerdict, detail string) {
+	if required {
+		return AreaViolation, DetailRequiredAreaNoScenario
+	}
+
+	return AreaNoScenario, ""
+}
+
+func worstScenarioVerdict(scenarios []AreaScenario) Verdict {
 	worst := VerdictPass
 
-	for _, scenario := range row.Scenarios {
+	for _, scenario := range scenarios {
 		if scenario.Verdict.severity() > worst.severity() {
 			worst = scenario.Verdict
 		}
 	}
 
-	switch worst {
+	return worst
+}
+
+func verdictToArea(v Verdict) AreaVerdict {
+	switch v {
 	case VerdictPass:
-		return AreaPass, ""
+		return AreaPass
 	case VerdictViolation:
-		return AreaViolation, ""
+		return AreaViolation
 	case VerdictError:
-		return AreaError, ""
+		return AreaError
 	case VerdictUnknown, VerdictNotApplicable:
 	}
 
-	return AreaUnknown, ""
+	return AreaUnknown
 }
 
 // findingAreas gives the areas that a finding concerns.

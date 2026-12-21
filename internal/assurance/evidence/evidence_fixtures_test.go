@@ -49,7 +49,7 @@ func copyAs(t *testing.T, root, rel, dest string) {
 func bare(t *testing.T, predicate map[string]any) []byte {
 	t.Helper()
 
-	return bareStatement(t, statement.PredicateWorkloadObservation, predicate, "aa")
+	return bareStatement(t, statementSpec{predicateType: statement.PredicateWorkloadObservation, predicate: predicate, subjectDigest: "aa"})
 }
 
 // digestOf is the digest of a file.

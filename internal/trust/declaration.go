@@ -28,51 +28,69 @@ func (d Declaration) Value(dimension string) string {
 // cannot tell which one is meant; the dropped names (sorted, "classification" for
 // the classification) are the second result. Equal values merge silently.
 func Merge(declarations ...Declaration) (merged Declaration, conflicts []string) {
-	values := map[string]string{}
-	dropped := map[string]bool{}
-	class := ""
-	classDropped := false
-
-	for _, decl := range declarations {
-		for name, value := range decl.Dimensions {
-			if value == "" {
-				continue
-			}
-
-			if prior, seen := values[name]; seen && prior != value {
-				dropped[name] = true
-			}
-
-			values[name] = value
-		}
-
-		switch {
-		case decl.Classification == "":
-		case class != "" && class != decl.Classification:
-			classDropped = true
-		default:
-			class = decl.Classification
-		}
+	merger := declarationMerger{
+		values:  map[string]string{},
+		dropped: map[string]bool{},
 	}
 
-	for name := range dropped {
-		delete(values, name)
+	for _, decl := range declarations {
+		merger.addDimensions(decl.Dimensions)
+		merger.addClassification(decl)
+	}
+
+	return merger.finish()
+}
+
+type declarationMerger struct {
+	values       map[string]string
+	dropped      map[string]bool
+	class        string
+	classDropped bool
+}
+
+func (m *declarationMerger) addDimensions(dims map[string]string) {
+	for name, value := range dims {
+		if value == "" {
+			continue
+		}
+
+		if prior, seen := m.values[name]; seen && prior != value {
+			m.dropped[name] = true
+		}
+
+		m.values[name] = value
+	}
+}
+
+func (m *declarationMerger) addClassification(decl Declaration) {
+	switch {
+	case decl.Classification == "":
+	case m.class != "" && m.class != decl.Classification:
+		m.classDropped = true
+	default:
+		m.class = decl.Classification
+	}
+}
+
+func (m *declarationMerger) finish() (merged Declaration, conflicts []string) {
+	for name := range m.dropped {
+		delete(m.values, name)
 		conflicts = append(conflicts, name)
 	}
 
 	sort.Strings(conflicts)
 
-	if classDropped {
-		class = ""
+	if m.classDropped {
+		m.class = ""
 
 		conflicts = append(conflicts, "classification")
 	}
 
-	if len(values) > 0 {
-		merged.Dimensions = values
+	if len(m.values) > 0 {
+		merged.Dimensions = m.values
 	}
 
-	merged.Classification = class
+	merged.Classification = m.class
 
 	return merged, conflicts
 }

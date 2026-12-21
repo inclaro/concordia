@@ -270,73 +270,94 @@ func (a *Authorities) VerifySet(ctx context.Context, set *Set) (Verified, error)
 }
 
 // VerifySet verifies the approvals and the revocations of the set with the verifier.
-func VerifySet(ctx context.Context, v Verifier, set *Set) (Verified, error) { //nolint:gocognit // one loop over each record kind; the bookkeeping is in the closure.
-	out := Verified{
-		Approvals: []*Approval{}, Revocations: []*Revocation{}, Results: []Verification{}, Diagnostics: []diag.Diagnostic{},
+func VerifySet(ctx context.Context, v Verifier, set *Set) (Verified, error) {
+	runner := setVerifier{
+		verifier: v,
+		seen:     map[string]bool{},
+		out: Verified{
+			Approvals: []*Approval{}, Revocations: []*Revocation{}, Results: []Verification{}, Diagnostics: []diag.Diagnostic{},
+		},
 	}
 
-	seen := map[string]bool{}
-
-	record := func(rec Record, id string) (VerifyResult, error) {
-		res, err := v.Verify(ctx, rec)
-		if err != nil {
-			return res, err
-		}
-
-		out.Results = append(out.Results, Verification{
-			RecordID: id, Kind: rec.Kind, Applied: res.Applied, Mechanism: res.Mechanism, Authority: res.Authority,
-			Signer: res.Signer, Reason: reasonOf(&res), Detail: res.Detail,
-		})
-
-		if res.Unknown != nil && out.Unknown == nil {
-			out.Unknown = res.Unknown
-		}
-
-		if res.Diagnostic != nil {
-			key := diag.FormatDiagnostic(*res.Diagnostic)
-			if !seen[key] {
-				seen[key] = true
-
-				out.Diagnostics = append(out.Diagnostics, *res.Diagnostic)
-			}
-		}
-
-		return res, nil
+	var err error
+	if runner.out.Approvals, err = verifyRecords(ctx, &runner, set.Approvals, ApprovalRecord); err != nil {
+		return runner.out, err
 	}
 
-	for _, ap := range set.Approvals {
-		res, err := record(ApprovalRecord(ap), ap.ID)
-		if err != nil {
-			return out, err
-		}
-
-		if res.Applied {
-			out.Approvals = append(out.Approvals, ap)
-		}
+	if runner.out.Revocations, err = verifyRecords(ctx, &runner, set.Revocations, RevocationRecord); err != nil {
+		return runner.out, err
 	}
 
-	for _, rv := range set.Revocations {
-		res, err := record(RevocationRecord(rv), rv.ID)
-		if err != nil {
-			return out, err
-		}
-
-		if res.Applied {
-			out.Revocations = append(out.Revocations, rv)
-		}
-	}
-
-	slices.SortStableFunc(out.Results, func(x, y Verification) int {
+	slices.SortStableFunc(runner.out.Results, func(x, y Verification) int {
 		if c := strings.Compare(x.Kind, y.Kind); c != 0 {
 			return c
 		}
 
 		return canonjson.CompareUTF16(x.RecordID, y.RecordID)
 	})
+	runner.out.Diagnostics = diag.Sort(runner.out.Diagnostics)
 
-	out.Diagnostics = diag.Sort(out.Diagnostics)
+	return runner.out, nil
+}
 
-	return out, nil
+// setVerifier accumulates verification results and deduplicated diagnostics for one Set.
+type setVerifier struct {
+	verifier Verifier
+	seen     map[string]bool
+	out      Verified
+}
+
+func verifyRecords[T any](ctx context.Context, runner *setVerifier, items []T, toRecord func(T) Record) ([]T, error) {
+	kept := make([]T, 0, len(items))
+
+	for _, item := range items {
+		rec := toRecord(item)
+
+		res, err := runner.verifyRecord(ctx, &rec)
+		if err != nil {
+			return kept, err
+		}
+
+		if res.Applied {
+			kept = append(kept, item)
+		}
+	}
+
+	return kept, nil
+}
+
+func (s *setVerifier) verifyRecord(ctx context.Context, rec *Record) (VerifyResult, error) {
+	res, err := s.verifier.Verify(ctx, *rec)
+	if err != nil {
+		return res, err
+	}
+
+	s.out.Results = append(s.out.Results, Verification{
+		RecordID: rec.ID, Kind: rec.Kind, Applied: res.Applied, Mechanism: res.Mechanism, Authority: res.Authority,
+		Signer: res.Signer, Reason: reasonOf(&res), Detail: res.Detail,
+	})
+
+	if res.Unknown != nil && s.out.Unknown == nil {
+		s.out.Unknown = res.Unknown
+	}
+
+	s.addDiagnostic(res.Diagnostic)
+
+	return res, nil
+}
+
+func (s *setVerifier) addDiagnostic(diagnostic *diag.Diagnostic) {
+	if diagnostic == nil {
+		return
+	}
+
+	key := diag.FormatDiagnostic(*diagnostic)
+	if s.seen[key] {
+		return
+	}
+
+	s.seen[key] = true
+	s.out.Diagnostics = append(s.out.Diagnostics, *diagnostic)
 }
 
 // reasonOf gives the reason of a result: the unknown reason, the not-applied reason, or "".

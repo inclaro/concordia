@@ -21,36 +21,47 @@ const (
 	KindTimeline     = ModeTimeline
 )
 
+type fixtureDoc map[string]any
+
+func (d fixtureDoc) hasMoments() bool {
+	_, ok := d["moments"]
+
+	return ok
+}
+
+func (d fixtureDoc) properties() fixtureDoc {
+	props, _ := d["properties"].(map[string]any)
+
+	return fixtureDoc(props)
+}
+
+func (d fixtureDoc) hasNodesOrRelationships() bool {
+	if _, ok := d["nodes"]; ok {
+		return true
+	}
+
+	_, ok := d["relationships"]
+
+	return ok
+}
+
 // Classify gives the validation mode of a fixture file, or KindNone.
 func Classify(data []byte) string {
-	var doc map[string]any
+	var doc fixtureDoc
 	if json.Unmarshal(data, &doc) != nil || doc == nil {
 		return KindNone
 	}
 
-	props, _ := doc["properties"].(map[string]any)
-
 	switch {
-	case hasAnyKey(doc, "moments"):
+	case doc.hasMoments():
 		return KindTimeline
-	case hasAnyKey(props, "nodes", "relationships"):
+	case doc.properties().hasNodesOrRelationships():
 		return KindPattern
-	case hasAnyKey(doc, "nodes", "relationships"):
+	case doc.hasNodesOrRelationships():
 		return KindArchitecture
 	default:
 		return KindNone
 	}
-}
-
-// hasAnyKey tells if the object has at least one of the keys.
-func hasAnyKey(object map[string]any, keys ...string) bool {
-	for _, key := range keys {
-		if _, ok := object[key]; ok {
-			return true
-		}
-	}
-
-	return false
 }
 
 // CaseName gives the case name of an upstream fixture directory ("/" path in the checkout).
@@ -63,6 +74,26 @@ func RunName(file string) string {
 	return strings.ReplaceAll(strings.TrimSuffix(file, ".json"), "/", "__")
 }
 
+type fixtureImporter struct {
+	opts *RecordOptions
+	root string
+}
+
+type fixtureDirSpec struct {
+	rel string
+}
+
+type fixtureCaseSpec struct {
+	keep         func(rel string) bool
+	dst          string
+	src          string
+	upstreamPath string
+}
+
+type fixtureFile struct {
+	rel string
+}
+
 // importFixtures makes a case for each upstream fixture directory.
 func importFixtures(opts *RecordOptions) error {
 	root := filepath.Join(opts.Cases, CasesDir, upstreamCase)
@@ -70,8 +101,10 @@ func importFixtures(opts *RecordOptions) error {
 		return fmt.Errorf("remove %s: %w", root, err)
 	}
 
+	importer := &fixtureImporter{opts: opts, root: root}
+
 	for _, fixture := range fixtureDirs {
-		if err := importFixtureDir(opts, root, fixture); err != nil {
+		if err := importer.importDir(fixtureDirSpec{rel: fixture}); err != nil {
 			return err
 		}
 	}
@@ -79,27 +112,23 @@ func importFixtures(opts *RecordOptions) error {
 	return nil
 }
 
-// isTopLevelJSON tells if the relative path is a JSON file directly in the directory.
-func isTopLevelJSON(rel string) bool {
-	return !strings.Contains(rel, "/") && strings.HasSuffix(rel, ".json")
-}
-
-// isJSON tells if the relative path is a JSON file.
-func isJSON(rel string) bool {
-	return strings.HasSuffix(rel, ".json")
-}
-
-// importFixtureDir makes a case for the JSON files of an upstream fixture
+// importDir makes a case for the JSON files of an upstream fixture
 // directory and a case for each of its subdirectories.
-func importFixtureDir(opts *RecordOptions, root, fixture string) error {
-	src := filepath.Join(opts.Upstream, filepath.FromSlash(fixture))
+func (imp *fixtureImporter) importDir(spec fixtureDirSpec) error {
+	src := filepath.Join(imp.opts.Upstream, filepath.FromSlash(spec.rel))
 
 	entries, err := os.ReadDir(src)
 	if err != nil {
-		return fmt.Errorf("read %s: %w", fixture, err)
+		return fmt.Errorf("read %s: %w", spec.rel, err)
 	}
 
-	if err := importCase(filepath.Join(root, CaseName(fixture)), src, fixture, isTopLevelJSON); err != nil {
+	topCase := &fixtureCaseSpec{
+		dst:          filepath.Join(imp.root, CaseName(spec.rel)),
+		src:          src,
+		upstreamPath: spec.rel,
+		keep:         func(rel string) bool { return !strings.Contains(rel, "/") && strings.HasSuffix(rel, ".json") },
+	}
+	if err := topCase.importCase(); err != nil {
 		return err
 	}
 
@@ -108,9 +137,13 @@ func importFixtureDir(opts *RecordOptions, root, fixture string) error {
 			continue
 		}
 
-		up := fixture + "/" + e.Name()
-
-		if err := importCase(filepath.Join(root, CaseName(up)), filepath.Join(src, e.Name()), up, isJSON); err != nil {
+		subCase := &fixtureCaseSpec{
+			dst:          filepath.Join(imp.root, CaseName(spec.rel+"/"+e.Name())),
+			src:          filepath.Join(src, e.Name()),
+			upstreamPath: spec.rel + "/" + e.Name(),
+			keep:         func(rel string) bool { return strings.HasSuffix(rel, ".json") },
+		}
+		if err := subCase.importCase(); err != nil {
 			return err
 		}
 	}
@@ -118,20 +151,20 @@ func importFixtureDir(opts *RecordOptions, root, fixture string) error {
 	return nil
 }
 
-func importCase(dst, src, upstreamPath string, keep func(rel string) bool) error {
-	if err := CopyDir(src, dst, keep); err != nil {
+func (spec *fixtureCaseSpec) importCase() error {
+	if err := CopyDir(spec.src, spec.dst, spec.keep); err != nil {
 		return err
 	}
 
-	files, err := copiedFiles(dst)
+	files, err := spec.copiedFiles()
 	if err != nil {
 		return err
 	}
 
-	fixtureCase := Case{Origin: "upstream:" + upstreamPath, Runs: []Run{}}
+	fixtureCase := Case{Origin: "upstream:" + spec.upstreamPath, Runs: []Run{}}
 
 	for _, file := range files {
-		run, ok, err := fixtureRun(dst, file)
+		run, ok, err := spec.buildRun(fixtureFile{rel: file})
 		if err != nil {
 			return err
 		}
@@ -142,22 +175,22 @@ func importCase(dst, src, upstreamPath string, keep func(rel string) bool) error
 	}
 
 	if len(fixtureCase.Runs) == 0 {
-		return os.RemoveAll(dst)
+		return os.RemoveAll(spec.dst)
 	}
 
-	return writeJSON(filepath.Join(dst, CaseFile), fixtureCase)
+	return writeJSON(filepath.Join(spec.dst, CaseFile), fixtureCase)
 }
 
-// copiedFiles gives the sorted slash paths of the files below dst.
-func copiedFiles(dst string) ([]string, error) {
+// copiedFiles gives the sorted slash paths of the files below spec.dst.
+func (spec *fixtureCaseSpec) copiedFiles() ([]string, error) {
 	var files []string
 
-	err := filepath.WalkDir(dst, func(p string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(spec.dst, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
 
-		rel, err := filepath.Rel(dst, p)
+		rel, err := filepath.Rel(spec.dst, p)
 		if err != nil {
 			return err
 		}
@@ -167,7 +200,7 @@ func copiedFiles(dst string) ([]string, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("walk %s: %w", dst, err)
+		return nil, fmt.Errorf("walk %s: %w", spec.dst, err)
 	}
 
 	slices.Sort(files)
@@ -175,33 +208,33 @@ func copiedFiles(dst string) ([]string, error) {
 	return files, nil
 }
 
-// fixtureRun makes the run of a copied fixture file. It gives false when the
+// buildRun makes the run of a copied fixture file. It gives false when the
 // file is not a fixture of a validation run.
-func fixtureRun(dst, file string) (Run, bool, error) {
-	base := path.Base(file)
+func (spec *fixtureCaseSpec) buildRun(file fixtureFile) (Run, bool, error) {
+	base := path.Base(file.rel)
 	if base == urlMappingFile || strings.HasSuffix(base, "_output.json") {
 		return Run{}, false, nil
 	}
 
-	data, err := os.ReadFile(filepath.Join(dst, filepath.FromSlash(file))) //nolint:gosec // a copied fixture.
+	data, err := os.ReadFile(filepath.Join(spec.dst, filepath.FromSlash(file.rel)))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read fixture: %w", err)
 	}
 
-	run := Run{Name: RunName(file), Mode: Classify(data)}
+	run := Run{Name: RunName(file.rel), Mode: Classify(data)}
 
 	switch run.Mode {
 	case KindNone:
 		return Run{}, false, nil
 	case KindTimeline:
-		run.Timeline = file
+		run.Timeline = file.rel
 	case KindPattern:
-		run.Pattern = file
+		run.Pattern = file.rel
 	case KindArchitecture:
-		run.Architecture = file
+		run.Architecture = file.rel
 	}
 
-	run.URLMapping = nearestURLMapping(dst, file)
+	run.URLMapping = nearestURLMapping(spec.dst, file.rel)
 
 	return run, true, nil
 }

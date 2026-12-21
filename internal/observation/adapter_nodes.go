@@ -175,7 +175,7 @@ func nodeNameProperty(label string, row []any) string {
 // applyNodeProperties keeps the properties of one row on its collected node.
 // A row of a node that no query collected is ignored.
 func (f *edgeFetch) applyNodeProperties(label string, row []any) error {
-	nodeID := observedID(f.ref.Project, stringOf(cell(row, 0)))
+	nodeID := observedID(nativeNodeRef{project: f.ref.Project, nativeID: stringOf(cell(row, 0))})
 
 	node, ok := f.nodes[nodeID]
 	if !ok {

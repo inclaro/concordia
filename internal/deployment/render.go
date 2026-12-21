@@ -55,14 +55,26 @@ func selectSubjectTraces(trace *Trace, subject string, environments []string) []
 
 	for i := range trace.Environments {
 		env := &trace.Environments[i]
-		if environments != nil && !slices.Contains(environments, env.Name) {
+		if !environmentSelected(environments, env.Name) {
 			continue
 		}
 
-		for j := range env.Subjects {
-			if env.Subjects[j].ArchitectureID == subject {
-				blocks = append(blocks, subjectBlock{env: env, sub: &env.Subjects[j]})
-			}
+		blocks = append(blocks, envSubjectBlocks(env, subject)...)
+	}
+
+	return blocks
+}
+
+func environmentSelected(environments []string, name string) bool {
+	return environments == nil || slices.Contains(environments, name)
+}
+
+func envSubjectBlocks(env *EnvironmentTrace, subject string) []subjectBlock {
+	var blocks []subjectBlock
+
+	for i := range env.Subjects {
+		if env.Subjects[i].ArchitectureID == subject {
+			blocks = append(blocks, subjectBlock{env: env, sub: &env.Subjects[i]})
 		}
 	}
 
@@ -208,28 +220,26 @@ func entityText(entity *Entity) string {
 	return words(entity.Kind) + " " + entity.Identity
 }
 
+var entityTextFormatters = map[string]func(*Entity) (string, bool){
+	KindWorkload:         func(e *Entity) (string, bool) { return workloadEntityText(e.Properties) },
+	KindManifest:         func(e *Entity) (string, bool) { return workloadEntityText(e.Properties) },
+	KindRenderedWorkload: func(e *Entity) (string, bool) { return workloadEntityText(e.Properties) },
+	KindHostingTarget:    func(e *Entity) (string, bool) { return hostingTargetEntityText(e.Properties) },
+	KindContainerImage:   func(e *Entity) (string, bool) { return containerEntityText(e.Properties) },
+	KindUnlinkedImage: func(e *Entity) (string, bool) {
+		return "image " + cmp.Or(e.Properties[propRepository], e.Identity) + ": no build definition names it", true
+	},
+	KindBaseImage:  func(e *Entity) (string, bool) { return baseImageEntityText(e.Properties) },
+	KindDockerfile: func(e *Entity) (string, bool) { return "Dockerfile " + e.Identity, true },
+	KindSourcePath: func(e *Entity) (string, bool) { return "source " + e.Identity, true },
+	KindService:    func(e *Entity) (string, bool) { return e.Identity, true },
+}
+
 // knownEntityText names an entity of a kind that has its own wording; not ok when the kind has none or the entity lacks
 // the properties of the wording.
 func knownEntityText(entity *Entity) (string, bool) {
-	props := entity.Properties
-
-	switch entity.Kind {
-	case KindWorkload, KindManifest, KindRenderedWorkload:
-		return workloadEntityText(props)
-	case KindHostingTarget:
-		return hostingTargetEntityText(props)
-	case KindContainerImage:
-		return containerEntityText(props)
-	case KindUnlinkedImage:
-		return "image " + cmp.Or(props[propRepository], entity.Identity) + ": no build definition names it", true
-	case KindBaseImage:
-		return baseImageEntityText(props)
-	case KindDockerfile:
-		return "Dockerfile " + entity.Identity, true
-	case KindSourcePath:
-		return "source " + entity.Identity, true
-	case KindService:
-		return entity.Identity, true
+	if format, ok := entityTextFormatters[entity.Kind]; ok {
+		return format(entity)
 	}
 
 	return "", false

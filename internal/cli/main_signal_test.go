@@ -37,7 +37,11 @@ func TestMainHandlesSIGTERM(t *testing.T) {
 	}
 
 	if os.Getenv("CONCORDIA_TEST_SIGTERM") == "1" {
-		os.Exit(cli.Main(context.Background(), []string{"--help"}, nil, &terminateWriter{}, io.Discard, cli.BuildInfo{}))
+		os.Exit(cli.Main(context.Background(), &cli.MainInput{
+			Args:   []string{"--help"},
+			Stdout: &terminateWriter{},
+			Stderr: io.Discard,
+		}))
 	}
 
 	t.Parallel()

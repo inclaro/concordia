@@ -215,7 +215,11 @@ func TestRenderOpenCallsDepsOpenWithTheDSLPath(t *testing.T) {
 	}}}
 
 	res := runWith(t, cfg, "render", "--results", "results.json", "--workspace-out", "out.dsl", "--open")
-	if res.Code != 0 || len(opened) != 1 || filepath.Base(opened[0]) != "out.dsl" {
+	if res.Code != 0 {
+		t.Fatalf("exit code = %d, opened = %v, stderr = %q", res.Code, opened, res.Stderr)
+	}
+
+	if len(opened) != 1 || filepath.Base(opened[0]) != "out.dsl" {
 		t.Fatalf("exit code = %d, opened = %v, stderr = %q", res.Code, opened, res.Stderr)
 	}
 

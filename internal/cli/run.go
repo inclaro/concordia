@@ -32,6 +32,15 @@ const (
 // A handler gives (0, nil) for success. When it gives an error, the exit code is ignored.
 type Handler func(ctx context.Context, c *Context, args []string) (int, error)
 
+// RunOptions holds the streams, dependencies and build metadata for a Run.
+type RunOptions struct {
+	IO    *IO
+	Deps  Deps
+	Build BuildInfo
+}
+
+type cliArgs []string
+
 // Host connects the cobra commands to one run. A command constructor gets it
 // and uses Action for the RunE of each runnable command.
 type Host struct {
@@ -81,8 +90,13 @@ func newRootCmd(host *Host) *cobra.Command {
 	flags.BoolVar(&host.opts.Quiet, "quiet", false, "emit result only")
 	flags.BoolVar(&host.opts.Verbose, "verbose", false, "emit diagnostics to stderr")
 	flags.BoolVar(&host.opts.Trace, "trace", false, "emit adapter and evaluation trace without source content")
-	addChoiceFlag(root, true, &host.opts.FailOn, "fail-on", "minimum active severity that yields failure",
-		string(diag.SeverityError), string(diag.SeverityWarning), string(diag.SeverityInfo))
+	addChoiceFlag(root, choiceFlag{
+		target:     &host.opts.FailOn,
+		name:       "fail-on",
+		usage:      "minimum active severity that yields failure",
+		choices:    []string{string(diag.SeverityError), string(diag.SeverityWarning), string(diag.SeverityInfo)},
+		persistent: true,
+	})
 	flags.BoolVar(&host.opts.Version, "version", false, "print Concordia and adapter versions")
 
 	for _, construct := range commandConstructors() {
@@ -92,10 +106,19 @@ func newRootCmd(host *Host) *cobra.Command {
 	return root
 }
 
-// optionValue reads the value of `--name value` or `--name=value`.
-func optionValue(args []string, name string) (string, bool) {
+// flagArgs returns the arguments before the first `--` separator.
+func (args cliArgs) flagArgs() cliArgs {
+	if i := slices.Index(args, argsSeparator); i >= 0 {
+		return args[:i]
+	}
+
+	return args
+}
+
+// workspaceOption reads the value of `--workspace value` or `--workspace=value`.
+func (args cliArgs) workspaceOption() (string, bool) {
 	for i, arg := range args {
-		if arg == name {
+		if arg == workspaceFlag {
 			if i+1 < len(args) {
 				return args[i+1], true
 			}
@@ -103,7 +126,7 @@ func optionValue(args []string, name string) (string, bool) {
 			return "", false
 		}
 
-		if value, ok := strings.CutPrefix(arg, name+"="); ok {
+		if value, ok := strings.CutPrefix(arg, workspaceFlag+"="); ok {
 			return value, true
 		}
 	}
@@ -111,7 +134,7 @@ func optionValue(args []string, name string) (string, bool) {
 	return "", false
 }
 
-func hasVersionFlag(args []string) bool {
+func (args cliArgs) hasVersionFlag() bool {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case versionFlag:
@@ -127,10 +150,10 @@ func hasVersionFlag(args []string) bool {
 // Run runs the CLI with the given arguments (without the program name) and
 // gives the exit code. It never calls os.Exit. Main is Run with the process
 // streams.
-func Run(ctx context.Context, args []string, stdio *IO, deps Deps, build BuildInfo) (code int) {
+func Run(ctx context.Context, args []string, opts *RunOptions) (code int) {
 	report := func(d diag.Diagnostic) {
 		text, _ := redact.Default().RedactValue("", diag.FormatDiagnostic(d))
-		_, _ = fmt.Fprintln(stdio.Stderr, redact.Sanitize(text))
+		_, _ = fmt.Fprintln(opts.IO.Stderr, redact.Sanitize(text))
 	}
 
 	defer func() {
@@ -142,23 +165,11 @@ func Run(ctx context.Context, args []string, stdio *IO, deps Deps, build BuildIn
 	}()
 
 	// --version is answered before the arguments are parsed, so that it needs no subcommand.
-	flagArgs := args
-	if i := slices.Index(args, argsSeparator); i >= 0 {
-		flagArgs = args[:i]
-	}
-
-	if hasVersionFlag(flagArgs) {
-		file, ok := optionValue(flagArgs, workspaceFlag)
-		if !ok {
-			file = DefaultWorkspaceFile
-		}
-
-		_, _ = fmt.Fprint(stdio.Stdout, VersionText(ctx, stdio.Cwd, file, build))
-
+	if handleVersionFlag(ctx, cliArgs(args), opts) {
 		return diag.OK
 	}
 
-	host := &Host{stdio: *stdio, deps: deps, build: build}
+	host := &Host{stdio: *opts.IO, deps: opts.Deps, build: opts.Build}
 	root := newRootCmd(host)
 
 	if len(args) == 0 {
@@ -177,6 +188,26 @@ func Run(ctx context.Context, args []string, stdio *IO, deps Deps, build BuildIn
 		return diag.InvalidInput
 	}
 
+	return finishRunOutcome(ctx, host, report)
+}
+
+func handleVersionFlag(ctx context.Context, args cliArgs, opts *RunOptions) bool {
+	flags := args.flagArgs()
+	if !flags.hasVersionFlag() {
+		return false
+	}
+
+	file, ok := flags.workspaceOption()
+	if !ok {
+		file = DefaultWorkspaceFile
+	}
+
+	_, _ = fmt.Fprint(opts.IO.Stdout, VersionText(ctx, opts.IO.Cwd, file, opts.Build))
+
+	return true
+}
+
+func finishRunOutcome(ctx context.Context, host *Host, report func(diag.Diagnostic)) int {
 	if host.err == nil {
 		return host.exitCode
 	}

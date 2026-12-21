@@ -87,51 +87,52 @@ func NewCliGit(root string) *CliGit {
 	return &CliGit{root: root}
 }
 
-// git runs git. It gives a CO-WRK-012 error when git is missing, cannot run or times out.
-func (g *CliGit) git(ctx context.Context, args ...string) (procexec.Result, error) {
-	return g.run(ctx, 0, args)
+type (
+	gitRef         string
+	repoPath       string
+	porcelainEntry string
+)
+
+type gitCommand struct {
+	args      []string
+	maxBuffer int
 }
 
-// gitBig is git with a larger output limit, for file contents.
-func (g *CliGit) gitBig(ctx context.Context, args ...string) (procexec.Result, error) {
-	return g.run(ctx, maxFileBuffer, args)
-}
+func (g *CliGit) run(ctx context.Context, cmd gitCommand) (procexec.Result, error) {
+	res, err := g.exec(ctx, cmd)
 
-func (g *CliGit) run(ctx context.Context, maxBuffer int, args []string) (procexec.Result, error) {
-	res, err := g.exec(ctx, maxBuffer, args)
-
-	return checkRun(args, res, err)
+	return cmd.check(res, err)
 }
 
 // exec runs git in the C locale, so that its messages are not translated: isRepo reads the
 // "not a git repository" message. A later entry of an environment key wins over an earlier one.
-func (g *CliGit) exec(ctx context.Context, maxBuffer int, args []string) (procexec.Result, error) {
+func (g *CliGit) exec(ctx context.Context, cmd gitCommand) (procexec.Result, error) {
 	env := append(os.Environ(), "LC_ALL=C", "LANGUAGE=C")
 
-	return procexec.Run(ctx, "git", args, procexec.Options{Dir: g.root, Env: env, Timeout: gitTimeout, MaxBuffer: maxBuffer})
+	return procexec.Run(ctx, "git", cmd.args, procexec.Options{Dir: g.root, Env: env, Timeout: gitTimeout, MaxBuffer: cmd.maxBuffer})
 }
 
-// checkRun gives the CO-WRK-012 error of a git run that did not start, failed or timed out.
-func checkRun(args []string, res procexec.Result, err error) (procexec.Result, error) {
+// check gives the CO-WRK-012 error of a git run that did not start, failed or timed out.
+func (c gitCommand) check(res procexec.Result, err error) (procexec.Result, error) {
 	if err != nil {
 		var spawn *procexec.SpawnError
 		if errors.As(err, &spawn) {
 			return procexec.Result{}, diag.Fail(diag.WRK012, diag.Detail("git executable not found"))
 		}
 
-		return procexec.Result{}, diag.Fail(diag.WRK012, diag.Detail(fmt.Sprintf("git %s: %v", strings.Join(args, " "), err)))
+		return procexec.Result{}, diag.Fail(diag.WRK012, diag.Detail(fmt.Sprintf("git %s: %v", strings.Join(c.args, " "), err)))
 	}
 
 	if res.TimedOut {
-		return procexec.Result{}, diag.Fail(diag.WRK012, diag.Detail("git "+strings.Join(args, " ")+": timed out"))
+		return procexec.Result{}, diag.Fail(diag.WRK012, diag.Detail("git "+strings.Join(c.args, " ")+": timed out"))
 	}
 
 	return res, nil
 }
 
-// gitFailed is the CO-WRK-012 error of a git command that exited with a non-zero code.
-func gitFailed(args []string, res procexec.Result) error {
-	return diag.Fail(diag.WRK012, diag.Detail(fmt.Sprintf("git %s: exit %d: %s", strings.Join(args, " "), res.Code, strings.TrimSpace(res.Stderr))))
+// failed is the CO-WRK-012 error of a git command that exited with a non-zero code.
+func (c gitCommand) failed(res procexec.Result) error {
+	return diag.Fail(diag.WRK012, diag.Detail(fmt.Sprintf("git %s: exit %d: %s", strings.Join(c.args, " "), res.Code, strings.TrimSpace(res.Stderr))))
 }
 
 // Revision implements GitPort.
@@ -155,9 +156,9 @@ func (g *CliGit) headCommit(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	args := []string{revParse, "--verify", "--quiet", gitHead}
+	cmd := gitCommand{args: []string{revParse, "--verify", "--quiet", gitHead}}
 
-	res, err := g.git(ctx, args...)
+	res, err := g.run(ctx, cmd)
 	if err != nil {
 		return "", err
 	}
@@ -165,7 +166,7 @@ func (g *CliGit) headCommit(ctx context.Context) (string, error) {
 	if res.Code == 0 {
 		sha := strings.TrimSpace(res.Stdout)
 		if !shaPattern.MatchString(sha) {
-			return "", gitFailed(args, res)
+			return "", cmd.failed(res)
 		}
 
 		return sha, nil
@@ -176,23 +177,23 @@ func (g *CliGit) headCommit(ctx context.Context) (string, error) {
 		return "", nil
 	}
 
-	return "", gitFailed(args, res)
+	return "", cmd.failed(res)
 }
 
 // inWorkTree says whether the directory is inside a git work tree. Without a git executable, or when git
 // answers "not a git repository", it is not. Any other failure (for example unsafe ownership) is a CO-WRK-012
 // error.
 func (g *CliGit) inWorkTree(ctx context.Context) (bool, error) {
-	args := []string{revParse, "--is-inside-work-tree"}
+	cmd := gitCommand{args: []string{revParse, "--is-inside-work-tree"}}
 
-	res, err := g.exec(ctx, 0, args)
+	res, err := g.exec(ctx, cmd)
 
 	var spawn *procexec.SpawnError
 	if errors.As(err, &spawn) && spawn.NotFound {
 		return false, nil
 	}
 
-	res, err = checkRun(args, res, err)
+	res, err = cmd.check(res, err)
 	if err != nil {
 		return false, err
 	}
@@ -202,22 +203,22 @@ func (g *CliGit) inWorkTree(ctx context.Context) (bool, error) {
 			return false, nil
 		}
 
-		return false, gitFailed(args, res)
+		return false, cmd.failed(res)
 	}
 
 	return strings.TrimSpace(res.Stdout) == "true", nil
 }
 
 func (g *CliGit) prefix(ctx context.Context) (string, error) {
-	args := []string{revParse, "--show-prefix"}
+	cmd := gitCommand{args: []string{revParse, "--show-prefix"}}
 
-	res, err := g.git(ctx, args...)
+	res, err := g.run(ctx, cmd)
 	if err != nil {
 		return "", err
 	}
 
 	if res.Code != 0 {
-		return "", gitFailed(args, res)
+		return "", cmd.failed(res)
 	}
 
 	return strings.TrimSpace(res.Stdout), nil
@@ -234,15 +235,15 @@ func (g *CliGit) DirtyFiles(ctx context.Context) ([]string, error) {
 		return []string{}, nil
 	}
 
-	args := []string{"status", "--porcelain=v1", gitNulFlag, "--untracked-files=all"}
+	cmd := gitCommand{args: []string{"status", "--porcelain=v1", gitNulFlag, "--untracked-files=all"}}
 
-	res, err := g.git(ctx, args...)
+	res, err := g.run(ctx, cmd)
 	if err != nil {
 		return nil, err
 	}
 
 	if res.Code != 0 {
-		return nil, gitFailed(args, res)
+		return nil, cmd.failed(res)
 	}
 
 	prefix, err := g.prefix(ctx)
@@ -250,31 +251,36 @@ func (g *CliGit) DirtyFiles(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 
-	return parseStatus(res.Stdout, prefix), nil
+	return statusOutput{raw: res.Stdout, prefix: prefix}.files(), nil
 }
 
-// parseStatus reads the output of git status --porcelain=v1 -z. It gives the
+type statusOutput struct {
+	raw    string
+	prefix string
+}
+
+// files reads the output of git status --porcelain=v1 -z. It gives the
 // paths below prefix (a directory with a final "/", or ""), relative to prefix.
-func parseStatus(out, prefix string) []string {
-	parts := strings.Split(out, "\x00")
+func (s statusOutput) files() []string {
+	parts := strings.Split(s.raw, "\x00")
 	seen := make(map[string]struct{})
 
 	for i := 0; i < len(parts); i++ {
-		entry := parts[i]
+		entry := porcelainEntry(parts[i])
 		if len(entry) < statusMinEntry {
 			continue
 		}
 
-		if path, found := relativeToPrefix(entry[statusPathStart:], prefix); found {
+		if path, found := s.relative(repoPath(entry[statusPathStart:])); found {
 			seen[path] = struct{}{}
 		}
 
-		if !isRenameOrCopy(entry) {
+		if !entry.isRenameOrCopy() {
 			continue
 		}
 
 		i++ // the next entry is the origin path
-		if path, found := relativeToPrefix(parts[i], prefix); found {
+		if path, found := s.relative(repoPath(parts[i])); found {
 			seen[path] = struct{}{}
 		}
 	}
@@ -283,17 +289,17 @@ func parseStatus(out, prefix string) []string {
 }
 
 // isRenameOrCopy says whether the porcelain entry has R or C as its index or work-tree status.
-func isRenameOrCopy(entry string) bool {
-	return strings.ContainsAny(entry[:statusPathStart-1], "RC")
+func (e porcelainEntry) isRenameOrCopy() bool {
+	return strings.ContainsAny(string(e[:statusPathStart-1]), "RC")
 }
 
-// relativeToPrefix gives path relative to prefix. The bool is false when path is not below prefix.
-func relativeToPrefix(path, prefix string) (string, bool) {
-	if prefix == "" {
-		return path, true
+// relative gives path relative to prefix. The bool is false when path is not below prefix.
+func (s statusOutput) relative(path repoPath) (string, bool) {
+	if s.prefix == "" {
+		return string(path), true
 	}
 
-	return strings.CutPrefix(path, prefix)
+	return strings.CutPrefix(string(path), s.prefix)
 }
 
 // ListFiles implements GitPort.
@@ -304,18 +310,18 @@ func (g *CliGit) ListFiles(ctx context.Context) ([]string, error) {
 	}
 
 	if !repo {
-		return walkFiles(g.root)
+		return g.walkFiles()
 	}
 
-	args := []string{"ls-files", "--cached", "--others", "--exclude-standard", gitNulFlag}
+	cmd := gitCommand{args: []string{"ls-files", "--cached", "--others", "--exclude-standard", gitNulFlag}}
 
-	res, err := g.git(ctx, args...)
+	res, err := g.run(ctx, cmd)
 	if err != nil {
 		return nil, err
 	}
 
 	if res.Code != 0 {
-		return nil, gitFailed(args, res)
+		return nil, cmd.failed(res)
 	}
 
 	// Tracked files that are deleted in the working tree stay listed by --cached: drop missing files.
@@ -335,9 +341,9 @@ func (g *CliGit) ListFiles(ctx context.Context) ([]string, error) {
 }
 
 // refCheck rejects an option-like reference and a directory outside a repository with a commit.
-func (g *CliGit) refCheck(ctx context.Context, ref string) error {
-	if strings.HasPrefix(ref, "-") {
-		return diag.Fail(diag.WRK015, diag.Detail("'"+ref+"' is not a git reference"))
+func (g *CliGit) refCheck(ctx context.Context, ref gitRef) error {
+	if strings.HasPrefix(string(ref), "-") {
+		return diag.Fail(diag.WRK015, diag.Detail("'"+string(ref)+"' is not a git reference"))
 	}
 
 	repo, err := g.isRepo(ctx)
@@ -354,13 +360,13 @@ func (g *CliGit) refCheck(ctx context.Context, ref string) error {
 
 // ResolveRef implements GitPort.
 func (g *CliGit) ResolveRef(ctx context.Context, ref string) (string, error) {
-	if err := g.refCheck(ctx, ref); err != nil {
+	if err := g.refCheck(ctx, gitRef(ref)); err != nil {
 		return "", err
 	}
 
-	args := []string{revParse, "--verify", "--quiet", ref + "^{commit}"}
+	cmd := gitCommand{args: []string{revParse, "--verify", "--quiet", ref + "^{commit}"}}
 
-	res, err := g.git(ctx, args...)
+	res, err := g.run(ctx, cmd)
 	if err != nil {
 		return "", err
 	}
@@ -371,7 +377,7 @@ func (g *CliGit) ResolveRef(ctx context.Context, ref string) (string, error) {
 
 	sha := strings.TrimSpace(res.Stdout)
 	if !shaPattern.MatchString(sha) {
-		return "", gitFailed(args, res)
+		return "", cmd.failed(res)
 	}
 
 	return sha, nil
@@ -379,7 +385,7 @@ func (g *CliGit) ResolveRef(ctx context.Context, ref string) (string, error) {
 
 // ChangedFiles implements GitPort.
 func (g *CliGit) ChangedFiles(ctx context.Context, ref string) (ChangeSet, error) {
-	base, err := g.changeBase(ctx, ref)
+	base, err := g.changeBase(ctx, gitRef(ref))
 	if err != nil {
 		return ChangeSet{}, err
 	}
@@ -390,13 +396,15 @@ func (g *CliGit) ChangedFiles(ctx context.Context, ref string) (ChangeSet, error
 		{"diff", "--name-only", gitNulFlag, "--no-renames", "--relative", base, gitEndOptions},
 		{"ls-files", "--others", "--exclude-standard", gitNulFlag},
 	} {
-		res, runErr := g.git(ctx, args...)
+		cmd := gitCommand{args: args}
+
+		res, runErr := g.run(ctx, cmd)
 		if runErr != nil {
 			return ChangeSet{}, runErr
 		}
 
 		if res.Code != 0 {
-			return ChangeSet{}, gitFailed(args, res)
+			return ChangeSet{}, cmd.failed(res)
 		}
 
 		for _, f := range strings.Split(res.Stdout, "\x00") {
@@ -410,19 +418,19 @@ func (g *CliGit) ChangedFiles(ctx context.Context, ref string) (ChangeSet, error
 }
 
 // changeBase gives the commit that ChangedFiles compares with.
-func (g *CliGit) changeBase(ctx context.Context, ref string) (string, error) {
-	if ref == gitHead {
-		return g.ResolveRef(ctx, ref)
+func (g *CliGit) changeBase(ctx context.Context, ref gitRef) (string, error) {
+	if string(ref) == gitHead {
+		return g.ResolveRef(ctx, string(ref))
 	}
 
-	sha, err := g.ResolveRef(ctx, ref)
+	sha, err := g.ResolveRef(ctx, string(ref))
 	if err != nil {
 		return "", err
 	}
 
-	args := []string{"merge-base", sha, gitHead}
+	cmd := gitCommand{args: []string{"merge-base", sha, gitHead}}
 
-	res, err := g.git(ctx, args...)
+	res, err := g.run(ctx, cmd)
 	if err != nil {
 		return "", err
 	}
@@ -431,14 +439,14 @@ func (g *CliGit) changeBase(ctx context.Context, ref string) (string, error) {
 	case 0:
 		base := strings.TrimSpace(res.Stdout)
 		if !shaPattern.MatchString(base) {
-			return "", gitFailed(args, res)
+			return "", cmd.failed(res)
 		}
 
 		return base, nil
 	case 1:
-		return "", diag.Fail(diag.WRK015, diag.Detail("no merge base for '"+ref+"' and HEAD"))
+		return "", diag.Fail(diag.WRK015, diag.Detail("no merge base for '"+string(ref)+"' and HEAD"))
 	default:
-		return "", gitFailed(args, res)
+		return "", cmd.failed(res)
 	}
 }
 
@@ -448,13 +456,13 @@ func (g *CliGit) ShowFile(ctx context.Context, rev, path string) (content []byte
 		return nil, false, diag.Fail(diag.WRK012, diag.Detail("invalid path in revision: "+path))
 	}
 
-	if refErr := g.refCheck(ctx, rev); refErr != nil {
+	if refErr := g.refCheck(ctx, gitRef(rev)); refErr != nil {
 		return nil, false, refErr
 	}
 
 	spec := rev + ":./" + path
 
-	res, err := g.git(ctx, "cat-file", "-t", spec)
+	res, err := g.run(ctx, gitCommand{args: []string{"cat-file", "-t", spec}})
 	if err != nil {
 		return nil, false, err
 	}
@@ -463,15 +471,15 @@ func (g *CliGit) ShowFile(ctx context.Context, rev, path string) (content []byte
 		return nil, false, nil
 	}
 
-	args := []string{"cat-file", "blob", spec}
+	cmd := gitCommand{args: []string{"cat-file", "blob", spec}, maxBuffer: maxFileBuffer}
 
-	res, err = g.gitBig(ctx, args...)
+	res, err = g.run(ctx, cmd)
 	if err != nil {
 		return nil, false, err
 	}
 
 	if res.Code != 0 {
-		return nil, false, gitFailed(args, res)
+		return nil, false, cmd.failed(res)
 	}
 
 	return []byte(res.Stdout), true, nil
@@ -479,19 +487,19 @@ func (g *CliGit) ShowFile(ctx context.Context, rev, path string) (content []byte
 
 // ListFilesAt implements GitPort.
 func (g *CliGit) ListFilesAt(ctx context.Context, rev string) ([]string, error) {
-	if err := g.refCheck(ctx, rev); err != nil {
+	if err := g.refCheck(ctx, gitRef(rev)); err != nil {
 		return nil, err
 	}
 
-	args := []string{"ls-tree", "-r", "--name-only", gitNulFlag, rev, gitEndOptions, "."}
+	cmd := gitCommand{args: []string{"ls-tree", "-r", "--name-only", gitNulFlag, rev, gitEndOptions, "."}}
 
-	res, err := g.git(ctx, args...)
+	res, err := g.run(ctx, cmd)
 	if err != nil {
 		return nil, err
 	}
 
 	if res.Code != 0 {
-		return nil, gitFailed(args, res)
+		return nil, cmd.failed(res)
 	}
 
 	out := []string{}
@@ -510,15 +518,15 @@ func (g *CliGit) ListFilesAt(ctx context.Context, rev string) ([]string, error) 
 // IsAncestor implements GitPort. `git merge-base --is-ancestor` exits 0 for an ancestor (or the same commit),
 // 1 for a non-ancestor; every other exit (for example an unknown reference) is an error.
 func (g *CliGit) IsAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
-	for _, ref := range []string{ancestor, descendant} {
+	for _, ref := range []gitRef{gitRef(ancestor), gitRef(descendant)} {
 		if err := g.refCheck(ctx, ref); err != nil {
 			return false, err
 		}
 	}
 
-	args := []string{"merge-base", "--is-ancestor", ancestor, descendant}
+	cmd := gitCommand{args: []string{"merge-base", "--is-ancestor", ancestor, descendant}}
 
-	res, err := g.git(ctx, args...)
+	res, err := g.run(ctx, cmd)
 	if err != nil {
 		return false, err
 	}
@@ -529,7 +537,7 @@ func (g *CliGit) IsAncestor(ctx context.Context, ancestor, descendant string) (b
 	case 1:
 		return false, nil
 	default:
-		return false, gitFailed(args, res)
+		return false, cmd.failed(res)
 	}
 }
 
@@ -552,7 +560,7 @@ func (g *CliGit) IsIgnored(ctx context.Context, paths []string) (map[string]bool
 	// One call for each path: the exit code (0 ignored, 1 not ignored) is exact, while the output of
 	// several paths would need quoting rules. A workspace declares few view outputs.
 	for _, p := range paths {
-		ignored, err := g.isPathIgnored(ctx, p)
+		ignored, err := g.isPathIgnored(ctx, repoPath(p))
 		if err != nil {
 			return nil, err
 		}
@@ -564,10 +572,10 @@ func (g *CliGit) IsIgnored(ctx context.Context, paths []string) (map[string]bool
 }
 
 // isPathIgnored asks git whether one path is ignored. The exit code (0 ignored, 1 not ignored) is exact.
-func (g *CliGit) isPathIgnored(ctx context.Context, p string) (bool, error) {
-	args := []string{"check-ignore", "-q", gitEndOptions, p}
+func (g *CliGit) isPathIgnored(ctx context.Context, p repoPath) (bool, error) {
+	cmd := gitCommand{args: []string{"check-ignore", "-q", gitEndOptions, string(p)}}
 
-	res, err := g.git(ctx, args...)
+	res, err := g.run(ctx, cmd)
 	if err != nil {
 		return false, err
 	}
@@ -578,7 +586,7 @@ func (g *CliGit) isPathIgnored(ctx context.Context, p string) (bool, error) {
 	case 1:
 		return false, nil
 	default:
-		return false, gitFailed(args, res)
+		return false, cmd.failed(res)
 	}
 }
 
@@ -690,22 +698,26 @@ func sortedKeys(set map[string]struct{}) []string {
 	return out
 }
 
+type dirWalker struct {
+	root  string
+	files []string
+}
+
 // walkFiles lists the regular files below root (skipping .git, node_modules
 // and .concordia), as "/" paths relative to root, sorted.
-func walkFiles(root string) ([]string, error) {
-	out := []string{}
-
-	if err := walkDir(root, "", &out); err != nil {
+func (g *CliGit) walkFiles() ([]string, error) {
+	walker := &dirWalker{root: g.root, files: []string{}}
+	if err := walker.walk(""); err != nil {
 		return nil, err
 	}
 
-	slices.SortFunc(out, canonjson.CompareUTF16)
+	slices.SortFunc(walker.files, canonjson.CompareUTF16)
 
-	return out, nil
+	return walker.files, nil
 }
 
-func walkDir(root, rel string, out *[]string) error {
-	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(rel)))
+func (w *dirWalker) walk(rel repoPath) error {
+	entries, err := os.ReadDir(filepath.Join(w.root, filepath.FromSlash(string(rel))))
 	if err != nil {
 		return fmt.Errorf("read directory %s: %w", rel, err)
 	}
@@ -713,7 +725,7 @@ func walkDir(root, rel string, out *[]string) error {
 	for _, entry := range entries {
 		child := entry.Name()
 		if rel != "" {
-			child = rel + "/" + entry.Name()
+			child = string(rel) + "/" + entry.Name()
 		}
 
 		switch {
@@ -722,15 +734,19 @@ func walkDir(root, rel string, out *[]string) error {
 				continue
 			}
 
-			if err := walkDir(root, child, out); err != nil {
+			if err := w.walk(repoPath(child)); err != nil {
 				return err
 			}
 		case entry.Type().IsRegular():
-			*out = append(*out, child)
+			w.files = append(w.files, child)
 		}
 	}
 
 	return nil
+}
+
+type dirtyEntry struct {
+	path string
 }
 
 // DirtyTreeDigest gives the sha256 of the canonical JSON of the sorted pairs
@@ -740,7 +756,7 @@ func DirtyTreeDigest(root string, dirty []string) (string, error) {
 	pairs := make([][2]string, 0, len(sorted))
 
 	for _, p := range sorted {
-		d, err := dirtyContent(filepath.Join(root, filepath.FromSlash(p)))
+		d, err := dirtyEntry{path: filepath.Join(root, filepath.FromSlash(p))}.digest()
 		if errors.Is(err, fs.ErrNotExist) {
 			d = deletedMarker
 		} else if err != nil {
@@ -758,8 +774,8 @@ func DirtyTreeDigest(root string, dirty []string) (string, error) {
 	return digest.OfBytes(text), nil
 }
 
-func dirtyContent(path string) (string, error) {
-	info, err := os.Stat(path)
+func (d dirtyEntry) digest() (string, error) {
+	info, err := os.Stat(d.path)
 	if err != nil {
 		return "", err
 	}
@@ -768,5 +784,5 @@ func dirtyContent(path string) (string, error) {
 		return directoryMarker, nil
 	}
 
-	return digest.OfFile(path)
+	return digest.OfFile(d.path)
 }

@@ -39,32 +39,47 @@ func TestCandidatesOf(result *observation.EvidenceQueryResult, set *binding.Set)
 	}
 
 	for _, edge := range result.Edges {
-		if edge.Kind != observation.KindTests && edge.Kind != observation.KindTestsFile {
+		if !isTestCandidateEdge(edge.Kind) {
 			continue
 		}
 
-		candidate := TestCandidate{
-			Kind: string(edge.Kind), Test: candidateName(result.Nodes, edge.From), Tested: candidateName(result.Nodes, edge.To),
-		}
-
-		if set != nil {
-			candidate.Nodes = slices.Clone(set.ByObserved[edge.To])
-			slices.SortFunc(candidate.Nodes, canonjson.CompareUTF16)
-		}
-
-		candidates = append(candidates, candidate)
+		candidates = append(candidates, TestCandidate{
+			Kind:   string(edge.Kind),
+			Test:   candidateName(result.Nodes, edge.From),
+			Tested: candidateName(result.Nodes, edge.To),
+			Nodes:  candidateNodesOf(set, edge.To),
+		})
 	}
 
-	slices.SortFunc(candidates, func(a, b TestCandidate) int {
-		return cmp.Or(
-			canonjson.CompareUTF16(a.Kind, b.Kind), canonjson.CompareUTF16(a.Test, b.Test), canonjson.CompareUTF16(a.Tested, b.Tested),
-			slices.Compare(a.Nodes, b.Nodes),
-		)
-	})
+	slices.SortFunc(candidates, compareTestCandidates)
 
-	return slices.CompactFunc(candidates, func(a, b TestCandidate) bool {
-		return a.Kind == b.Kind && a.Test == b.Test && a.Tested == b.Tested && slices.Equal(a.Nodes, b.Nodes)
-	})
+	return slices.CompactFunc(candidates, equalTestCandidates)
+}
+
+func isTestCandidateEdge(kind observation.CanonicalEdgeKind) bool {
+	return kind == observation.KindTests || kind == observation.KindTestsFile
+}
+
+func candidateNodesOf(set *binding.Set, observedID string) []string {
+	if set == nil {
+		return nil
+	}
+
+	nodes := slices.Clone(set.ByObserved[observedID])
+	slices.SortFunc(nodes, canonjson.CompareUTF16)
+
+	return nodes
+}
+
+func compareTestCandidates(a, b TestCandidate) int {
+	return cmp.Or(
+		canonjson.CompareUTF16(a.Kind, b.Kind), canonjson.CompareUTF16(a.Test, b.Test), canonjson.CompareUTF16(a.Tested, b.Tested),
+		slices.Compare(a.Nodes, b.Nodes),
+	)
+}
+
+func equalTestCandidates(a, b TestCandidate) bool {
+	return a.Kind == b.Kind && a.Test == b.Test && a.Tested == b.Tested && slices.Equal(a.Nodes, b.Nodes)
 }
 
 // recordCandidates keeps the candidates of the evidence for the rules of the run and for the report. It runs after the

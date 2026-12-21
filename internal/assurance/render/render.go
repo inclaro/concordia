@@ -39,6 +39,8 @@ type Options struct {
 // stderrTail is the number of trailing characters of renderer error output that a diagnostic keeps.
 const stderrTail = 1000
 
+const gapInterrupted = "interrupted"
+
 var dnsName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
 
 // Render renders one source for its environment.
@@ -53,7 +55,7 @@ func Render(ctx context.Context, given *Options) (*Result, error) {
 	local := *given
 	opts := &local
 
-	res := newResult(opts.Source.Environment, opts.Cluster, opts.Source.Tool, opts.Source.Path)
+	res := newResult(opts)
 
 	if opts.Run == nil {
 		opts.Run = procexec.Run
@@ -70,7 +72,7 @@ func Render(ctx context.Context, given *Options) (*Result, error) {
 	bld := &builder{ctx: docContext{environment: res.Environment, cluster: res.Cluster, namespace: defaultNamespace, location: res.Path}}
 
 	if err := ctx.Err(); err != nil {
-		bld.fail(res, "interrupted", "the run was interrupted before the source was rendered")
+		bld.fail(res, assurance.Gap{Kind: gapInterrupted, Detail: "the run was interrupted before the source was rendered"})
 
 		return res, err
 	}
@@ -81,7 +83,7 @@ func Render(ctx context.Context, given *Options) (*Result, error) {
 	case workspace.RenderToolHelm, workspace.RenderToolKustomize:
 		return res, renderTool(ctx, opts, res, bld)
 	default:
-		bld.fail(res, "unsupported-tool", fmt.Sprintf("the rendering tool %q is not supported", opts.Source.Tool))
+		bld.fail(res, assurance.Gap{Kind: "unsupported-tool", Detail: fmt.Sprintf("the rendering tool %q is not supported", opts.Source.Tool)})
 
 		return res, nil
 	}
@@ -105,7 +107,7 @@ func isManifest(rel string) bool {
 func renderPlain(ctx context.Context, opts *Options, res *Result, bld *builder) error {
 	work, err := newWorkdir()
 	if err != nil {
-		bld.fail(res, "workdir", err.Error())
+		bld.fail(res, assurance.Gap{Kind: "workdir", Detail: err.Error()})
 
 		return nil
 	}
@@ -127,21 +129,24 @@ func renderPlain(ctx context.Context, opts *Options, res *Result, bld *builder) 
 
 	for _, rel := range files {
 		if err := ctx.Err(); err != nil {
-			bld.fail(res, "interrupted", "the run was interrupted while the source was read")
+			bld.fail(res, assurance.Gap{Kind: gapInterrupted, Detail: "the run was interrupted while the source was read"})
 
 			return err
 		}
 
 		data, err := os.ReadFile(filepath.Join(work.in, filepath.FromSlash(rel)))
 		if err != nil {
-			bld.gap(GapUnparseableDocument, "the file cannot be read: "+err.Error(), rel)
+			bld.addGap(assurance.Gap{Kind: GapUnparseableDocument, Detail: "the file cannot be read: " + err.Error(), Path: rel})
 
 			continue
 		}
 
 		total += int64(len(data))
 		if total > opts.Limits.MaxOutputBytes {
-			bld.fail(res, "output-limit", fmt.Sprintf("the manifests are larger than the limit of %d bytes", opts.Limits.MaxOutputBytes))
+			bld.fail(res, assurance.Gap{
+				Kind:   "output-limit",
+				Detail: fmt.Sprintf("the manifests are larger than the limit of %d bytes", opts.Limits.MaxOutputBytes),
+			})
 
 			return nil
 		}
@@ -169,123 +174,179 @@ func (c *copier) manifestFiles() []string {
 	return out
 }
 
+type toolRender struct {
+	opts *Options
+	work *workdir
+	res  *Result
+	bld  *builder
+}
+
 // renderTool runs helm or kustomize under the confinement layers of design D4.
 func renderTool(ctx context.Context, opts *Options, res *Result, bld *builder) error {
-	src := &opts.Source
-
-	if problem := validateSource(src); problem != "" {
-		bld.sourceFailed(res, []finding{{Gap: assurance.Gap{Kind: GapInvalidSource, Detail: problem, Path: src.Path}, Blocking: true}})
+	if problem := validateSource(&opts.Source); problem != "" {
+		bld.sourceFailed(res, []finding{{Gap: assurance.Gap{Kind: GapInvalidSource, Detail: problem, Path: opts.Source.Path}, Blocking: true}})
 
 		return nil
 	}
 
 	work, err := newWorkdir()
 	if err != nil {
-		bld.fail(res, "workdir", err.Error())
+		bld.fail(res, assurance.Gap{Kind: "workdir", Detail: err.Error()})
 
 		return nil
 	}
 
 	defer work.close()
 
-	tree := newCopier(opts.Root, work)
-
-	var findings []finding
+	runner := &toolRender{opts: opts, work: work, res: res, bld: bld}
 
 	// Layers 4 and 5: the confined copy, then the pre-scan of the copy. Nothing runs before the pre-scan is done.
-	switch src.Tool {
-	case workspace.RenderToolHelm:
-		findings = copyHelm(tree, src)
-		if len(findings) == 0 {
-			findings = scanHelm(work.in, cleanPath(src.Path), cleanPaths(src.ValuesFiles))
-		}
-
-		bld.ctx.namespace = defaultNamespace
-		if src.Namespace != "" {
-			bld.ctx.namespace = src.Namespace
-		}
-
-		res.InputDigest = tree.inputDigest(nil, "tool=helm", "release="+helmRelease(src), "namespace="+src.Namespace, "values="+strings.Join(cleanPaths(src.ValuesFiles), ","))
-	default:
-		findings = scanKustomize(tree, cleanPath(src.Path))
-		res.InputDigest = tree.inputDigest(nil, "tool=kustomize")
-	}
-
-	if blocked := bld.recordFindings(res, findings); blocked {
+	if bld.recordFindings(res, runner.prepareInputs()) {
 		return nil
 	}
 
 	// The toolchain checks come after the pre-scan: a source that is refused starts no program at all.
-	bwrap, haveSandbox, err := resolveSandbox(ctx, opts)
+	runName, runArgs, err := runner.buildCommand(ctx)
 	if err != nil {
-		bld.fail(res, "", "")
+		bld.fail(res, assurance.Gap{})
 
 		return err
 	}
 
-	exe, id, err := ResolveRenderer(ctx, opts.Run, opts.Locate, src.Tool, opts.Pins)
+	return runner.execute(ctx, runName, runArgs)
+}
+
+func (r *toolRender) prepareInputs() []finding {
+	tree := newCopier(r.opts.Root, r.work)
+	if r.opts.Source.Tool == workspace.RenderToolHelm {
+		return r.prepareHelm(tree)
+	}
+
+	findings := scanKustomize(tree, cleanPath(r.opts.Source.Path))
+	r.res.InputDigest = tree.inputDigest(nil, "tool=kustomize")
+
+	return findings
+}
+
+func (r *toolRender) prepareHelm(tree *copier) []finding {
+	src := &r.opts.Source
+
+	findings := copyHelm(tree, src)
+	if len(findings) == 0 {
+		findings = scanHelm(helmScan{confined: r.work.in, chart: cleanPath(src.Path), values: cleanPaths(src.ValuesFiles)})
+	}
+
+	r.bld.ctx.namespace = defaultNamespace
+	if src.Namespace != "" {
+		r.bld.ctx.namespace = src.Namespace
+	}
+
+	r.res.InputDigest = tree.inputDigest(nil, "tool=helm", "release="+helmRelease(src), "namespace="+src.Namespace, "values="+strings.Join(cleanPaths(src.ValuesFiles), ","))
+
+	return findings
+}
+
+func (r *toolRender) buildCommand(ctx context.Context) (runName string, runArgs []string, err error) {
+	bwrap, haveSandbox, err := resolveSandbox(ctx, r.opts)
 	if err != nil {
-		bld.fail(res, "", "")
-
-		return err
+		return "", nil, err
 	}
 
-	res.Renderer = &id
-	res.Confinement = ConfinementProcess
-
-	runName, runArgs := exe, toolArguments(src)
-
-	if haveSandbox {
-		res.Confinement = ConfinementProcessOS
-		runName = bwrap
-		runArgs = bwrapArgs(sandboxSpec{Bwrap: bwrap, Executable: exe, In: work.in, Home: work.home}, append([]string{exe}, runArgs...))
+	exe, id, err := ResolveRenderer(ctx, &ResolveRequest{
+		Run:    r.opts.Run,
+		Locate: r.opts.Locate,
+		Pins:   r.opts.Pins,
+		Tool:   r.opts.Source.Tool,
+	})
+	if err != nil {
+		return "", nil, err
 	}
 
-	maxBuffer := int(min(opts.Limits.MaxOutputBytes, int64(^uint(0)>>1)))
+	r.res.Renderer = &id
+	r.res.Confinement = ConfinementProcess
 
-	out, runErr := opts.Run(ctx, runName, runArgs, procexec.Options{
-		Dir: work.in, Env: renderer.ChildEnv(work.home), Timeout: opts.Limits.Timeout, MaxBuffer: maxBuffer,
+	args := toolArguments(&r.opts.Source)
+	if !haveSandbox {
+		return exe, args, nil
+	}
+
+	r.res.Confinement = ConfinementProcessOS
+	wrapped := bwrapArgs(sandboxSpec{Bwrap: bwrap, Executable: exe, In: r.work.in, Home: r.work.home}, append([]string{exe}, args...))
+
+	return bwrap, wrapped, nil
+}
+
+func (r *toolRender) execute(ctx context.Context, runName string, runArgs []string) error {
+	maxBuffer := int(min(r.opts.Limits.MaxOutputBytes, int64(^uint(0)>>1)))
+
+	out, runErr := r.opts.Run(ctx, runName, runArgs, procexec.Options{
+		Dir: r.work.in, Env: renderer.ChildEnv(r.work.home), Timeout: r.opts.Limits.Timeout, MaxBuffer: maxBuffer,
 	})
 
-	switch {
-	case ctx.Err() != nil:
-		bld.fail(res, "interrupted", "the run was interrupted while the source was rendering")
-
-		return ctx.Err()
-	case errors.Is(runErr, procexec.ErrOutputTooLarge):
-		bld.fail(res, "output-limit", fmt.Sprintf("the rendered output is larger than the limit of %d bytes", opts.Limits.MaxOutputBytes))
-
-		return nil
-	case runErr != nil:
-		var spawn *procexec.SpawnError
-		if errors.As(runErr, &spawn) {
-			bld.fail(res, "", "")
-
-			return diag.Fail(diag.PRV003, diag.Detail(src.Tool+" cannot be started: "+work.scrub(spawn.Error())))
-		}
-
-		bld.fail(res, "render-error", work.scrub(runErr.Error()))
-
-		return nil
-	case out.TimedOut:
-		bld.fail(res, "time-limit", fmt.Sprintf("the render did not finish within %s", opts.Limits.Timeout))
-
-		return nil
-	case out.Code != 0:
-		bld.fail(res, "render-error", fmt.Sprintf("%s exited with code %d: %s", src.Tool, out.Code, lastChars(work.scrub(out.Stderr), stderrTail)))
-
-		return nil
+	ok, err := r.handleOutcome(ctx, &out, runErr)
+	if !ok || err != nil {
+		return err
 	}
 
-	in := input{file: path.Join(cleanPath(src.Path), "rendered.yaml"), text: out.Stdout, fallback: cleanPath(src.Path)}
+	r.recordOutput(out.Stdout)
+
+	return nil
+}
+
+func (r *toolRender) handleOutcome(ctx context.Context, out *procexec.Result, runErr error) (bool, error) {
+	switch {
+	case ctx.Err() != nil:
+		r.bld.fail(r.res, assurance.Gap{Kind: gapInterrupted, Detail: "the run was interrupted while the source was rendering"})
+
+		return false, ctx.Err()
+	case errors.Is(runErr, procexec.ErrOutputTooLarge):
+		r.bld.fail(r.res, assurance.Gap{
+			Kind:   "output-limit",
+			Detail: fmt.Sprintf("the rendered output is larger than the limit of %d bytes", r.opts.Limits.MaxOutputBytes),
+		})
+
+		return false, nil
+	case runErr != nil:
+		return false, r.handleRunError(runErr)
+	case out.TimedOut:
+		r.bld.fail(r.res, assurance.Gap{Kind: "time-limit", Detail: fmt.Sprintf("the render did not finish within %s", r.opts.Limits.Timeout)})
+
+		return false, nil
+	case out.Code != 0:
+		r.bld.fail(r.res, assurance.Gap{
+			Kind:   "render-error",
+			Detail: fmt.Sprintf("%s exited with code %d: %s", r.opts.Source.Tool, out.Code, lastChars(r.work.scrub(out.Stderr), stderrTail)),
+		})
+
+		return false, nil
+	}
+
+	return true, nil
+}
+
+func (r *toolRender) handleRunError(runErr error) error {
+	var spawn *procexec.SpawnError
+	if errors.As(runErr, &spawn) {
+		r.bld.fail(r.res, assurance.Gap{})
+
+		return diag.Fail(diag.PRV003, diag.Detail(r.opts.Source.Tool+" cannot be started: "+r.work.scrub(spawn.Error())))
+	}
+
+	r.bld.fail(r.res, assurance.Gap{Kind: "render-error", Detail: r.work.scrub(runErr.Error())})
+
+	return nil
+}
+
+func (r *toolRender) recordOutput(stdout string) {
+	src := &r.opts.Source
+
+	in := input{file: path.Join(cleanPath(src.Path), "rendered.yaml"), text: stdout, fallback: cleanPath(src.Path)}
 	if src.Tool == workspace.RenderToolHelm {
 		in.location = helmLocation(cleanPath(src.Path))
 	}
 
-	bld.add(in)
-	bld.finish(res, opts.Limits)
-
-	return nil
+	r.bld.add(in)
+	r.bld.finish(r.res, r.opts.Limits)
 }
 
 func lastChars(s string, n int) string {

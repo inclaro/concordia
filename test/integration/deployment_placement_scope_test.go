@@ -29,7 +29,7 @@ func TestPlacementUnboundWorkloadIsNotEvidence(t *testing.T) {
 
 	// Deployment payments/api of production is in the namespace that is bound to the container, but no binding links it to a node.
 	bindings := plcBindings(
-		workloadBinding("bind-api-staging", "api-service", "staging", "api", "payments-staging"),
+		workloadBinding(&workloadBindingSpec{id: "bind-api-staging", node: "api-service", env: "staging", name: "api", namespace: "payments-staging"}),
 		plcNamespace("bind-ns-prod", "prod-cluster", "production", "payments"),
 	)
 	d := deploymentRun(t, &deploymentSpec{bindings: bindings})
@@ -100,7 +100,7 @@ func TestPlacementReverseDirection(t *testing.T) {
 	// Namespace payments is bound to api-service. Deployment payments/reports is bound to prod-cluster: its placed-in
 	// fact runs from the container side to the node side. The Deployment api of the node is not bound.
 	bindings := plcBindings(
-		workloadBinding("bind-reports-workload", "prod-cluster", "production", "reports", "payments"),
+		workloadBinding(&workloadBindingSpec{id: "bind-reports-workload", node: "prod-cluster", env: "production", name: "reports", namespace: "payments"}),
 		plcNamespace("bind-ns-prod", "api-service", "production", "payments"),
 	)
 	d := deploymentRun(t, &deploymentSpec{bindings: bindings})
@@ -117,7 +117,7 @@ func TestPlacementReverseDirection(t *testing.T) {
 // plcStagingOnlyBindings binds the api workload of staging and the namespace of staging to the target.
 func plcStagingOnlyBindings(target string) string {
 	return plcBindings(
-		workloadBinding("bind-api-staging", "api-service", "staging", "api", "payments-staging"),
+		workloadBinding(&workloadBindingSpec{id: "bind-api-staging", node: "api-service", env: "staging", name: "api", namespace: "payments-staging"}),
 		plcNamespace("bind-ns-staging", target, "staging", "payments-staging"),
 	)
 }
@@ -186,8 +186,8 @@ func plcWrongEnvironmentSameNamespaceName(t *testing.T) {
 
 	// Namespace `payments` exists in production (declared) and in staging (synthesized for the worker). Only the staging one is bound.
 	bindings := plcBindings(
-		workloadBinding("bind-api-workload", "api-service", "production", "api", "payments"),
-		workloadBinding("bind-worker-staging", "worker-service", "staging", "worker", "payments"),
+		workloadBinding(&workloadBindingSpec{id: "bind-api-workload", node: "api-service", env: "production", name: "api", namespace: "payments"}),
+		workloadBinding(&workloadBindingSpec{id: "bind-worker-staging", node: "worker-service", env: "staging", name: "worker", namespace: "payments"}),
 		plcNamespace("bind-ns-staging", "prod-cluster", "staging", "payments"),
 	)
 	d := deploymentRun(t, &deploymentSpec{bindings: bindings})
@@ -265,7 +265,7 @@ func plcUnexpectedModelWithoutDeployedIn(t *testing.T) {
 
 	d := deploymentRun(t, &deploymentSpec{
 		architecture: deploymentArchitectureWithoutPlacement,
-		bindings:     plcBindings(workloadBinding("bind-api-workload", "api-service", "production", "api", "payments")),
+		bindings:     plcBindings(workloadBinding(&workloadBindingSpec{id: "bind-api-workload", node: "api-service", env: "production", name: "api", namespace: "payments"})),
 	})
 
 	rule := ruleOf(t, d.run, plcRule2)

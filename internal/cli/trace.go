@@ -124,12 +124,13 @@ func traceHandler(ctx context.Context, app *Context, subject string, opts *trace
 	req := traceRequest{
 		trace:      &run.DeploymentTrace,
 		subject:    subject,
+		format:     format,
 		selected:   selected,
 		source:     &traceSource{roots: roots, contexts: map[string]*export.SourceContext{}},
 		withSource: opts.source,
 		verbose:    app.Opts.Verbose,
 	}
-	out, err := req.output(format)
+	out, err := req.output()
 
 	reportPathRefusals(app, roots.TakeRefusals())
 	reportRedactions(app, uniqueRecords(req.source.records))
@@ -147,15 +148,16 @@ type traceRequest struct {
 	trace      *deployment.Trace
 	source     *traceSource
 	subject    string
+	format     string
 	selected   []string
 	withSource bool
 	verbose    bool
 }
 
 // output renders the trace in the format: the JSON document, or the pretty text.
-func (r *traceRequest) output(format string) (string, error) {
-	if format == reporting.FormatJSON {
-		return traceJSON(r.trace, r.subject, r.selected, r.jsonSource())
+func (r *traceRequest) output() (string, error) {
+	if r.format == reporting.FormatJSON {
+		return r.renderJSON()
 	}
 
 	render := deployment.RenderOptions{Environments: r.selected, Verbose: r.verbose}
@@ -163,7 +165,7 @@ func (r *traceRequest) output(format string) (string, error) {
 		render.Source = r.source.lines
 	}
 
-	return tracePretty(r.trace, r.subject, &render)
+	return r.renderPretty(&render)
 }
 
 // jsonSource is the source of the JSON output: nil leaves the source contexts out.
@@ -211,10 +213,10 @@ func (s *traceSource) lines(loc deployment.Location) []string {
 	return lines
 }
 
-func tracePretty(trace *deployment.Trace, subject string, render *deployment.RenderOptions) (string, error) {
+func (r *traceRequest) renderPretty(render *deployment.RenderOptions) (string, error) {
 	var buf bytes.Buffer
 
-	if _, err := deployment.Render(&buf, trace, subject, *render); err != nil {
+	if _, err := deployment.Render(&buf, r.trace, r.subject, *render); err != nil {
 		return "", fmt.Errorf("render trace: %w", err)
 	}
 
@@ -233,21 +235,27 @@ type tracedSubject struct {
 	deployment.SubjectTrace
 }
 
-// traceSubjects are the traces of the subject in the selected environments, each with the cluster of its
+// subjects returns the traces of the subject in the selected environments, each with the cluster of its
 // environment.
-func traceSubjects(trace *deployment.Trace, subject string, selected []string) []tracedSubject {
+func (r *traceRequest) subjects() []tracedSubject {
 	traces := []tracedSubject{}
 
-	for i := range trace.Environments {
-		env := &trace.Environments[i]
-		if !slices.Contains(selected, env.Name) {
+	for i := range r.trace.Environments {
+		env := &r.trace.Environments[i]
+		if !slices.Contains(r.selected, env.Name) {
 			continue
 		}
 
-		for j := range env.Subjects {
-			if env.Subjects[j].ArchitectureID == subject {
-				traces = append(traces, tracedSubject{SubjectTrace: env.Subjects[j], Cluster: env.Cluster})
-			}
+		traces = r.appendEnvSubjects(traces, env)
+	}
+
+	return traces
+}
+
+func (r *traceRequest) appendEnvSubjects(traces []tracedSubject, env *deployment.EnvironmentTrace) []tracedSubject {
+	for j := range env.Subjects {
+		if env.Subjects[j].ArchitectureID == r.subject {
+			traces = append(traces, tracedSubject{SubjectTrace: env.Subjects[j], Cluster: env.Cluster})
 		}
 	}
 
@@ -257,12 +265,20 @@ func traceSubjects(trace *deployment.Trace, subject string, selected []string) [
 // traceSourceContexts reads the source lines of every location of the traces and gives the contexts that were
 // read, in key order.
 func traceSourceContexts(traces []tracedSubject, source *traceSource) []export.SourceContext {
+	preloadTraceSources(traces, source)
+
+	return collectTraceContexts(source)
+}
+
+func preloadTraceSources(traces []tracedSubject, source *traceSource) {
 	for i := range traces {
 		for _, loc := range traceLocations(&traces[i].SubjectTrace) {
 			source.lines(loc)
 		}
 	}
+}
 
+func collectTraceContexts(source *traceSource) []export.SourceContext {
 	contexts := []export.SourceContext{}
 
 	for _, key := range slices.Sorted(maps.Keys(source.contexts)) {
@@ -274,18 +290,18 @@ func traceSourceContexts(traces []tracedSubject, source *traceSource) []export.S
 	return contexts
 }
 
-// traceJSON is the JSON document of the trace. A nil source leaves the source contexts out.
-func traceJSON(trace *deployment.Trace, subject string, selected []string, source *traceSource) (string, error) {
-	traces := traceSubjects(trace, subject, selected)
+// renderJSON is the JSON document of the trace. A nil source leaves the source contexts out.
+func (r *traceRequest) renderJSON() (string, error) {
+	traces := r.subjects()
 
 	doc := map[string]any{
 		"schemaVersion":  conformance.ResultSchemaVersion,
-		"architectureId": subject,
-		"levels":         trace.Levels,
+		"architectureId": r.subject,
+		"levels":         r.trace.Levels,
 		"traces":         traces,
 	}
 
-	if source != nil {
+	if source := r.jsonSource(); source != nil {
 		doc["sourceContext"] = traceSourceContexts(traces, source)
 	}
 

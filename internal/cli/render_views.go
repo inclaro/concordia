@@ -48,18 +48,26 @@ func renderViewsOptions(opts *renderOptions, format string) error {
 // selectViews gives the generated views that `render --views` writes: the one that --view-id names, or all.
 func selectViews(wsp *workspace.Workspace, viewID string) ([]*views.Definition, error) {
 	if viewID != "" {
-		i := slices.IndexFunc(wsp.Views, func(v views.Definition) bool { return v.ID == viewID })
-		if i < 0 {
-			return nil, diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("unknown --view-id '%s' (the workspace declares %d views)", viewID, len(wsp.Views))))
-		}
-
-		if wsp.Views[i].Origin != views.OriginGenerated {
-			return nil, diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("view '%s' is authored: render --views writes generated views only", viewID)))
-		}
-
-		return []*views.Definition{&wsp.Views[i]}, nil
+		return selectViewByID(wsp, viewID)
 	}
 
+	return generatedViews(wsp), nil
+}
+
+func selectViewByID(wsp *workspace.Workspace, viewID string) ([]*views.Definition, error) {
+	idx := slices.IndexFunc(wsp.Views, func(v views.Definition) bool { return v.ID == viewID })
+	if idx < 0 {
+		return nil, diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("unknown --view-id '%s' (the workspace declares %d views)", viewID, len(wsp.Views))))
+	}
+
+	if wsp.Views[idx].Origin != views.OriginGenerated {
+		return nil, diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("view '%s' is authored: render --views writes generated views only", viewID)))
+	}
+
+	return []*views.Definition{&wsp.Views[idx]}, nil
+}
+
+func generatedViews(wsp *workspace.Workspace) []*views.Definition {
 	var out []*views.Definition
 
 	for i := range wsp.Views {
@@ -68,7 +76,7 @@ func selectViews(wsp *workspace.Workspace, viewID string) ([]*views.Definition, 
 		}
 	}
 
-	return out, nil
+	return out
 }
 
 // viewFile is a file that `render --views` writes.

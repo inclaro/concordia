@@ -84,7 +84,7 @@ func requireAsrLinTagNoDigestProvenance(t *testing.T, r *asrRepo, doc, sidecar j
 	dir, paths := r.bundleFiles()
 
 	for _, summary := range doc.at("assurance", "statements").list() {
-		requireStatementInBundle(t, dir, paths, summary.at("digest").str(), "")
+		requireStatementInBundle(t, dir, paths, bundleStatementWant{digest: summary.at("digest").str()})
 	}
 }
 

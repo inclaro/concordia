@@ -59,33 +59,66 @@ type ObjKey struct {
 	NamespaceUnresolved bool
 }
 
+type (
+	idPart       string
+	objKeyText   string
+	scopedIDText string
+)
+
+type diagramElementInput struct {
+	file                 string
+	diagramQualifiedName string
+	elementID            string
+}
+
+type declarationMode uint8
+
+const (
+	declarationsLenient declarationMode = iota
+	declarationsStrict
+)
+
 // ParseObjKey reads `<group>/<Kind>/<namespace>/<name>`. A `_` namespace means
 // a cluster-scoped kind and gives no namespace. A `?` namespace means an
 // undeclared namespace and stays unresolved; it is never defaulted.
 func ParseObjKey(objKey string) (ObjKey, error) {
-	parts := strings.SplitN(objKey, "/", objKeyParts)
+	parts, err := splitObjKeyParts(objKeyText(objKey))
+	if err != nil {
+		return ObjKey{}, err
+	}
+
+	key := ObjKey{Group: parts[0], Kind: parts[1], Name: parts[3]}
+	assignObjKeyNamespace(&key, idPart(parts[2]))
+
+	return key, nil
+}
+
+func splitObjKeyParts(raw objKeyText) ([]string, error) {
+	text := string(raw)
+
+	parts := strings.SplitN(text, "/", objKeyParts)
 	if len(parts) != objKeyParts {
-		return ObjKey{}, fmt.Errorf("%w: %q has no <group>/<Kind>/<namespace>/<name> form", ErrInvalidObjKey, objKey)
+		return nil, fmt.Errorf("%w: %q has no <group>/<Kind>/<namespace>/<name> form", ErrInvalidObjKey, text)
 	}
 
 	for i, part := range parts {
 		if part == "" {
-			return ObjKey{}, fmt.Errorf("%w: %q has an empty part %d", ErrInvalidObjKey, objKey, i+1)
+			return nil, fmt.Errorf("%w: %q has an empty part %d", ErrInvalidObjKey, text, i+1)
 		}
 	}
 
-	key := ObjKey{Group: parts[0], Kind: parts[1], Name: parts[3]}
+	return parts, nil
+}
 
-	switch parts[2] {
+func assignObjKeyNamespace(key *ObjKey, ns idPart) {
+	switch string(ns) {
 	case objKeyClusterScoped:
 		key.ClusterScoped = true
 	case objKeyUnresolved:
 		key.NamespaceUnresolved = true
 	default:
-		key.Namespace = parts[2]
+		key.Namespace = string(ns)
 	}
-
-	return key, nil
 }
 
 // ObjKeyFromQualifiedName gives the obj_key part of a Resource qualified name
@@ -134,8 +167,8 @@ type ScopedID struct {
 // namespace stays UnresolvedPart.
 func NewScopedID(environment, cluster string, key ObjKey) ScopedID {
 	scoped := ScopedID{
-		Environment: unresolvedIfEmpty(environment),
-		Cluster:     unresolvedIfEmpty(cluster),
+		Environment: unresolvedIfEmpty(idPart(environment)),
+		Cluster:     unresolvedIfEmpty(idPart(cluster)),
 		APIGroup:    key.Group,
 		Kind:        key.Kind,
 		Name:        key.Name,
@@ -167,12 +200,12 @@ func ScopedIDFromObjKey(environment, cluster, objKey string) (ScopedID, error) {
 	return NewScopedID(environment, cluster, key), nil
 }
 
-func unresolvedIfEmpty(s string) string {
-	if s == "" {
+func unresolvedIfEmpty(part idPart) string {
+	if part == "" {
 		return UnresolvedPart
 	}
 
-	return s
+	return string(part)
 }
 
 // WithNamespace gives the identity with a namespace that rendering or a
@@ -211,25 +244,16 @@ func (id *ScopedID) Resolved() bool {
 // empty. A `/` or `%` inside a part is written as %2F or %25.
 func (id ScopedID) String() string {
 	return scopedIDPrefix + strings.Join([]string{
-		escapeIDPart(id.Environment), escapeIDPart(id.Cluster), escapeIDPart(id.APIGroup),
-		escapeIDPart(id.Kind), escapeIDPart(id.Namespace), escapeIDPart(id.Name),
+		escapeIDPart(idPart(id.Environment)), escapeIDPart(idPart(id.Cluster)), escapeIDPart(idPart(id.APIGroup)),
+		escapeIDPart(idPart(id.Kind)), escapeIDPart(idPart(id.Namespace)), escapeIDPart(idPart(id.Name)),
 	}, "/")
 }
 
 // ParseScopedID reads the canonical form that String makes.
 func ParseScopedID(s string) (ScopedID, error) {
-	rest, ok := strings.CutPrefix(s, scopedIDPrefix)
-	if !ok {
-		return ScopedID{}, fmt.Errorf("%w: %q does not start with %q", ErrInvalidScopedID, s, scopedIDPrefix)
-	}
-
-	parts := strings.Split(rest, "/")
-	if len(parts) != scopedIDParts {
-		return ScopedID{}, fmt.Errorf("%w: %q has %d parts, want %d", ErrInvalidScopedID, s, len(parts), scopedIDParts)
-	}
-
-	for i := range parts {
-		parts[i] = unescapeIDPart(parts[i])
+	parts, err := splitScopedIDParts(scopedIDText(s))
+	if err != nil {
+		return ScopedID{}, err
 	}
 
 	return ScopedID{
@@ -238,24 +262,46 @@ func ParseScopedID(s string) (ScopedID, error) {
 	}, nil
 }
 
-var idPartEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
+func splitScopedIDParts(raw scopedIDText) ([]string, error) {
+	text := string(raw)
 
-func escapeIDPart(s string) string {
-	if s == UnresolvedPart {
-		return s
+	rest, ok := strings.CutPrefix(text, scopedIDPrefix)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q does not start with %q", ErrInvalidScopedID, text, scopedIDPrefix)
 	}
 
-	return idPartEscaper.Replace(s)
+	parts := strings.Split(rest, "/")
+	if len(parts) != scopedIDParts {
+		return nil, fmt.Errorf("%w: %q has %d parts, want %d", ErrInvalidScopedID, text, len(parts), scopedIDParts)
+	}
+
+	for i := range parts {
+		parts[i] = unescapeIDPart(idPart(parts[i]))
+	}
+
+	return parts, nil
+}
+
+var idPartEscaper = strings.NewReplacer("%", "%25", "/", "%2F")
+
+func escapeIDPart(part idPart) string {
+	text := string(part)
+	if text == UnresolvedPart {
+		return text
+	}
+
+	return idPartEscaper.Replace(text)
 }
 
 var idPartUnescaper = strings.NewReplacer("%2F", "/", "%25", "%")
 
-func unescapeIDPart(s string) string {
-	if s == "%7E" {
+func unescapeIDPart(part idPart) string {
+	text := string(part)
+	if text == "%7E" {
 		return UnresolvedPart
 	}
 
-	return idPartUnescaper.Replace(s)
+	return idPartUnescaper.Replace(text)
 }
 
 // Declaration is one manifest declaration of a resource.
@@ -285,6 +331,24 @@ func (g *DeclarationGroup) Competing() bool { return len(g.Declarations) > 1 }
 // that declare one obj_key are two nodes (O2); grouping by ScopedID is what
 // finds them. The same obj_key in two environments gives two groups.
 func GroupDeclarations(decls []Declaration) []DeclarationGroup {
+	byID, order := indexDeclarationsByID(decls)
+
+	groups := make([]DeclarationGroup, 0, len(order))
+
+	for _, id := range order {
+		group := byID[id]
+		slices.SortFunc(group.Declarations, func(a, b Declaration) int { return compareDeclarations(&a, &b) })
+		groups = append(groups, *group)
+	}
+
+	slices.SortFunc(groups, func(a, b DeclarationGroup) int {
+		return canonjson.CompareUTF16(a.ID.String(), b.ID.String())
+	})
+
+	return groups
+}
+
+func indexDeclarationsByID(decls []Declaration) (map[ScopedID]*DeclarationGroup, []ScopedID) {
 	byID := map[ScopedID]*DeclarationGroup{}
 
 	var order []ScopedID
@@ -300,19 +364,7 @@ func GroupDeclarations(decls []Declaration) []DeclarationGroup {
 		g.Declarations = append(g.Declarations, decls[i])
 	}
 
-	groups := make([]DeclarationGroup, 0, len(order))
-
-	for _, id := range order {
-		group := byID[id]
-		slices.SortFunc(group.Declarations, func(a, b Declaration) int { return compareDeclarations(&a, &b) })
-		groups = append(groups, *group)
-	}
-
-	slices.SortFunc(groups, func(a, b DeclarationGroup) int {
-		return canonjson.CompareUTF16(a.ID.String(), b.ID.String())
-	})
-
-	return groups
+	return byID, order
 }
 
 // compareDeclarations orders declarations by path, line, and node ID.
@@ -359,16 +411,20 @@ func Conflicts(groups []DeclarationGroup) []Conflict {
 			continue
 		}
 
-		c := Conflict{ID: g.ID, Certain: g.ID.EnvironmentResolved() && g.ID.NamespaceResolved()}
-		for j := range g.Declarations {
-			d := &g.Declarations[j]
-			c.Locations = append(c.Locations, Location{NodeID: d.NodeID, Path: d.Path, Line: d.Line})
-		}
-
-		out = append(out, c)
+		out = append(out, conflictOfGroup(g))
 	}
 
 	return out
+}
+
+func conflictOfGroup(g *DeclarationGroup) Conflict {
+	c := Conflict{ID: g.ID, Certain: g.ID.EnvironmentResolved() && g.ID.NamespaceResolved()}
+	for j := range g.Declarations {
+		d := &g.Declarations[j]
+		c.Locations = append(c.Locations, Location{NodeID: d.NodeID, Path: d.Path, Line: d.Line})
+	}
+
+	return c
 }
 
 // Prefixes of the qualified names of project-wide nodes that carry no file
@@ -460,27 +516,35 @@ const diagramOrdinalMarker = "#diagram-"
 // `<file path without extension, "/" as ".">.<section>#diagram-<ordinal>`,
 // without the project prefix; file is the diagram file, repository relative.
 func DiagramElementOf(file, diagramQualifiedName, elementID string) (DiagramElementID, error) {
-	stem := strings.ReplaceAll(strings.TrimSuffix(file, path.Ext(file)), "/", ".") + "."
+	return parseDiagramElement(diagramElementInput{
+		file:                 file,
+		diagramQualifiedName: diagramQualifiedName,
+		elementID:            elementID,
+	})
+}
 
-	rest, ok := strings.CutPrefix(diagramQualifiedName, stem)
+func parseDiagramElement(input diagramElementInput) (DiagramElementID, error) {
+	stem := strings.ReplaceAll(strings.TrimSuffix(input.file, path.Ext(input.file)), "/", ".") + "."
+
+	rest, ok := strings.CutPrefix(input.diagramQualifiedName, stem)
 	if !ok {
-		return DiagramElementID{}, fmt.Errorf("%w: %q does not start with %q", ErrDiagramQualifiedName, diagramQualifiedName, stem)
+		return DiagramElementID{}, fmt.Errorf("%w: %q does not start with %q", ErrDiagramQualifiedName, input.diagramQualifiedName, stem)
 	}
 
 	section, ordinal, ok := strings.Cut(rest, diagramOrdinalMarker)
 	if !ok || section == "" {
-		return DiagramElementID{}, fmt.Errorf("%w: %q has no section and %s<ordinal>", ErrDiagramQualifiedName, diagramQualifiedName, diagramOrdinalMarker)
+		return DiagramElementID{}, fmt.Errorf("%w: %q has no section and %s<ordinal>", ErrDiagramQualifiedName, input.diagramQualifiedName, diagramOrdinalMarker)
 	}
 
 	if _, err := strconv.Atoi(ordinal); err != nil {
 		return DiagramElementID{}, fmt.Errorf("%w: ordinal %q: %w", ErrDiagramQualifiedName, ordinal, err)
 	}
 
-	if elementID == "" {
+	if input.elementID == "" {
 		return DiagramElementID{}, fmt.Errorf("%w: no element_id", ErrDiagramQualifiedName)
 	}
 
-	return DiagramElementID{File: file, Section: section, ElementID: elementID}, nil
+	return DiagramElementID{File: input.file, Section: section, ElementID: input.elementID}, nil
 }
 
 // String gives `<file>#<section>#<element_id>`.
@@ -577,18 +641,18 @@ func ScopedIDOf(n *ObservedNode, cluster string) (ScopedID, bool, error) {
 // obj_key, ordered by observed ID. clusterOf gives the cluster of an
 // environment id (nil or an empty result means no cluster is declared).
 func DeclarationsOf(nodes map[string]ObservedNode, clusterOf func(environment string) string) ([]Declaration, error) {
-	return declarationsOf(nodes, clusterOf, true)
+	return declarationsOf(nodes, clusterOf, declarationsStrict)
 }
 
 // DeclarationsOfValid is DeclarationsOf for a graph that a provider owns: a node with a malformed obj_key is not a
 // declaration and is skipped, so that it does not hide the competing declarations of the other nodes.
 func DeclarationsOfValid(nodes map[string]ObservedNode, clusterOf func(environment string) string) []Declaration {
-	out, _ := declarationsOf(nodes, clusterOf, false)
+	out, _ := declarationsOf(nodes, clusterOf, declarationsLenient)
 
 	return out
 }
 
-func declarationsOf(nodes map[string]ObservedNode, clusterOf func(environment string) string, strict bool) ([]Declaration, error) {
+func declarationsOf(nodes map[string]ObservedNode, clusterOf func(environment string) string, mode declarationMode) ([]Declaration, error) {
 	ids := make([]string, 0, len(nodes))
 	for id := range nodes {
 		ids = append(ids, id)
@@ -601,8 +665,8 @@ func declarationsOf(nodes map[string]ObservedNode, clusterOf func(environment st
 	for _, nodeID := range ids {
 		node := nodes[nodeID]
 
-		decl, ok, err := declarationOfNode(nodeID, &node, clusterOf)
-		if err != nil && strict {
+		decl, ok, err := declarationOfNode(indexedNode{id: nodeID, node: &node}, clusterOf)
+		if err != nil && mode == declarationsStrict {
 			return nil, err
 		}
 
@@ -616,17 +680,17 @@ func declarationsOf(nodes map[string]ObservedNode, clusterOf func(environment st
 
 // declarationOfNode makes the declaration of one node. The bool is false for
 // a node with no obj_key or a malformed one; the error reports the latter.
-func declarationOfNode(nodeID string, node *ObservedNode, clusterOf func(environment string) string) (Declaration, bool, error) {
-	scoped, ok, err := ScopedIDOf(node, clusterOfNode(node, clusterOf))
+func declarationOfNode(entry indexedNode, clusterOf func(environment string) string) (Declaration, bool, error) {
+	scoped, ok, err := ScopedIDOf(entry.node, clusterOfNode(entry.node, clusterOf))
 	if err != nil {
-		return Declaration{}, false, fmt.Errorf("node %s: %w", nodeID, err)
+		return Declaration{}, false, fmt.Errorf("node %s: %w", entry.id, err)
 	}
 
 	if !ok {
 		return Declaration{}, false, nil
 	}
 
-	return Declaration{ID: scoped, NodeID: nodeID, Path: node.FilePath, Line: node.StartLine}, true, nil
+	return Declaration{ID: scoped, NodeID: entry.id, Path: entry.node.FilePath, Line: entry.node.StartLine}, true, nil
 }
 
 // DecisionOfNode reads an `ADR` node: its file path and its properties kept verbatim.
@@ -675,14 +739,14 @@ func AnnotateScopedIDs(nodes map[string]ObservedNode, clusterOf func(environment
 // clusterOfNode gives the cluster of the environment of a node, empty when
 // the node has no resolved environment or clusterOf is nil.
 func clusterOfNode(node *ObservedNode, clusterOf func(environment string) string) string {
-	if clusterOf == nil || !environmentDeclared(node.Environment) {
+	if clusterOf == nil || !hasDeclaredEnvironment(node) {
 		return ""
 	}
 
 	return clusterOf(node.Environment)
 }
 
-// environmentDeclared says whether an environment id names a declared environment.
-func environmentDeclared(environment string) bool {
-	return environment != "" && environment != EnvironmentUnresolved
+// hasDeclaredEnvironment says whether a node has a declared environment id.
+func hasDeclaredEnvironment(node *ObservedNode) bool {
+	return node.Environment != "" && node.Environment != EnvironmentUnresolved
 }

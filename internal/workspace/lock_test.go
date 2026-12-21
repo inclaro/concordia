@@ -49,14 +49,21 @@ func writeLockText(t *testing.T, text string) string {
 	return filepath.Join(dir, "lock")
 }
 
+func isWRK002InvalidInput(err error) bool {
+	var de *diag.Error
+	if !errors.As(err, &de) {
+		return false
+	}
+
+	return de.Diagnostic.Code == codeWRK002 && de.ExitCode == diag.InvalidInput
+}
+
 // expectReadLockRejected reports lockfile text that ReadLock does not reject with a CO-WRK-002 error and exit 2.
 func expectReadLockRejected(t *testing.T, text string) {
 	t.Helper()
 
 	_, _, err := workspace.ReadLock(writeLockText(t, text))
-
-	var de *diag.Error
-	if !errors.As(err, &de) || de.Diagnostic.Code != codeWRK002 || de.ExitCode != diag.InvalidInput {
+	if !isWRK002InvalidInput(err) {
 		t.Errorf("%q: err %v", text, err)
 	}
 }

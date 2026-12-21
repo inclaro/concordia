@@ -34,14 +34,17 @@ func stripRefs(doc any) any {
 	return out
 }
 
+// pathSegment is a single unescaped segment of a document path.
+type pathSegment string
+
 // match is a value of a document and its path (unescaped segments).
 type match struct {
 	value any
 	path  []string
 }
 
-func (m match) at(segment string, value any) match {
-	return match{path: append(append([]string{}, m.path...), segment), value: value}
+func (m match) at(segment pathSegment, value any) match {
+	return match{path: append(append([]string{}, m.path...), string(segment)), value: value}
 }
 
 // isObject is lodash isObject for JSON values: an object or an array.
@@ -61,7 +64,7 @@ func children(parent match) []match {
 	case []any:
 		out := make([]match, len(typed))
 		for i, item := range typed {
-			out[i] = parent.at(strconv.Itoa(i), item)
+			out[i] = parent.at(pathSegment(strconv.Itoa(i)), item)
 		}
 
 		return out
@@ -70,7 +73,7 @@ func children(parent match) []match {
 		out := make([]match, len(keys))
 
 		for i, key := range keys {
-			out[i] = parent.at(key, typed[key])
+			out[i] = parent.at(pathSegment(key), typed[key])
 		}
 
 		return out
@@ -92,7 +95,7 @@ func prop(parent match, key string) (match, bool) {
 		return match{}, false
 	}
 
-	return parent.at(key, member), true
+	return parent.at(pathSegment(key), member), true
 }
 
 // props gives prop for each match that has the key.
@@ -160,7 +163,7 @@ func lintTarget(m match, field string) match {
 		return p
 	}
 
-	return m.at(field, nil)
+	return m.at(pathSegment(field), nil)
 }
 
 // truthy is JavaScript truthiness of a JSON value.
@@ -187,7 +190,7 @@ func jsString(v any) string {
 	case bool:
 		return strconv.FormatBool(typed)
 	case float64:
-		return jsNumberText(typed)
+		return jsFloat(typed).text()
 	case string:
 		return typed
 	case []any:
@@ -205,8 +208,13 @@ func jsString(v any) string {
 	return "[object Object]"
 }
 
-// jsNumberText is JavaScript String() of a number.
-func jsNumberText(number float64) string {
+// jsFloat formats a JSON number using JavaScript String() semantics.
+type jsFloat float64
+
+// text is JavaScript String() of a number.
+func (n jsFloat) text() string {
+	number := float64(n)
+
 	switch {
 	case math.IsNaN(number):
 		return "NaN"
@@ -219,15 +227,15 @@ func jsNumberText(number float64) string {
 	}
 
 	if abs := math.Abs(number); abs >= 1e21 || abs < 1e-6 {
-		return jsExponentText(number)
+		return n.exponentText()
 	}
 
 	return strconv.FormatFloat(number, 'f', -1, 64)
 }
 
-// jsExponentText writes a number in the exponent form of JavaScript: "1e+21", "1.5e-7".
-func jsExponentText(number float64) string {
-	text := strconv.FormatFloat(number, 'e', -1, 64)
+// exponentText writes a number in the exponent form of JavaScript: "1e+21", "1.5e-7".
+func (n jsFloat) exponentText() string {
+	text := strconv.FormatFloat(float64(n), 'e', -1, 64)
 	mantissa, exp, _ := strings.Cut(text, "e")
 	exp = strings.TrimLeft(exp, "+")
 
@@ -402,7 +410,7 @@ func closestPath(doc any, path []string) []string {
 	piece := doc
 
 	for _, segment := range path {
-		next, found := stepInto(piece, segment)
+		next, found := stepInto(piece, pathSegment(segment))
 		if !found {
 			return out
 		}
@@ -417,32 +425,33 @@ func closestPath(doc any, path []string) []string {
 
 // stepInto gives the member of an object, or the item of an array, that the
 // path segment names. found is false when the value has no such member or item.
-func stepInto(piece any, segment string) (next any, found bool) {
+func stepInto(piece any, segment pathSegment) (next any, found bool) {
 	switch typed := piece.(type) {
 	case obj:
-		next, found = typed[segment]
+		next, found = typed[string(segment)]
 
 		return next, found
 	case []any:
-		index, valid := arrayIndex(segment, len(typed))
-		if !valid {
-			return nil, false
-		}
-
-		return typed[index], true
+		return stepSlice(typed, segment)
 	}
 
 	return nil, false
 }
 
-// arrayIndex reads a canonical array index (no sign, no leading zero) below size.
-func arrayIndex(segment string, size int) (index int, valid bool) {
-	index, err := strconv.Atoi(segment)
-	if err != nil || strconv.Itoa(index) != segment {
-		return 0, false
+// stepSlice reads the item of items at a canonical array index (no sign, no leading zero).
+func stepSlice(items []any, segment pathSegment) (any, bool) {
+	text := string(segment)
+
+	index, err := strconv.Atoi(text)
+	if err != nil || strconv.Itoa(index) != text {
+		return nil, false
 	}
 
-	return index, index >= 0 && index < size
+	if index < 0 || index >= len(items) {
+		return nil, false
+	}
+
+	return items[index], true
 }
 
 // pointerOf gives the escaped JSON Pointer of a path.

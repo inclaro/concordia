@@ -185,7 +185,9 @@ func verifyProducer(ctx context.Context, exe string, producer *workspace.Produce
 		return err
 	}
 
-	return cosign.VerifyBlobAttestation(ctx, exe, input.Path, input.Loaded.Statement.PredicateType, opts)
+	return cosign.VerifyBlobAttestation(ctx, &cosign.VerifyAttestationRequest{
+		Cosign: exe, Bundle: input.Path, PredicateType: input.Loaded.Statement.PredicateType, Options: opts,
+	})
 }
 
 // path gives the cosign executable, looked up once.

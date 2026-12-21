@@ -11,10 +11,17 @@ var factDimensions = map[policy.Dimension]bool{
 	policy.DimensionContainer: true, policy.DimensionWorkload: true, policy.DimensionRepository: true, policy.DimensionEvidenceRole: true,
 }
 
+// factRef pairs the subject-side anchor with the bound edge being resolved.
+type factRef struct {
+	bound  *BoundEdge
+	anchor string
+}
+
 // contextFor gives the property values that a selector sees: those of the fact (anchor is the observed entity
 // of the subject), or, with no fact (bound is nil), those of the subject itself. A property with no source here
 // (trust context, data classification, governance scope) or no value on the fact is unknown, never false.
 func (r *obligationRun) contextFor(anchor string, bound *BoundEdge) policy.ResolverSet {
+	fact := &factRef{anchor: anchor, bound: bound}
 	set := policy.ResolverSet{
 		policy.DimensionArchitecture: r.architectureProperty,
 		policy.DimensionObservedKind: func(property string) (string, bool) {
@@ -31,7 +38,7 @@ func (r *obligationRun) contextFor(anchor string, bound *BoundEdge) policy.Resol
 	}
 
 	if bound != nil {
-		r.addFactResolvers(set, anchor, bound)
+		r.addFactResolvers(set, fact)
 	}
 
 	return set
@@ -72,27 +79,14 @@ func edgeValue(edge *observation.EvidenceEdge, keys ...string) func(string) (str
 	}
 }
 
-// addFactResolvers adds the dimensions that only a fact has.
-func (r *obligationRun) addFactResolvers(set policy.ResolverSet, anchor string, bound *BoundEdge) {
-	edge := bound.Edge
-
-	set[policy.DimensionProtocol] = edgeValue(edge, "protocol")
-	set[policy.DimensionOperation] = edgeValue(edge, "operation")
-	set[policy.DimensionInterface] = edgeValue(edge, "interface")
-	set[policy.DimensionRepository] = func(property string) (string, bool) {
-		if value, ok := edgeValue(edge, "repository")(property); ok {
-			return value, true
-		}
-
-		anchorNode := r.e.nodes[anchor]
-		repo := r.repositoryOf(&anchorNode)
-
-		return repo, property == policy.PropertyValue && repo != ""
-	}
-	set[policy.DimensionEvidenceRole] = func(property string) (string, bool) {
+func evidenceRoleResolver(edge *observation.EvidenceEdge) func(string) (string, bool) {
+	return func(property string) (string, bool) {
 		return string(edge.Role), property == policy.PropertyValue && edge.Role != ""
 	}
-	set[policy.DimensionContainer] = func(property string) (string, bool) {
+}
+
+func containerPropertyResolver(edge *observation.EvidenceEdge) func(string) (string, bool) {
+	return func(property string) (string, bool) {
 		switch property {
 		case policy.PropertyName:
 			return edge.Occurrence, edge.Occurrence != ""
@@ -102,7 +96,34 @@ func (r *obligationRun) addFactResolvers(set policy.ResolverSet, anchor string, 
 
 		return "", false
 	}
-	set[policy.DimensionWorkload] = func(property string) (string, bool) { return r.workloadProperty(anchor, bound, property) }
+}
+
+// addFactResolvers adds the dimensions that only a fact has.
+func (r *obligationRun) addFactResolvers(set policy.ResolverSet, fact *factRef) {
+	edge := fact.bound.Edge
+
+	set[policy.DimensionProtocol] = edgeValue(edge, "protocol")
+	set[policy.DimensionOperation] = edgeValue(edge, "operation")
+	set[policy.DimensionInterface] = edgeValue(edge, "interface")
+	set[policy.DimensionRepository] = r.repositoryResolver(fact)
+	set[policy.DimensionEvidenceRole] = evidenceRoleResolver(edge)
+	set[policy.DimensionContainer] = containerPropertyResolver(edge)
+	set[policy.DimensionWorkload] = func(property string) (string, bool) { return r.workloadProperty(fact, property) }
+}
+
+func (r *obligationRun) repositoryResolver(fact *factRef) func(string) (string, bool) {
+	edge := fact.bound.Edge
+
+	return func(property string) (string, bool) {
+		if value, ok := edgeValue(edge, "repository")(property); ok {
+			return value, true
+		}
+
+		anchorNode := r.e.nodes[fact.anchor]
+		repo := r.repositoryOf(&anchorNode)
+
+		return repo, property == policy.PropertyValue && repo != ""
+	}
 }
 
 // factEnvironment gives the environment of a fact: its own, else that of the entity of the subject.
@@ -116,36 +137,49 @@ func (r *obligationRun) factEnvironment(anchor string, bound *BoundEdge) string 
 
 // workloadProperty reads a property of the workload of the fact from its scoped identity: the subject-side entity
 // when it is a resource, else the other endpoint. A part that the identity leaves unresolved is unknown.
-func (r *obligationRun) workloadProperty(anchor string, bound *BoundEdge, property string) (string, bool) {
-	candidates := []observation.ObservedNode{r.e.nodes[anchor], bound.From, bound.To}
+func (r *obligationRun) workloadProperty(fact *factRef, property string) (string, bool) {
+	candidates := []observation.ObservedNode{r.e.nodes[fact.anchor], fact.bound.From, fact.bound.To}
 
 	for i := range candidates {
-		if candidates[i].ScopedID == "" || !isWorkload(&candidates[i]) {
+		scoped, ok := workloadScopedID(&candidates[i])
+		if !ok {
 			continue
 		}
 
-		scoped, err := observation.ParseScopedID(candidates[i].ScopedID)
-		if err != nil {
-			continue
-		}
-
-		var value string
-
-		switch property {
-		case policy.PropertyCluster:
-			value = scoped.Cluster
-		case policy.PropertyNamespace:
-			value = scoped.Namespace
-		case policy.PropertyKind:
-			value = scoped.Kind
-		case policy.PropertyName:
-			value = scoped.Name
-		default:
-			return "", false
-		}
-
-		return value, value != "" && value != observation.UnresolvedPart
+		return scopedWorkloadPart(&scoped, property)
 	}
 
 	return "", false
+}
+
+func workloadScopedID(node *observation.ObservedNode) (observation.ScopedID, bool) {
+	if node.ScopedID == "" || !isWorkload(node) {
+		return observation.ScopedID{}, false
+	}
+
+	scoped, err := observation.ParseScopedID(node.ScopedID)
+	if err != nil {
+		return observation.ScopedID{}, false
+	}
+
+	return scoped, true
+}
+
+func scopedWorkloadPart(scoped *observation.ScopedID, property string) (string, bool) {
+	var value string
+
+	switch property {
+	case policy.PropertyCluster:
+		value = scoped.Cluster
+	case policy.PropertyNamespace:
+		value = scoped.Namespace
+	case policy.PropertyKind:
+		value = scoped.Kind
+	case policy.PropertyName:
+		value = scoped.Name
+	default:
+		return "", false
+	}
+
+	return value, value != "" && value != observation.UnresolvedPart
 }

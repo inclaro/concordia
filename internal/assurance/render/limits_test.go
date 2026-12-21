@@ -55,7 +55,7 @@ func failedWithoutOutput(t *testing.T, res *render.Result, gapKind string) {
 func TestOutputLimit(t *testing.T) {
 	t.Parallel()
 
-	opts := fakeOptions(t, fixtures(t), helmSource("production", "helm-shop/chart", "helm-shop/values/production.yaml"), `cat "`+fixtures(t)+`/helm-shop/recorded/production.yaml"`, nil)
+	opts := fakeOptions(t, fakeRenderSpec{root: fixtures(t), src: helmSource("production", "helm-shop/chart", "helm-shop/values/production.yaml"), body: `cat "` + fixtures(t) + `/helm-shop/recorded/production.yaml"`})
 	opts.Limits = render.Limits{Timeout: time.Minute, MaxOutputBytes: 100, MaxResources: 100}
 
 	res, err := render.Render(context.Background(), opts)
@@ -73,7 +73,7 @@ func TestOutputLimit(t *testing.T) {
 func TestResourceLimit(t *testing.T) {
 	t.Parallel()
 
-	opts := fakeOptions(t, fixtures(t), helmSource("production", "helm-shop/chart", "helm-shop/values/production.yaml"), `cat "`+fixtures(t)+`/helm-shop/recorded/production.yaml"`, nil)
+	opts := fakeOptions(t, fakeRenderSpec{root: fixtures(t), src: helmSource("production", "helm-shop/chart", "helm-shop/values/production.yaml"), body: `cat "` + fixtures(t) + `/helm-shop/recorded/production.yaml"`})
 	opts.Limits = render.Limits{Timeout: time.Minute, MaxOutputBytes: 1 << 20, MaxResources: 2}
 
 	res, err := render.Render(context.Background(), opts)
@@ -87,7 +87,7 @@ func TestResourceLimit(t *testing.T) {
 func TestTimeLimit(t *testing.T) {
 	t.Parallel()
 
-	opts := fakeOptions(t, fixtures(t), helmSource("production", "helm-shop/chart", "helm-shop/values/production.yaml"), "exec sleep 30", nil)
+	opts := fakeOptions(t, fakeRenderSpec{root: fixtures(t), src: helmSource("production", "helm-shop/chart", "helm-shop/values/production.yaml"), body: "exec sleep 30"})
 	opts.Limits = render.Limits{Timeout: 300 * time.Millisecond, MaxOutputBytes: 1 << 20, MaxResources: 100}
 
 	started := time.Now()
@@ -131,7 +131,7 @@ func TestPlainLimits(t *testing.T) {
 func TestInterruptedRender(t *testing.T) {
 	t.Parallel()
 
-	opts := fakeOptions(t, fixtures(t), helmSource("production", "helm-shop/chart", "helm-shop/values/production.yaml"), "exec sleep 30", nil)
+	opts := fakeOptions(t, fakeRenderSpec{root: fixtures(t), src: helmSource("production", "helm-shop/chart", "helm-shop/values/production.yaml"), body: "exec sleep 30"})
 
 	ctx, cancel := context.WithCancel(context.Background())
 

@@ -221,8 +221,8 @@ func budgetPlan(measure string, maxFindings int, edit func(*policy.RulePlan)) po
 
 func twoForbiddenEdges() []*observation.EvidenceEdge {
 	return []*observation.EvidenceEdge{
-		edgeOf(inv, store, observation.KindImports, observation.ConfidenceSyntactic, 3),
-		edgeOf(inv, notify, observation.KindImports, observation.ConfidenceSyntactic, 4),
+		edgeOf(inv, store, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 3}),
+		edgeOf(inv, notify, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 4}),
 	}
 }
 
@@ -347,7 +347,7 @@ func denyPathPlan(maxDepth int) policy.RulePlan {
 func TestDenyPathFindsATransitivePathThroughAnUnboundNode(t *testing.T) {
 	t.Parallel()
 
-	edges := []*observation.EvidenceEdge{edge(inv, helper), edgeOf(helper, store, observation.KindImports, observation.ConfidenceSyntactic, 8)}
+	edges := []*observation.EvidenceEdge{edge(inv, helper), edgeOf(helper, store, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 8})}
 
 	r, findings := evaluateOne(t, &scenario{edges: edges, plans: []policy.RulePlan{denyPathPlan(2)}})
 	f := wantViolation(t, r, findings, conformance.KindForbiddenPath)
@@ -368,7 +368,7 @@ func TestDenyPathFindsATransitivePathThroughAnUnboundNode(t *testing.T) {
 func TestDenyPathPassesWhenThePathIsLongerThanTheMaximumDepth(t *testing.T) {
 	t.Parallel()
 
-	edges := []*observation.EvidenceEdge{edge(inv, helper), edgeOf(helper, store, observation.KindImports, observation.ConfidenceSyntactic, 8)}
+	edges := []*observation.EvidenceEdge{edge(inv, helper), edgeOf(helper, store, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 8})}
 
 	r, findings := evaluateOne(t, &scenario{edges: edges, plans: []policy.RulePlan{denyPathPlan(1)}})
 	wantPass(t, r, findings)
@@ -378,7 +378,7 @@ func TestDenyPathCountsASubThresholdPath(t *testing.T) {
 	t.Parallel()
 
 	edges := []*observation.EvidenceEdge{
-		edge(inv, helper), edgeOf(helper, store, observation.KindImports, observation.ConfidenceHeuristic, 8),
+		edge(inv, helper), edgeOf(helper, store, edgeSpec{observation.KindImports, observation.ConfidenceHeuristic, 8}),
 	}
 
 	r, findings := evaluateOne(t, &scenario{edges: edges, plans: []policy.RulePlan{denyPathPlan(2)}})
@@ -394,7 +394,7 @@ func TestDenyPathCountsASubThresholdPath(t *testing.T) {
 func TestPrunedExternalHomonymEdgeDoesNotTriggerSubThresholdOrViolation(t *testing.T) {
 	t.Parallel()
 
-	pruned := edgeOf(inv, store, observation.KindImports, observation.ConfidenceHeuristic, 10)
+	pruned := edgeOf(inv, store, edgeSpec{observation.KindImports, observation.ConfidenceHeuristic, 10})
 	pruned.Properties = map[string]string{observation.PropertyPruned: "external-java-package-homonym"}
 
 	r, findings := evaluateOne(t, &scenario{edges: []*observation.EvidenceEdge{pruned}, plans: []policy.RulePlan{denyPathPlan(2)}})
@@ -438,7 +438,7 @@ func TestAggregationFileGroupsEdgesFromOneFile(t *testing.T) {
 func TestAggregationArchitecturePairGroupsAllEdgesOfThePair(t *testing.T) {
 	t.Parallel()
 
-	edges := append(twoForbiddenEdges(), edgeOf(contract, store, observation.KindCalls, observation.ConfidenceSyntactic, 5))
+	edges := append(twoForbiddenEdges(), edgeOf(contract, store, edgeSpec{observation.KindCalls, observation.ConfidenceSyntactic, 5}))
 	grouped := boundary(func(p *policy.RulePlan) {
 		p.Aggregation = policy.AggregationArchitecturePair
 		p.Subjects = []string{"billing", "fulfillment"}
@@ -463,7 +463,7 @@ func TestAggregationSymbolKeepsTheSourceSymbolApart(t *testing.T) {
 }
 
 func heuristicCallEdges() []*observation.EvidenceEdge {
-	return []*observation.EvidenceEdge{edgeOf(inv, store, observation.KindCalls, observation.ConfidenceHeuristic, 3)}
+	return []*observation.EvidenceEdge{edgeOf(inv, store, edgeSpec{observation.KindCalls, observation.ConfidenceHeuristic, 3})}
 }
 
 func TestEdgeKindsConfidenceKeepsAHeuristicEdgeUnknownByDefault(t *testing.T) {
@@ -505,10 +505,10 @@ func TestCoverageCountsEdgesBelowTheThresholdAndUnresolvedReferences(t *testing.
 	t.Parallel()
 
 	edges := []*observation.EvidenceEdge{
-		edgeOf(inv, store, observation.KindCalls, observation.ConfidenceHeuristic, 3),
-		edgeOf(inv, contract, observation.KindImports, observation.ConfidenceSyntactic, 4),
-		edgeOf(inv, notify, observation.KindAmbiguousUsage, observation.ConfidenceHeuristic, 5),
-		edgeOf(ledgerAPI, notify, observation.KindAmbiguousUsage, observation.ConfidenceHeuristic, 6),
+		edgeOf(inv, store, edgeSpec{observation.KindCalls, observation.ConfidenceHeuristic, 3}),
+		edgeOf(inv, contract, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 4}),
+		edgeOf(inv, notify, edgeSpec{observation.KindAmbiguousUsage, observation.ConfidenceHeuristic, 5}),
+		edgeOf(ledgerAPI, notify, edgeSpec{observation.KindAmbiguousUsage, observation.ConfidenceHeuristic, 6}),
 	}
 
 	r, _ := evaluateOne(t, &scenario{edges: edges, plans: []policy.RulePlan{boundary(nil)}})

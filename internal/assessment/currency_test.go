@@ -369,8 +369,11 @@ func TestIncrementalApprovals(t *testing.T) {
 	build := func(t *testing.T, delta func(*assessment.Delta)) (*assessment.EvalInput, *assessment.Approval) {
 		t.Helper()
 
-		files := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "        calmNodes: [api-gateway]\nassumptions",
-			"        calmNodes: [api-gateway]\n    - kind: role-binding\n      selector:\n        calmNodes: [api-gateway]\nassumptions")
+		files := edit(t, edgeFiles(), textEdit{
+			file: "assessments/ASM-EDGE/v1.yaml",
+			old:  "        calmNodes: [api-gateway]\nassumptions",
+			repl: "        calmNodes: [api-gateway]\n    - kind: role-binding\n      selector:\n        calmNodes: [api-gateway]\nassumptions",
+		})
 		in := edgeInputOf(t, newFacts(api), files)
 		first := approve(t, in, "ASM-EDGE-v1-0001", atDecision)
 
@@ -507,8 +510,11 @@ func TestAnUnresolvedBindingWidensTheClosure(t *testing.T) {
 	t.Parallel()
 
 	api := entryPoint("k8s:ingress/api", "api.example.com")
-	files := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "      selector:\n        calmNodes: [api-gateway]\nassumptions",
-		"      selector:\n        calmNodes: [api-gateway]\n        host: [api.example.com]\nassumptions")
+	files := edit(t, edgeFiles(), textEdit{
+		file: "assessments/ASM-EDGE/v1.yaml",
+		old:  "      selector:\n        calmNodes: [api-gateway]\nassumptions",
+		repl: "      selector:\n        calmNodes: [api-gateway]\n        host: [api.example.com]\nassumptions",
+	})
 	in := edgeInputOf(t, newFacts(api), files)
 	ap := approve(t, in, "ASM-EDGE-v1-0001", atDecision)
 

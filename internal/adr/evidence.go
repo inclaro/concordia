@@ -136,61 +136,64 @@ func (b *evidenceBuilder) projectOf(observedID string) string {
 
 // decisions collects the `ADR` nodes of the evidence, then the decision entities of paths that no node gave.
 func (b *evidenceBuilder) decisions(out *DecisionEvidence) {
-	add := func(node *observation.ObservedNode) {
-		decision, err := observation.DecisionOfNode(node)
-		if err != nil {
-			return
-		}
-
-		project := b.projectOf(node.ObservedID)
-		path := decision.Path
-
-		if _, seen := b.byPath[path]; seen {
-			b.byID[node.ObservedID] = path
-
-			return
-		}
-
-		b.byPath[path] = struct{}{}
-		b.byID[node.ObservedID] = path
-
-		out.Decisions = append(out.Decisions, EvidenceDecision{
-			Path:         path,
-			Project:      project,
-			ObservedID:   node.ObservedID,
-			AdrID:        decision.AdrID,
-			Label:        CanonicalID(decision.AdrID),
-			Title:        decision.Title,
-			Status:       decision.Status,
-			StatusText:   decision.StatusText,
-			Date:         decision.Date,
-			Deciders:     node.Properties["deciders"],
-			SupersededBy: decision.SupersededBy,
-			Line:         node.StartLine,
-		})
-	}
-
 	for _, id := range sortedNodeIDs(b.ev.Nodes) {
 		node := b.ev.Nodes[id]
 		if node.Label == observation.LabelDecision {
-			add(&node)
+			b.addDecisionNode(out, &node)
 		}
 	}
 
 	for i := range b.ev.Entities {
-		node := &b.ev.Entities[i]
-		if node.Label != observation.LabelDecision {
-			continue
-		}
-
-		if _, seen := b.byPath[node.FilePath]; seen {
-			b.byID[node.ObservedID] = node.FilePath
-
-			continue
-		}
-
-		add(node)
+		b.addDecisionEntity(out, &b.ev.Entities[i])
 	}
+}
+
+func (b *evidenceBuilder) addDecisionEntity(out *DecisionEvidence, node *observation.ObservedNode) {
+	if node.Label != observation.LabelDecision {
+		return
+	}
+
+	if _, seen := b.byPath[node.FilePath]; seen {
+		b.byID[node.ObservedID] = node.FilePath
+
+		return
+	}
+
+	b.addDecisionNode(out, node)
+}
+
+func (b *evidenceBuilder) addDecisionNode(out *DecisionEvidence, node *observation.ObservedNode) {
+	decision, err := observation.DecisionOfNode(node)
+	if err != nil {
+		return
+	}
+
+	project := b.projectOf(node.ObservedID)
+	decisionPath := decision.Path
+
+	if _, seen := b.byPath[decisionPath]; seen {
+		b.byID[node.ObservedID] = decisionPath
+
+		return
+	}
+
+	b.byPath[decisionPath] = struct{}{}
+	b.byID[node.ObservedID] = decisionPath
+
+	out.Decisions = append(out.Decisions, EvidenceDecision{
+		Path:         decisionPath,
+		Project:      project,
+		ObservedID:   node.ObservedID,
+		AdrID:        decision.AdrID,
+		Label:        CanonicalID(decision.AdrID),
+		Title:        decision.Title,
+		Status:       decision.Status,
+		StatusText:   decision.StatusText,
+		Date:         decision.Date,
+		Deciders:     node.Properties["deciders"],
+		SupersededBy: decision.SupersededBy,
+		Line:         node.StartLine,
+	})
 }
 
 func sortedNodeIDs(nodes map[string]observation.ObservedNode) []string {

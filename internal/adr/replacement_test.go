@@ -41,7 +41,7 @@ func TestReplacementSupersededDecisionListsItsLinksAndCandidates(t *testing.T) {
 	t.Parallel()
 
 	old := newDecision("ADR-0003", withApplicability(adr.ApplicabilitySuperseded, "superseded"), governing(orders), enforcedBy(coreRule),
-		successor("ADR-0007", true))
+		successor(adr.Neighbor{ID: "ADR-0007", Effective: true}))
 
 	res := review(old)[0]
 	wantReplacementViolation(t, &res, &adr.ReplacementResult{Reason: "superseded", Subjects: []string{orders}, Rules: []string{coreRule}})
@@ -55,7 +55,7 @@ func TestReplacementSupersededDecisionListsItsLinksAndCandidates(t *testing.T) {
 func TestReplacementPendingSuccessorIsNoCandidate(t *testing.T) {
 	t.Parallel()
 
-	res := review(newDecision("ADR-3", successor("ADR-7", false)))[0]
+	res := review(newDecision("ADR-3", successor(adr.Neighbor{ID: "ADR-7", Effective: false})))[0]
 	if res.Verdict != conformance.VerdictPass || len(res.Candidates) != 0 {
 		t.Errorf("result = %+v", res)
 	}

@@ -92,7 +92,7 @@ func depExpectViolationAt(t *testing.T, occ *conformance.OccurrenceResult, path,
 func depObligationsByKey(w *world, rule *policy.RulePlan) map[string]conformance.Obligation {
 	byKey := map[string]conformance.Obligation{}
 
-	built := conformance.BuildObligations(rule, w.model, w.typed.Workspace, w.loaded, nil)
+	built := conformance.BuildObligations(rule, &conformance.ObligationInput{Model: w.model, Workspace: w.typed.Workspace, Bindings: w.loaded})
 	for i := range built {
 		byKey[built[i].Subject+"/"+built[i].Environment] = built[i]
 	}
@@ -143,12 +143,12 @@ func TestBuildObligationsKeepsTheIDWhateverTheModelSays(t *testing.T) {
 	other := placedIn(policy.ObligationForbidden, policy.TargetOtherHostingTargets, "billing")
 
 	// The same rule and subject give one ID whatever the model says, and the two targets are two relations.
-	again := conformance.BuildObligations(&declared, typedModel(), w.typed.Workspace, w.loaded, nil)
+	again := conformance.BuildObligations(&declared, &conformance.ObligationInput{Model: typedModel(), Workspace: w.typed.Workspace, Bindings: w.loaded})
 	if again[0].ID != depObligationsByKey(w, &declared)["billing/production"].ID {
 		t.Error("the obligation ID depends on the model")
 	}
 
-	forbidden := conformance.BuildObligations(&other, w.model, w.typed.Workspace, w.loaded, nil)
+	forbidden := conformance.BuildObligations(&other, &conformance.ObligationInput{Model: w.model, Workspace: w.typed.Workspace, Bindings: w.loaded})
 	evalExpectEqual(t, "forbidden target mode", forbidden[0].Relation.TargetMode, policy.TargetOtherHostingTargets)
 
 	if !slices.Equal(forbidden[0].Relation.Target, []string{"ns-prod"}) {

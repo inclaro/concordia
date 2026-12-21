@@ -237,11 +237,19 @@ func placementMissing(fields Fields, required []string, digest string) []string 
 		out = append(out, "cluster")
 	}
 
-	if fields.Has(fieldDigest) && !ValidDigest(digest) && !slices.Contains(out, fieldDigest) {
+	if hasInvalidDigest(fields, out, digest) {
 		out = append(out, fieldDigest)
 	}
 
 	return out
+}
+
+func hasInvalidDigest(fields Fields, missing []string, digest string) bool {
+	if !fields.Has(fieldDigest) || ValidDigest(digest) {
+		return false
+	}
+
+	return !slices.Contains(missing, fieldDigest)
 }
 
 // Measurement is a `measurement/v1` predicate (spec quality-evaluation, "Measurements have a validated contract").

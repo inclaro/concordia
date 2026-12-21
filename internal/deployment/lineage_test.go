@@ -76,7 +76,7 @@ func TestLineageMutableTag(t *testing.T) {
 	for _, ref := range []string{ordersRepository + ":latest", ordersRepository, ordersRepository + ":1.4"} {
 		w, in := a10()
 		lineageDropUsesImage(w)
-		w.uses("w", "img", "app", ref)
+		w.uses("w", "img", "app", testImage(ref))
 		in.Evidence.Edges = w.edges
 
 		sub := deployment.BuildTrace(in).Subject("orders-service", "production")

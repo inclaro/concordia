@@ -452,7 +452,32 @@ func (e *SelectorExpr) leafString() string {
 // Compile: from the raw selector to an expression
 
 // Selector key classes.
-type selectorClass int
+type (
+	selectorClass int
+	selectorKey   string
+)
+
+type classifiedKeys struct {
+	legacy    []string
+	composing []string
+}
+
+type selectorIssue struct {
+	detail  string
+	pointer string
+}
+
+type operatorInput struct {
+	raw     any
+	key     string
+	pointer string
+}
+
+type dimensionValues struct {
+	dimension Dimension
+	pointer   string
+	values    []string
+}
 
 const (
 	// classLegacy: only calmNodes, nodeTypes, tags and ref (union, resolved to CALM IDs).
@@ -477,52 +502,52 @@ func classifySelector(sel rawSelector) (class selectorClass, problem string) {
 
 	slices.SortFunc(keys, canonjson.CompareUTF16)
 
-	var legacy, composing []string
+	var classified classifiedKeys
 
 	for _, key := range keys {
 		switch {
 		case slices.Contains(selectorKeys, key):
-			legacy = append(legacy, key)
-		case slices.Contains(operatorKeys, key), isDimensionKey(key):
-			composing = append(composing, key)
+			classified.legacy = append(classified.legacy, key)
+		case slices.Contains(operatorKeys, key), isDimensionKey(selectorKey(key)):
+			classified.composing = append(classified.composing, key)
 		default:
-			return classLegacy, unsupportedSelectorKeyProblem(key)
+			return classLegacy, unsupportedSelectorKeyProblem(selectorKey(key))
 		}
 	}
 
-	return classOfSelectorKeys(legacy, composing)
+	return classOfSelectorKeys(classified)
 }
 
 // unsupportedSelectorKeyProblem is the detail for a key that is none of the legacy keys, the dimensions and the operators.
-func unsupportedSelectorKeyProblem(key string) string {
-	if key == deployedInKey {
+func unsupportedSelectorKeyProblem(key selectorKey) string {
+	if string(key) == deployedInKey {
 		return "selector key '" + deployedInKey + "' is only valid as the whole subject or the whole relation.target " +
 			"of an obligation block, not in obligation.applies, an operator, a named selector, or another rule"
 	}
 
-	return "selector key '" + key + "' is not supported (use " + strings.Join(selectorKeys, ", ") +
+	return "selector key '" + string(key) + "' is not supported (use " + strings.Join(selectorKeys, ", ") +
 		", a dimension: " + dimensionList() + ", or an operator: " + strings.Join(operatorKeys, ", ") + ")"
 }
 
 // classOfSelectorKeys gives the class of a selector whose supported keys are the legacy and the composing ones.
-func classOfSelectorKeys(legacy, composing []string) (class selectorClass, problem string) {
+func classOfSelectorKeys(keys classifiedKeys) (class selectorClass, problem string) {
 	switch {
-	case len(legacy) > 0 && len(composing) > 0:
-		return classLegacy, "selector combines " + strings.Join(append(legacy, composing...), ", ") +
+	case len(keys.legacy) > 0 && len(keys.composing) > 0:
+		return classLegacy, "selector combines " + strings.Join(append(keys.legacy, keys.composing...), ", ") +
 			" without an operator; wrap them in allOf, anyOf or not (no implicit composition)"
-	case len(composing) > 1:
-		return classLegacy, "selector has the keys " + strings.Join(composing, ", ") +
+	case len(keys.composing) > 1:
+		return classLegacy, "selector has the keys " + strings.Join(keys.composing, ", ") +
 			" at one level without an operator; combine them with allOf, anyOf or not (no implicit composition)"
-	case len(composing) == 0:
+	case len(keys.composing) == 0:
 		return classLegacy, ""
-	case slices.Contains(operatorKeys, composing[0]):
+	case slices.Contains(operatorKeys, keys.composing[0]):
 		return classOperator, ""
 	}
 
 	return classDimension, ""
 }
 
-func isDimensionKey(key string) bool {
+func isDimensionKey(key selectorKey) bool {
 	_, ok := dimensionProperties[Dimension(key)]
 
 	return ok
@@ -539,8 +564,8 @@ func dimensionList() string {
 	return strings.Join(names, ", ")
 }
 
-func (c *compiler) selectorProblem(detail, pointer string) *diag.Diagnostic {
-	d := diag.New(diag.POL002, diag.Detail(detail), c.at(pointer))
+func (c *compiler) selectorProblem(issue selectorIssue) *diag.Diagnostic {
+	d := diag.New(diag.POL002, diag.Detail(issue.detail), c.at(issue.pointer))
 
 	return &d
 }
@@ -549,25 +574,25 @@ func (c *compiler) selectorProblem(detail, pointer string) *diag.Diagnostic {
 // keys calmNodes, nodeTypes, tags and ref becomes a leaf on the CALM ID of
 // the nodes that it resolves to; `{ref: name}` of a named selector that is an
 // expression becomes that expression.
-func (c *compiler) selectorExpr(sel rawSelector, pointer string, stack []string) (*SelectorExpr, *diag.Diagnostic) {
-	class, problem := classifySelector(sel)
+func (c *compiler) selectorExpr(req selectorRequest) (*SelectorExpr, *diag.Diagnostic) {
+	class, problem := classifySelector(req.sel)
 	if problem != "" {
-		return nil, c.selectorProblem(problem, pointer)
+		return nil, c.selectorProblem(selectorIssue{detail: problem, pointer: req.pointer})
 	}
 
 	switch class {
 	case classDimension:
-		return c.dimensionLeaf(sel, pointer)
+		return c.dimensionLeaf(req)
 	case classOperator:
-		return c.operatorExpr(sel, pointer, stack)
+		return c.operatorExpr(req)
 	case classLegacy:
 	}
 
-	if expr, d := c.namedExpressionRef(sel, pointer, stack); expr != nil || d != nil {
+	if expr, d := c.namedExpressionRef(req); expr != nil || d != nil {
 		return expr, d
 	}
 
-	ids, d := c.resolveSelector(sel, pointer, stack)
+	ids, d := c.resolveSelector(req)
 	if d != nil {
 		return nil, d
 	}
@@ -577,13 +602,13 @@ func (c *compiler) selectorExpr(sel rawSelector, pointer string, stack []string)
 
 // namedExpressionRef compiles `{ref: name}` of a named selector that is an
 // expression. It gives neither an expression nor a problem for any other selector.
-func (c *compiler) namedExpressionRef(sel rawSelector, pointer string, stack []string) (*SelectorExpr, *diag.Diagnostic) {
-	ref, ok := sel["ref"].(string)
-	if !ok || len(sel) != 1 {
+func (c *compiler) namedExpressionRef(req selectorRequest) (*SelectorExpr, *diag.Diagnostic) {
+	ref, ok := req.sel["ref"].(string)
+	if !ok || len(req.sel) != 1 {
 		return nil, nil
 	}
 
-	target, d := c.refTarget(ref, pointer, stack)
+	target, d := c.refTarget(refLookup{name: ref, pointer: req.pointer, stack: req.stack})
 	if d != nil {
 		return nil, d
 	}
@@ -592,16 +617,22 @@ func (c *compiler) namedExpressionRef(sel rawSelector, pointer string, stack []s
 		return nil, nil
 	}
 
-	return c.selectorExpr(target, "/selectors/"+ref, append(slices.Clone(stack), ref))
-}
-
-func (c *compiler) operatorExpr(sel rawSelector, pointer string, stack []string) (*SelectorExpr, *diag.Diagnostic) {
-	key, raw, ok := presentOperatorKey(sel)
-	if !ok {
-		return nil, c.selectorProblem("selector has no operator", pointer)
+	next := selectorRequest{
+		sel:     target,
+		pointer: "/selectors/" + ref,
+		stack:   append(slices.Clone(req.stack), ref),
 	}
 
-	operands, places, problem := c.operandsOf(key, raw, pointer)
+	return c.selectorExpr(next)
+}
+
+func (c *compiler) operatorExpr(req selectorRequest) (*SelectorExpr, *diag.Diagnostic) {
+	key, raw, ok := presentOperatorKey(req.sel)
+	if !ok {
+		return nil, c.selectorProblem(selectorIssue{detail: "selector has no operator", pointer: req.pointer})
+	}
+
+	operands, places, problem := c.operandsOf(operatorInput{raw: raw, key: key, pointer: req.pointer})
 	if problem != nil {
 		return nil, problem
 	}
@@ -609,7 +640,7 @@ func (c *compiler) operatorExpr(sel rawSelector, pointer string, stack []string)
 	expr := &SelectorExpr{Op: ExprOp(key), Operands: make([]*SelectorExpr, 0, len(operands))}
 
 	for i, operand := range operands {
-		child, d := c.selectorExpr(operand, places[i], stack)
+		child, d := c.selectorExpr(selectorRequest{sel: operand, pointer: places[i], stack: req.stack})
 		if d != nil {
 			return nil, d
 		}
@@ -633,35 +664,38 @@ func presentOperatorKey(sel rawSelector) (key string, raw any, ok bool) {
 
 // operandsOf reads the operands of an operator key and the pointer of each: `not` takes
 // one selector; `allOf` and `anyOf` take a non-empty list.
-func (c *compiler) operandsOf(key string, raw any, pointer string) (operands []rawSelector, places []string, problem *diag.Diagnostic) {
-	if ExprOp(key) == OpNot {
-		return c.notOperand(raw, pointer)
+func (c *compiler) operandsOf(op operatorInput) (operands []rawSelector, places []string, problem *diag.Diagnostic) {
+	if ExprOp(op.key) == OpNot {
+		return c.notOperand(op)
 	}
 
-	return c.listOperands(key, raw, pointer)
+	return c.listOperands(op)
 }
 
-func (c *compiler) notOperand(raw any, pointer string) (operands []rawSelector, places []string, problem *diag.Diagnostic) {
-	operand, isMap := raw.(map[string]any)
+func (c *compiler) notOperand(op operatorInput) (operands []rawSelector, places []string, problem *diag.Diagnostic) {
+	operand, isMap := op.raw.(map[string]any)
 	if !isMap {
-		return nil, nil, c.selectorProblem("'not' takes one selector", pointer+"/not")
+		return nil, nil, c.selectorProblem(selectorIssue{detail: "'not' takes one selector", pointer: op.pointer + "/not"})
 	}
 
-	return []rawSelector{operand}, []string{pointer + "/not"}, nil
+	return []rawSelector{operand}, []string{op.pointer + "/not"}, nil
 }
 
-func (c *compiler) listOperands(key string, raw any, pointer string) (operands []rawSelector, places []string, problem *diag.Diagnostic) {
-	list, _ := raw.([]any)
+func (c *compiler) listOperands(input operatorInput) (operands []rawSelector, places []string, problem *diag.Diagnostic) {
+	list, _ := input.raw.([]any)
 	if len(list) == 0 {
-		return nil, nil, c.selectorProblem("'"+key+"' takes a list of one or more selectors", pointer+"/"+key)
+		return nil, nil, c.selectorProblem(selectorIssue{
+			detail:  "'" + input.key + "' takes a list of one or more selectors",
+			pointer: input.pointer + "/" + input.key,
+		})
 	}
 
 	for i, item := range list {
-		place := pointer + "/" + key + "/" + strconv.Itoa(i)
+		place := input.pointer + "/" + input.key + "/" + strconv.Itoa(i)
 
 		operand, isMap := item.(map[string]any)
 		if !isMap {
-			return nil, nil, c.selectorProblem("'"+key+"' item is not a selector", place)
+			return nil, nil, c.selectorProblem(selectorIssue{detail: "'" + input.key + "' item is not a selector", pointer: place})
 		}
 
 		operands = append(operands, operand)
@@ -674,19 +708,19 @@ func (c *compiler) listOperands(key string, raw any, pointer string) (operands [
 // dimensionLeaf compiles `{dimension: value}`. A dimension with one value takes
 // a string or a list of strings; a structured dimension takes a map of its
 // properties, each a string or a list of strings.
-func (c *compiler) dimensionLeaf(sel rawSelector, pointer string) (*SelectorExpr, *diag.Diagnostic) {
-	for key, raw := range sel {
+func (c *compiler) dimensionLeaf(req selectorRequest) (*SelectorExpr, *diag.Diagnostic) {
+	for key, raw := range req.sel {
 		dimension := Dimension(key)
-		place := pointer + "/" + key
+		place := req.pointer + "/" + key
 		properties := dimensionProperties[dimension]
 
 		if len(properties) == 1 && properties[0] == PropertyValue {
 			values, ok := acceptedValues(raw)
 			if !ok {
-				return nil, c.selectorProblem("'"+key+"' takes a string or a list of strings", place)
+				return nil, c.selectorProblem(selectorIssue{detail: "'" + key + "' takes a string or a list of strings", pointer: place})
 			}
 
-			if d := c.checkDimensionValues(dimension, values, place); d != nil {
+			if d := c.checkDimensionValues(dimensionValues{dimension: dimension, pointer: place, values: values}); d != nil {
 				return nil, d
 			}
 
@@ -696,7 +730,7 @@ func (c *compiler) dimensionLeaf(sel rawSelector, pointer string) (*SelectorExpr
 		return c.structuredLeaf(dimension, raw, place)
 	}
 
-	return nil, c.selectorProblem("selector has no dimension", pointer)
+	return nil, c.selectorProblem(selectorIssue{detail: "selector has no dimension", pointer: req.pointer})
 }
 
 // structuredLeaf compiles the map of properties of a structured dimension.
@@ -705,19 +739,28 @@ func (c *compiler) structuredLeaf(dimension Dimension, raw any, place string) (*
 
 	fields, isMap := raw.(map[string]any)
 	if !isMap || len(fields) == 0 {
-		return nil, c.selectorProblem("'"+string(dimension)+"' takes a map of "+strings.Join(properties, ", "), place)
+		return nil, c.selectorProblem(selectorIssue{
+			detail:  "'" + string(dimension) + "' takes a map of " + strings.Join(properties, ", "),
+			pointer: place,
+		})
 	}
 
 	accepted := make(map[string][]string, len(fields))
 
 	for _, name := range slices.SortedFunc(maps.Keys(fields), canonjson.CompareUTF16) {
 		if !slices.Contains(properties, name) {
-			return nil, c.selectorProblem("'"+string(dimension)+"' has no property '"+name+"' (use "+strings.Join(properties, ", ")+")", place+"/"+name)
+			return nil, c.selectorProblem(selectorIssue{
+				detail:  "'" + string(dimension) + "' has no property '" + name + "' (use " + strings.Join(properties, ", ") + ")",
+				pointer: place + "/" + name,
+			})
 		}
 
 		values, ok := acceptedValues(fields[name])
 		if !ok {
-			return nil, c.selectorProblem("'"+string(dimension)+"."+name+"' takes a string or a list of strings", place+"/"+name)
+			return nil, c.selectorProblem(selectorIssue{
+				detail:  "'" + string(dimension) + "." + name + "' takes a string or a list of strings",
+				pointer: place + "/" + name,
+			})
 		}
 
 		accepted[name] = values
@@ -726,14 +769,14 @@ func (c *compiler) structuredLeaf(dimension Dimension, raw any, place string) (*
 	return MatchProperties(dimension, accepted), nil
 }
 
-func (c *compiler) checkDimensionValues(dimension Dimension, values []string, pointer string) *diag.Diagnostic {
-	if dimension != DimensionEvidenceRole {
+func (c *compiler) checkDimensionValues(input dimensionValues) *diag.Diagnostic {
+	if input.dimension != DimensionEvidenceRole {
 		return nil
 	}
 
-	for _, v := range values {
+	for _, v := range input.values {
 		if !observation.IsEvidenceRole(v) {
-			return c.selectorProblem("'evidenceRole' value '"+v+"' is not an evidence role", pointer)
+			return c.selectorProblem(selectorIssue{detail: "'evidenceRole' value '" + v + "' is not an evidence role", pointer: input.pointer})
 		}
 	}
 

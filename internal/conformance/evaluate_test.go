@@ -113,7 +113,7 @@ func TestBoundaryFlagsForbiddenEdgeAndSparesAllowedRoot(t *testing.T) {
 
 	out := conformance.Evaluate(build(&scenario{
 		observed: observed,
-		edges:    []*observation.EvidenceEdge{edge(inv, store), edgeOf(inv, contract, observation.KindImports, observation.ConfidenceSyntactic, 4)},
+		edges:    []*observation.EvidenceEdge{edge(inv, store), edgeOf(inv, contract, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 4})},
 		plans:    []policy.RulePlan{boundary(nil)},
 	}))
 
@@ -166,8 +166,8 @@ func TestBoundaryGroupsEdgesOfOneFingerprint(t *testing.T) {
 	out := conformance.Evaluate(build(&scenario{
 		observed: observed,
 		edges: []*observation.EvidenceEdge{
-			edgeOf(inv, store, observation.KindImports, observation.ConfidenceSyntactic, 3),
-			edgeOf(inv, store, observation.KindImports, observation.ConfidenceSyntactic, 9),
+			edgeOf(inv, store, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 3}),
+			edgeOf(inv, store, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 9}),
 		},
 		plans: []policy.RulePlan{boundary(nil)},
 	}))
@@ -187,7 +187,7 @@ func TestBoundaryUnknownForHeuristicEdgeBelowThreshold(t *testing.T) {
 
 	out := conformance.Evaluate(build(&scenario{
 		observed: observed,
-		edges:    []*observation.EvidenceEdge{edgeOf(inv, store, observation.KindCalls, observation.ConfidenceHeuristic, 3)},
+		edges:    []*observation.EvidenceEdge{edgeOf(inv, store, edgeSpec{observation.KindCalls, observation.ConfidenceHeuristic, 3})},
 		plans:    []policy.RulePlan{boundary(nil)},
 	}))
 	r := &out.RuleResults[0]
@@ -330,7 +330,7 @@ func TestDeclaredOnlyReportsUndeclaredAndContradiction(t *testing.T) {
 	out := conformance.Evaluate(build(&scenario{
 		observed: append(slices.Clone(observed), ledger),
 		edges: []*observation.EvidenceEdge{
-			edgeOf(inv, store, observation.KindCalls, observation.ConfidenceResolved, 3), edge(notify, inv), edge(inv, store),
+			edgeOf(inv, store, edgeSpec{observation.KindCalls, observation.ConfidenceResolved, 3}), edge(notify, inv), edge(inv, store),
 		},
 		relationships: rels,
 		plans:         []policy.RulePlan{declaredOnly()},
@@ -460,7 +460,7 @@ func TestReconcileClassifiesPairs(t *testing.T) {
 	ledger := obs("services.ledger.api", "services/ledger/api.py")
 	input := build(&scenario{
 		observed: append(slices.Clone(observed), ledger),
-		edges:    []*observation.EvidenceEdge{edge(inv, store), edge(notify, inv), edgeOf(inv, ledger, observation.KindCalls, observation.ConfidenceResolved, 3)},
+		edges:    []*observation.EvidenceEdge{edge(inv, store), edge(notify, inv), edgeOf(inv, ledger, edgeSpec{observation.KindCalls, observation.ConfidenceResolved, 3})},
 		relationships: []intent.RelationshipDeclaration{
 			connects("c1", "billing", "fulfillment", &intent.RelationshipObservation{AllowedEdgeKinds: []observation.CanonicalEdgeKind{observation.KindImports}, Required: true}),
 			connects("c2", "ledger", "billing", nil),
@@ -489,7 +489,7 @@ func TestFingerprintIgnoresLineAndNormalizesWindowsPaths(t *testing.T) {
 
 	run := func(line int) string {
 		out := conformance.Evaluate(build(&scenario{
-			observed: observed, edges: []*observation.EvidenceEdge{edgeOf(inv, store, observation.KindImports, observation.ConfidenceSyntactic, line)},
+			observed: observed, edges: []*observation.EvidenceEdge{edgeOf(inv, store, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, line})},
 			plans: []policy.RulePlan{boundary(nil)},
 		}))
 
@@ -593,7 +593,7 @@ func selectsPlan() policy.RulePlan {
 func evd05Workload() (*observation.ObservedNode, *observation.EvidenceEdge) {
 	workload := workloadNode("k8s.prod.billing::apps/Deployment/payments/billing", "k8s/prod/billing.yaml", 7)
 
-	return workload, edgeOf(inv, workload, observation.KindSelectsWorkload, observation.ConfidenceSyntactic, 5)
+	return workload, edgeOf(inv, workload, edgeSpec{observation.KindSelectsWorkload, observation.ConfidenceSyntactic, 5})
 }
 
 func evd05CheckFinding(t *testing.T, f *conformance.Finding, workload *observation.ObservedNode) {

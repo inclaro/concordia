@@ -154,12 +154,20 @@ func (s LabelSelector) IsEmpty() bool { return len(s.MatchLabels) == 0 && len(s.
 
 // Matches evaluates the selector against a label set.
 func (s LabelSelector) Matches(labels map[string]string) bool {
+	return s.matchesLabels(labels) && s.matchesExpressions(labels)
+}
+
+func (s LabelSelector) matchesLabels(labels map[string]string) bool {
 	for k, v := range s.MatchLabels {
 		if got, ok := labels[k]; !ok || got != v {
 			return false
 		}
 	}
 
+	return true
+}
+
+func (s LabelSelector) matchesExpressions(labels map[string]string) bool {
 	for _, req := range s.MatchExpressions {
 		if !req.matches(labels) {
 			return false

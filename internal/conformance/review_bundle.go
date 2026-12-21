@@ -22,34 +22,70 @@ const (
 
 // reviewEvidence collects the bundle data of the review evaluation.
 func reviewEvidence(review *reviewRun, wspace *workspace.Workspace) *ReviewEvidence {
-	if review == nil || review.eval == nil || review.set == nil {
+	if !hasReviewEvidence(review) {
 		return nil
 	}
 
-	out := &ReviewEvidence{Evaluation: review.eval, Authorities: []workspace.Authority{}, AuthorityDigest: reviewAuthorityDigest(wspace, review.anchor)}
-
-	switch {
-	case review.anchor.Readable() && review.anchor.Config != nil:
-		out.Authorities = append(out.Authorities, review.anchor.Config.Authorities...)
-	case wspace.Assessments != nil && wspace.Assessments.TrustAnchor == nil:
-		out.Authorities = append(out.Authorities, wspace.Assessments.Authorities...)
+	out := &ReviewEvidence{
+		Evaluation:      review.eval,
+		Authorities:     reviewAuthorities(review, wspace),
+		AuthorityDigest: reviewAuthorityDigest(wspace, review.anchor),
+		NotReproducible: unresolvedAssessments(wspace.Root, review.set.Assessments),
 	}
 
 	if review.anchor != nil {
 		out.AnchorRef, out.AnchorRevision = review.anchor.Ref, review.anchor.Revision
 	}
 
-	for _, a := range review.set.Assessments {
-		for _, evidence := range a.Evidence {
-			if bad := unresolvedEvidence(wspace.Root, a, evidence); bad != nil {
-				out.NotReproducible = append(out.NotReproducible, *bad)
-			}
+	return out
+}
+
+func hasReviewEvidence(review *reviewRun) bool {
+	if review == nil {
+		return false
+	}
+
+	return review.eval != nil && review.set != nil
+}
+
+func reviewAuthorities(review *reviewRun, wspace *workspace.Workspace) []workspace.Authority {
+	out := []workspace.Authority{}
+
+	if review.anchor.Readable() {
+		if review.anchor.Config != nil {
+			return append(out, review.anchor.Config.Authorities...)
 		}
 	}
 
-	slices.SortFunc(out.NotReproducible, func(x, y UnresolvedEvidence) int {
+	if wspace.Assessments != nil && wspace.Assessments.TrustAnchor == nil {
+		return append(out, wspace.Assessments.Authorities...)
+	}
+
+	return out
+}
+
+func unresolvedAssessments(root string, assessments []*assessment.Assessment) []UnresolvedEvidence {
+	unresolved := make([]UnresolvedEvidence, 0, len(assessments))
+
+	for _, a := range assessments {
+		unresolved = append(unresolved, unresolvedOfAssessment(root, a)...)
+	}
+
+	slices.SortFunc(unresolved, func(x, y UnresolvedEvidence) int {
 		return strings.Compare(x.Assessment+"\x00"+x.Evidence, y.Assessment+"\x00"+y.Evidence)
 	})
+
+	return unresolved
+}
+
+func unresolvedOfAssessment(root string, a *assessment.Assessment) []UnresolvedEvidence {
+	var out []UnresolvedEvidence
+
+	for _, evidence := range a.Evidence {
+		if bad := unresolvedEvidence(root, a, evidence); bad != nil {
+			out = append(out, *bad)
+		}
+	}
 
 	return out
 }

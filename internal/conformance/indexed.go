@@ -98,10 +98,13 @@ func ReadIndexedRevision(root, coverageFile, project string) string {
 		return ""
 	}
 
-	name, okName := rec.Project.(string)
-	rev, okRev := rec.SourceRevision.(string)
+	name, ok := rec.Project.(string)
+	if !ok || name != project {
+		return ""
+	}
 
-	if !okName || !okRev || name != project {
+	rev, ok := rec.SourceRevision.(string)
+	if !ok {
 		return ""
 	}
 

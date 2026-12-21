@@ -313,24 +313,9 @@ func writeRenderDSL(app *Context, wsp *workspace.Workspace, opts *renderOptions,
 
 // renderWithRun renders the job.
 func renderWithRun(ctx context.Context, app *Context, job *renderJob) error {
-	wsp, err := app.LoadWorkspace()
+	wsp, model, err := prepareRenderRun(ctx, app, job)
 	if err != nil {
 		return err
-	}
-
-	model, err := loadRenderModel(ctx, app, wsp, job.opts)
-	if err != nil {
-		return err
-	}
-
-	if err := checkRenderFocus(model, job.opts.focus); err != nil {
-		return err
-	}
-
-	if job.run == nil {
-		if job.run, err = renderRun(ctx, app, job.opts.results); err != nil {
-			return err
-		}
 	}
 
 	dsl, err := buildRenderDSL(app, wsp, model, job)
@@ -350,6 +335,30 @@ func renderWithRun(ctx context.Context, app *Context, job *renderJob) error {
 	}
 
 	return exportRendered(ctx, app, job, out)
+}
+
+func prepareRenderRun(ctx context.Context, app *Context, job *renderJob) (*workspace.Workspace, *intent.ArchitectureModel, error) {
+	wsp, err := app.LoadWorkspace()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	model, err := loadRenderModel(ctx, app, wsp, job.opts)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err := checkRenderFocus(model, job.opts.focus); err != nil {
+		return nil, nil, err
+	}
+
+	if job.run == nil {
+		if job.run, err = renderRun(ctx, app, job.opts.results); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	return wsp, model, nil
 }
 
 // renderBuildGlobs match the build files that bind a dynamic view to its elements.
@@ -390,7 +399,12 @@ func exportRendered(ctx context.Context, app *Context, job *renderJob, out rende
 	}
 
 	exportDir := filepath.Join(out.outDir, job.format)
-	if err := projection.Export(ctx, job.cli, out.dslPath, projection.ExportFormat(job.format), exportDir); err != nil {
+	if err := projection.Export(ctx, &projection.ExportRequest{
+		CLI:       job.cli,
+		DSLPath:   out.dslPath,
+		Format:    projection.ExportFormat(job.format),
+		OutputDir: exportDir,
+	}); err != nil {
 		return err
 	}
 

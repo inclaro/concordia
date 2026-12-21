@@ -454,7 +454,10 @@ func (fx *ratifyFixture) run(t *testing.T, args []string) cliResult {
 		Cwd:    fx.dir,
 	}
 
-	code := cli.Run(t.Context(), args, &io, cli.Deps{}, cli.BuildInfo{Version: "test"})
+	code := cli.Run(t.Context(), args, &cli.RunOptions{
+		IO:    &io,
+		Build: cli.BuildInfo{Version: "test"},
+	})
 
 	return cliResult{stdout: stdout.String(), stderr: stderr.String(), code: code}
 }

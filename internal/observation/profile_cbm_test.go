@@ -82,28 +82,44 @@ func goldenSchema(t *testing.T) (schema observation.GraphSchema, values map[stri
 	return schema, values
 }
 
-func TestCbmProfileHasEveryFamily(t *testing.T) {
-	p := cbmProfile(t)
+func requireEveryFamilyNameInProfile(t *testing.T, p *observation.CapabilityProfile) {
+	t.Helper()
 
 	for _, name := range observation.FamilyNames() {
 		if _, ok := p.Family(name); !ok {
 			t.Errorf("profile has no family %s", name)
 		}
 	}
+}
 
-	for _, f := range p.Families {
+func requireOnlyKnownFamiliesInProfile(t *testing.T, p *observation.CapabilityProfile) {
+	t.Helper()
+
+	for i := range p.Families {
+		f := &p.Families[i]
 		if !slices.Contains(observation.FamilyNames(), f.Family) {
 			t.Errorf("profile family %s is no canonical kind or property family", f.Family)
 		}
 	}
+}
 
-	requireKindFamiliesInProfile(t, p)
+func requireNoFamilyForKinds(t *testing.T, kinds ...observation.CanonicalEdgeKind) {
+	t.Helper()
 
-	for _, kind := range []observation.CanonicalEdgeKind{observation.KindUnsupported, observation.KindAmbiguous} {
+	for _, kind := range kinds {
 		if _, ok := observation.FamilyForKind(kind); ok {
 			t.Errorf("kind %s must have no family", kind)
 		}
 	}
+}
+
+func TestCbmProfileHasEveryFamily(t *testing.T) {
+	p := cbmProfile(t)
+
+	requireEveryFamilyNameInProfile(t, p)
+	requireOnlyKnownFamiliesInProfile(t, p)
+	requireKindFamiliesInProfile(t, p)
+	requireNoFamilyForKinds(t, observation.KindUnsupported, observation.KindAmbiguous)
 }
 
 // requireKindFamiliesInProfile fails for a canonical kind that has a family which the profile lacks.
@@ -444,7 +460,11 @@ func carriesCbmProfile(caps *observation.Capabilities) bool {
 // isProfilelessCaps says whether the capabilities have no profile, the one
 // CO-OBS-017 diagnostic, the code families supported, and the infrastructure families unsupported.
 func isProfilelessCaps(caps *observation.Capabilities) bool {
-	if caps.Profile != nil || len(caps.Diagnostics) != 1 || caps.Diagnostics[0].Code != "CO-OBS-017" {
+	if caps.Profile != nil || len(caps.Diagnostics) != 1 {
+		return false
+	}
+
+	if caps.Diagnostics[0].Code != "CO-OBS-017" {
 		return false
 	}
 
@@ -480,12 +500,10 @@ func isAdvisoryDeploymentFamily(f *observation.FamilySupport) bool {
 	return slices.Equal(f.Fixtures, []string{"infra.json"})
 }
 
-// The deployment families are declared in the one profile of CBM 0.12.1: `placed-in` is derived (no native edge),
-// and the two property families are supported, with their loss modes applying through gaps.
-func TestCbmProfileDeclaresTheDeploymentFamilies(t *testing.T) {
-	p := cbmProfile(t)
+func requireAdvisoryDeploymentFamilies(t *testing.T, p *observation.CapabilityProfile, names []string) {
+	t.Helper()
 
-	for _, name := range []string{"placed-in", "deployment-workload-set", "dockerfile-set"} {
+	for _, name := range names {
 		f, ok := p.Family(name)
 		if !ok {
 			t.Fatalf("no family %s", name)
@@ -495,6 +513,14 @@ func TestCbmProfileDeclaresTheDeploymentFamilies(t *testing.T) {
 			t.Errorf("family %s = level %s, maturity %s, fixtures %v", name, f.Level, f.Maturity, f.Fixtures)
 		}
 	}
+}
+
+// The deployment families are declared in the one profile of CBM 0.12.1: `placed-in` is derived (no native edge),
+// and the two property families are supported, with their loss modes applying through gaps.
+func TestCbmProfileDeclaresTheDeploymentFamilies(t *testing.T) {
+	p := cbmProfile(t)
+
+	requireAdvisoryDeploymentFamilies(t, p, []string{"placed-in", "deployment-workload-set", "dockerfile-set"})
 
 	if f, _ := p.Family("placed-in"); len(f.NativeEdges) != 0 || len(f.LossModes) != 0 {
 		t.Errorf("placed-in is derived: native edges %v, loss modes %v", f.NativeEdges, f.LossModes)
@@ -537,12 +563,24 @@ func capabilityPageRows(t *testing.T) map[string]string {
 	return rows
 }
 
+func requireRowListsLossModes(t *testing.T, f *observation.FamilySupport, row string) {
+	t.Helper()
+
+	for _, mode := range f.LossModes {
+		if !strings.Contains(row, "`"+mode+"`") {
+			t.Errorf("the row of %s does not name the loss mode %s: %s", f.Family, mode, row)
+		}
+	}
+}
+
 // The page docs/reference/capability-profiles.md has a row for every family of the profile, and the row names
 // every loss mode that the profile declares for the family.
 func TestCapabilityProfilesPageListsEveryFamilyAndLossMode(t *testing.T) {
 	rows := capabilityPageRows(t)
 
-	for _, f := range cbmProfile(t).Families {
+	for i := range cbmProfile(t).Families {
+		f := &cbmProfile(t).Families[i]
+
 		row, ok := rows[f.Family]
 		if !ok {
 			t.Errorf("the page has no row for family %s", f.Family)
@@ -550,10 +588,6 @@ func TestCapabilityProfilesPageListsEveryFamilyAndLossMode(t *testing.T) {
 			continue
 		}
 
-		for _, mode := range f.LossModes {
-			if !strings.Contains(row, "`"+mode+"`") {
-				t.Errorf("the row of %s does not name the loss mode %s: %s", f.Family, mode, row)
-			}
-		}
+		requireRowListsLossModes(t, f, row)
 	}
 }

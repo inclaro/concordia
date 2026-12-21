@@ -33,7 +33,7 @@ func TestObjKey(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := testutil.ObjKey(tt.group, tt.kind, tt.namespace, tt.resource); got != tt.want {
+			if got := testutil.ObjKey(&testutil.ResourceKey{Group: tt.group, Kind: tt.kind, Namespace: tt.namespace, Name: tt.resource}); got != tt.want {
 				t.Fatalf("ObjKey = %q, want %q", got, tt.want)
 			}
 		})
@@ -41,7 +41,7 @@ func TestObjKey(t *testing.T) {
 }
 
 func TestResourceNode(t *testing.T) {
-	n := testutil.ResourceNode("7", "k8s/prod/deployment.yaml", "apps", "Deployment", "payments", "api")
+	n := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "7", Path: "k8s/prod/deployment.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "api"})
 
 	if n.Label != labelResource || n.Path != "k8s/prod/deployment.yaml" {
 		t.Fatalf("label or path: %+v", n)
@@ -59,7 +59,7 @@ func TestResourceNode(t *testing.T) {
 		}
 	}
 
-	other := testutil.ResourceNode("8", "k8s/prod/other.yaml", "apps", "Deployment", "payments", "api")
+	other := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "8", Path: "k8s/prod/other.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "api"})
 	if other.QN == n.QN || other.Props["obj_key"] != n.Props["obj_key"] {
 		t.Fatalf("one obj_key in two files must give two qualified names: %q %q", n.QN, other.QN)
 	}
@@ -110,11 +110,12 @@ func TestDiscriminatorsProps(t *testing.T) {
 }
 
 func TestInfraEdge(t *testing.T) {
-	from := testutil.ResourceNode("1", "k8s/prod/deployment.yaml", "apps", "Deployment", "payments", "api")
+	from := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "1", Path: "k8s/prod/deployment.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "api"})
 	to := testutil.ImageNode("2", apiImage)
 
-	e := testutil.InfraEdge(&from, &to, typeUsage, testutil.Discriminators{Ref: "image"}, map[string]string{
-		"container": "sidecar", "image": apiImage + ":1.3.0",
+	e := testutil.InfraEdge(&testutil.InfraEdgeSpec{
+		From: &from, To: &to, Type: typeUsage, Discriminators: testutil.Discriminators{Ref: "image"},
+		Extra: map[string]string{"container": "sidecar", "image": apiImage + ":1.3.0"},
 	})
 
 	if e.Type != typeUsage || !sameEnds(&e, &from, &to) {
@@ -126,7 +127,9 @@ func TestInfraEdge(t *testing.T) {
 	}
 
 	// An extra property wins over a discriminator.
-	won := testutil.InfraEdge(&from, &to, typeUsage, testutil.Discriminators{Ref: "image"}, map[string]string{"ref": "env"})
+	won := testutil.InfraEdge(&testutil.InfraEdgeSpec{
+		From: &from, To: &to, Type: typeUsage, Discriminators: testutil.Discriminators{Ref: "image"}, Extra: map[string]string{"ref": "env"},
+	})
 	if won.Props["ref"] != "env" {
 		t.Fatalf("extra must win: %v", won.Props)
 	}
@@ -140,16 +143,20 @@ func TestInfraEdge(t *testing.T) {
 // infraGraph is a graph with a Dockerfile Module, three Image nodes, a Resource
 // and the edges of them, built only with the helpers.
 func infraGraph() *testutil.FakeGraph {
-	dockerfile := testutil.InfraNode("10", labelModule, "docker.Dockerfile", "docker/Dockerfile", nil)
+	dockerfile := testutil.InfraNode(&testutil.InfraNodeSpec{ID: "10", Label: labelModule, QN: "docker.Dockerfile", Path: "docker/Dockerfile"})
 	golang := testutil.ImageNode("11", "golang")
 	api := testutil.ImageNode("12", apiImage)
-	deployment := testutil.ResourceNode("13", "k8s/prod/deployment.yaml", "apps", "Deployment", "payments", "api")
+	deployment := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "13", Path: "k8s/prod/deployment.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "api"})
 
 	edges := []testutil.FakeEdge{
-		testutil.InfraEdge(&dockerfile, &golang, typeDependsOn, testutil.Discriminators{Via: "from"},
-			map[string]string{"image": "golang:1.22", "stage": "0", "line": "1"}),
-		testutil.InfraEdge(&deployment, &api, typeUsage, testutil.Discriminators{Ref: "image"},
-			map[string]string{"container": "sidecar", "image": apiImage + ":1.3.0"}),
+		testutil.InfraEdge(&testutil.InfraEdgeSpec{
+			From: &dockerfile, To: &golang, Type: typeDependsOn, Discriminators: testutil.Discriminators{Via: "from"},
+			Extra: map[string]string{"image": "golang:1.22", "stage": "0", "line": "1"},
+		}),
+		testutil.InfraEdge(&testutil.InfraEdgeSpec{
+			From: &deployment, To: &api, Type: typeUsage, Discriminators: testutil.Discriminators{Ref: "image"},
+			Extra: map[string]string{"container": "sidecar", "image": apiImage + ":1.3.0"},
+		}),
 	}
 
 	return testutil.NewFakeGraph("p", []testutil.FakeNode{

@@ -34,32 +34,9 @@ const ManifestSuffix = workspace.ViewManifestSuffix
 func ValidateAgainst(ctx context.Context, wsp *workspace.Workspace, model *intent.ArchitectureModel, git workspace.GitPort) ([]diag.Diagnostic, error) {
 	var out []diag.Diagnostic
 
-	nodes, relationships := calmIDs(model)
-
+	ids := calmIDs(model)
 	for i := range wsp.Views {
-		view := &wsp.Views[i]
-		problem := func(detail string) {
-			out = append(out, diag.New(diag.DGM001, diag.Params{"view": view.ID, "detail": detail},
-				diag.WithSource(diag.Source{URI: workspaceURI(wsp), Pointer: fmt.Sprintf("/views/%d", i)})))
-		}
-
-		for _, detail := range environmentProblems(view, wsp.Environments) {
-			problem(detail)
-		}
-
-		for _, detail := range edgeKindProblems(view) {
-			problem(detail)
-		}
-
-		for _, detail := range semanticProblems(view) {
-			problem(detail)
-		}
-
-		if model != nil {
-			for _, detail := range calmProblems(view, nodes, relationships) {
-				problem(detail)
-			}
-		}
+		out = append(out, validateView(wsp, i, model, ids)...)
 	}
 
 	pathProblems, err := outputPathProblems(ctx, wsp, git)
@@ -70,6 +47,33 @@ func ValidateAgainst(ctx context.Context, wsp *workspace.Workspace, model *inten
 	out = append(out, pathProblems...)
 
 	return diag.Sort(out), nil
+}
+
+func validateView(wsp *workspace.Workspace, index int, model *intent.ArchitectureModel, ids calmIDSet) []diag.Diagnostic {
+	view := &wsp.Views[index]
+	details := viewProblems(view, wsp.Environments, model, ids)
+	src := diag.Source{URI: workspaceURI(wsp), Pointer: fmt.Sprintf("/views/%d", index)}
+
+	out := make([]diag.Diagnostic, 0, len(details))
+	for _, detail := range details {
+		out = append(out, diag.New(diag.DGM001, diag.Params{"view": view.ID, "detail": detail}, diag.WithSource(src)))
+	}
+
+	return out
+}
+
+func viewProblems(view *Definition, envs []workspace.Environment, model *intent.ArchitectureModel, ids calmIDSet) []string {
+	details := slices.Concat(
+		environmentProblems(view, envs),
+		edgeKindProblems(view),
+		semanticProblems(view),
+	)
+
+	if model != nil {
+		details = append(details, calmProblems(view, ids)...)
+	}
+
+	return details
 }
 
 // Diagnose gives the diagnostics of the views for `model validate`, `check` and `render --views`:
@@ -100,22 +104,27 @@ func workspaceURI(wsp *workspace.Workspace) string {
 	return filepath.ToSlash(rel)
 }
 
-func calmIDs(model *intent.ArchitectureModel) (nodes, relationships map[string]bool) {
-	nodes, relationships = map[string]bool{}, map[string]bool{}
+type calmIDSet struct {
+	nodes         map[string]bool
+	relationships map[string]bool
+}
+
+func calmIDs(model *intent.ArchitectureModel) calmIDSet {
+	ids := calmIDSet{nodes: map[string]bool{}, relationships: map[string]bool{}}
 
 	if model == nil {
-		return nodes, relationships
+		return ids
 	}
 
 	for i := range model.Nodes {
-		nodes[model.Nodes[i].ID] = true
+		ids.nodes[model.Nodes[i].ID] = true
 	}
 
 	for i := range model.Relationships {
-		relationships[model.Relationships[i].ID] = true
+		ids.relationships[model.Relationships[i].ID] = true
 	}
 
-	return nodes, relationships
+	return ids
 }
 
 func environmentProblems(view *Definition, environments []workspace.Environment) []string {
@@ -170,36 +179,43 @@ func semanticProblems(v *Definition) []string {
 	return problems
 }
 
-func calmProblems(view *Definition, nodes, relationships map[string]bool) []string {
-	var problems []string
-
-	for _, id := range view.Scope {
-		if !nodes[id] {
-			problems = append(problems, fmt.Sprintf("scope names '%s', which is not a CALM node ID", id))
-		}
-	}
-
-	problems = append(problems, coverageProblems(view.Coverage, nodes, relationships)...)
-
-	return append(problems, mappingProblems(view.Mapping, nodes)...)
+func calmProblems(view *Definition, ids calmIDSet) []string {
+	return slices.Concat(
+		missingNodeIDs(view.Scope, ids.nodes, "scope"),
+		coverageProblems(view.Coverage, ids),
+		mappingProblems(view.Mapping, ids.nodes),
+	)
 }
 
-func coverageProblems(coverage *Coverage, nodes, relationships map[string]bool) []string {
+func coverageProblems(coverage *Coverage, ids calmIDSet) []string {
 	if coverage == nil {
 		return nil
 	}
 
+	return slices.Concat(
+		missingNodeIDs(coverage.Elements, ids.nodes, "coverage.elements"),
+		missingRelationshipIDs(coverage.Relationships, ids.relationships, "coverage.relationships"),
+	)
+}
+
+func missingNodeIDs(values []string, known map[string]bool, field string) []string {
 	var problems []string
 
-	for _, id := range coverage.Elements {
-		if !nodes[id] {
-			problems = append(problems, fmt.Sprintf("coverage.elements names '%s', which is not a CALM node ID", id))
+	for _, id := range values {
+		if !known[id] {
+			problems = append(problems, fmt.Sprintf("%s names '%s', which is not a CALM node ID", field, id))
 		}
 	}
 
-	for _, id := range coverage.Relationships {
-		if !relationships[id] {
-			problems = append(problems, fmt.Sprintf("coverage.relationships names '%s', which is not a CALM relationship ID", id))
+	return problems
+}
+
+func missingRelationshipIDs(values []string, known map[string]bool, field string) []string {
+	var problems []string
+
+	for _, id := range values {
+		if !known[id] {
+			problems = append(problems, fmt.Sprintf("%s names '%s', which is not a CALM relationship ID", field, id))
 		}
 	}
 
@@ -247,51 +263,74 @@ func refusedPaths(wsp *workspace.Workspace, i int, paths []string, projectionOut
 	return out
 }
 
+type pathClaimer struct {
+	wsp              *workspace.Workspace
+	claimed          map[string]string
+	projectionOutput string
+	out              []diag.Diagnostic
+	allowed          []viewPath
+}
+
+func (c *pathClaimer) checkView(index int) {
+	view := &c.wsp.Views[index]
+
+	paths := generatedPaths(view)
+	if len(paths) == 0 {
+		return
+	}
+
+	if refusals := refusedPaths(c.wsp, index, paths, c.projectionOutput); len(refusals) > 0 {
+		c.out = append(c.out, refusals...)
+
+		return
+	}
+
+	c.claimPaths(index, view.ID, append(paths, manifestPath(view)))
+}
+
+func (c *pathClaimer) claimPaths(index int, viewID string, paths []string) {
+	for _, target := range paths {
+		clean := cleanRelative(target)
+
+		if owner, taken := c.claimed[clean]; taken {
+			c.out = append(c.out, pathDiagnostic(c.wsp, index, target, "the path is already written by view '"+owner+"'"))
+
+			continue
+		}
+
+		c.claimed[clean] = viewID
+		c.allowed = append(c.allowed, viewPath{view: viewID, path: clean})
+	}
+}
+
 // outputPathProblems checks the paths of the generated views.
 func outputPathProblems(ctx context.Context, wsp *workspace.Workspace, git workspace.GitPort) ([]diag.Diagnostic, error) {
-	var (
-		out     []diag.Diagnostic
-		allowed []viewPath
-		claimed = map[string]string{}
-	)
-
-	projectionOutput := cleanRelative(wsp.Projection.Output)
+	claimer := &pathClaimer{
+		wsp:              wsp,
+		claimed:          map[string]string{},
+		projectionOutput: cleanRelative(wsp.Projection.Output),
+	}
 
 	for i := range wsp.Views {
-		view := &wsp.Views[i]
-
-		paths := generatedPaths(view)
-		if len(paths) == 0 {
-			continue
-		}
-
-		if refusals := refusedPaths(wsp, i, paths, projectionOutput); len(refusals) > 0 {
-			out = append(out, refusals...)
-
-			continue
-		}
-
-		for _, p := range append(paths, manifestPath(view)) {
-			clean := cleanRelative(p)
-
-			if owner, taken := claimed[clean]; taken {
-				out = append(out, pathDiagnostic(wsp, i, p, "the path is already written by view '"+owner+"'"))
-
-				continue
-			}
-
-			claimed[clean] = view.ID
-			allowed = append(allowed, viewPath{view: view.ID, path: clean})
-		}
+		claimer.checkView(i)
 	}
 
-	if git == nil || len(allowed) == 0 {
-		return out, nil
+	if git == nil || len(claimer.allowed) == 0 {
+		return claimer.out, nil
 	}
 
+	ignored, err := ignoredPathProblems(ctx, wsp, git, claimer.allowed)
+	if err != nil {
+		return nil, err
+	}
+
+	return append(claimer.out, ignored...), nil
+}
+
+func ignoredPathProblems(ctx context.Context, wsp *workspace.Workspace, git workspace.GitPort, allowed []viewPath) ([]diag.Diagnostic, error) {
 	paths := make([]string, len(allowed))
-	for i, a := range allowed {
-		paths[i] = a.path
+	for i, item := range allowed {
+		paths[i] = item.path
 	}
 
 	ignored, err := git.IsIgnored(ctx, paths)
@@ -299,13 +338,15 @@ func outputPathProblems(ctx context.Context, wsp *workspace.Workspace, git works
 		return nil, fmt.Errorf("git ignore check of the view outputs: %w", err)
 	}
 
-	for _, a := range allowed {
-		if !ignored[a.path] {
+	var out []diag.Diagnostic
+
+	for _, item := range allowed {
+		if !ignored[item.path] {
 			continue
 		}
 
-		index := slices.IndexFunc(wsp.Views, func(v Definition) bool { return v.ID == a.view })
-		out = append(out, pathDiagnostic(wsp, index, a.path, "the path is ignored by Git: a committed view needs a tracked path"))
+		index := slices.IndexFunc(wsp.Views, func(v Definition) bool { return v.ID == item.view })
+		out = append(out, pathDiagnostic(wsp, index, item.path, "the path is ignored by Git: a committed view needs a tracked path"))
 	}
 
 	return out, nil
@@ -313,7 +354,11 @@ func outputPathProblems(ctx context.Context, wsp *workspace.Workspace, git works
 
 // generatedPaths are the output and the exports of a generated view.
 func generatedPaths(v *Definition) []string {
-	if v.Origin != OriginGenerated || v.Output == nil || v.Output.Path == "" {
+	if v.Origin != OriginGenerated || v.Output == nil {
+		return nil
+	}
+
+	if v.Output.Path == "" {
 		return nil
 	}
 
@@ -335,19 +380,31 @@ func cleanRelative(p string) string {
 	return path.Clean(strings.ReplaceAll(p, `\`, "/"))
 }
 
+func isAbsoluteOrHomePath(given, slash string) bool {
+	if path.IsAbs(slash) || filepath.IsAbs(given) {
+		return true
+	}
+
+	return strings.HasPrefix(slash, "~") || (len(slash) > 1 && slash[1] == ':')
+}
+
+func isWithinDir(clean, dir string) bool {
+	return clean == dir || strings.HasPrefix(clean, dir+"/")
+}
+
 // pathRefusal says why a path may not be written by a view, or "" when it may.
 func pathRefusal(given, projectionOutput string) string {
 	slash := strings.ReplaceAll(given, `\`, "/")
 	clean := path.Clean(slash)
 
 	switch {
-	case path.IsAbs(slash) || filepath.IsAbs(given) || strings.HasPrefix(slash, "~") || (len(slash) > 1 && slash[1] == ':'):
+	case isAbsoluteOrHomePath(given, slash):
 		return "the path is outside the workspace: it must be relative to the workspace root"
-	case clean == ".." || strings.HasPrefix(clean, "../"):
+	case isWithinDir(clean, ".."):
 		return "the path is outside the workspace"
 	case clean == ".":
 		return "the path names the workspace root"
-	case clean == projectionOutput || strings.HasPrefix(clean, projectionOutput+"/"):
+	case isWithinDir(clean, projectionOutput):
 		return "the path is under projection.output (" + projectionOutput + "), which Git ignores by default: use a tracked directory"
 	case clean != given:
 		return "the path is not in canonical form, use " + clean

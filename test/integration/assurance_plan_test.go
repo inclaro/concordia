@@ -72,11 +72,15 @@ func isProductionTerraformPlan(plan *conformance.PlanEntry) bool {
 // isUnadmittedEvaluatedPlan checks what the loader derives from the plan file: a digest, three resources, the level,
 // and no integrity proof.
 func isUnadmittedEvaluatedPlan(plan *conformance.PlanEntry) bool {
-	if plan.Digest == "" || plan.ResourceCount != 3 || plan.Level != deptrace.LevelRenderedOrEvaluated {
+	if plan.Digest == "" || plan.ResourceCount != 3 {
 		return false
 	}
 
-	return plan.Integrity == assurance.IntegrityNotVerified && !plan.Admissible && len(plan.Details) != 0
+	if plan.Level != deptrace.LevelRenderedOrEvaluated || plan.Integrity != assurance.IntegrityNotVerified {
+		return false
+	}
+
+	return !plan.Admissible && len(plan.Details) != 0
 }
 
 func isBoundPlannedBucket(entity *deptrace.Entity) bool {
@@ -153,17 +157,34 @@ func requireNoSuccessfulDeploymentInTrace(t *testing.T, run *conformance.Run) {
 	}
 }
 
+func requireNoExecutionOrRuntimeLevel(t *testing.T, levels []deptrace.LevelState) {
+	t.Helper()
+
+	for _, l := range levels {
+		if isExecutionOrRuntimeLevel(l.Level) && l.Status != "not-available" {
+			t.Errorf("level %s = %s, want not-available with a plan only", l.Level, l.Status)
+		}
+	}
+}
+
+func requireNoPlanExecutionEntities(t *testing.T, evaluated []deptrace.Entity) {
+	t.Helper()
+
+	for i := range evaluated {
+		entity := &evaluated[i]
+		if entity.Kind == deptrace.KindDeploymentAction || entity.Kind == deptrace.KindBuildProvenance {
+			t.Errorf("evaluated entity of kind %s from a plan", entity.Kind)
+		}
+	}
+}
+
 func TestAPlanNeverGivesADeploymentLevelOrASuccessfulDeployment(t *testing.T) {
 	t.Parallel()
 
 	d := planWorld(t, true)
 	run := d.run
 
-	for _, l := range run.DeploymentTrace.Levels {
-		if isExecutionOrRuntimeLevel(l.Level) && l.Status != "not-available" {
-			t.Errorf("level %s = %s, want not-available with a plan only", l.Level, l.Status)
-		}
-	}
+	requireNoExecutionOrRuntimeLevel(t, run.DeploymentTrace.Levels)
 
 	// A rule that needs the claim `deployment-succeeded` is not satisfied by a plan.
 	rule := provRuleOf(t, run, "PLAN-DEP-001")
@@ -173,10 +194,5 @@ func TestAPlanNeverGivesADeploymentLevelOrASuccessfulDeployment(t *testing.T) {
 
 	// No result says that something was deployed because of the plan: the plan is a plan entry and a planned resource.
 	requireNoSuccessfulDeploymentInTrace(t, run)
-
-	for _, entity := range subjectTrace(t, d, "api-service", "production").Evaluated {
-		if entity.Kind == deptrace.KindDeploymentAction || entity.Kind == deptrace.KindBuildProvenance {
-			t.Errorf("evaluated entity of kind %s from a plan", entity.Kind)
-		}
-	}
+	requireNoPlanExecutionEntities(t, subjectTrace(t, d, "api-service", "production").Evaluated)
 }

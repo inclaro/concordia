@@ -89,14 +89,21 @@ func TestUnknownTokensAreRejected(t *testing.T) {
 	_, err := edgekind.Parse("unsupported", nil)
 
 	var failure *diag.Error
-	if !errors.As(err, &failure) || failure.Diagnostic.Code != diag.POL004 || failure.ExitCode != diag.InvalidInput {
+	if !errors.As(err, &failure) {
+		t.Fatalf("err = %v", err)
+	}
+
+	if failure.Diagnostic.Code != diag.POL004 || failure.ExitCode != diag.InvalidInput {
 		t.Fatalf("err = %v", err)
 	}
 }
 
-// A token that names a facet never matches ambiguous-usage: only USAGE and its own kebab token do.
-func TestNoFacetTokenMatchesAmbiguousUsage(t *testing.T) {
-	t.Parallel()
+func isAmbiguousUsageToken(token string) bool {
+	return token == "USAGE" || token == "ambiguous-usage"
+}
+
+func checkTokensForAmbiguousUsage(t *testing.T) {
+	t.Helper()
 
 	for _, token := range edgekind.Tokens() {
 		kinds, ok := edgekind.Resolve(token)
@@ -104,10 +111,14 @@ func TestNoFacetTokenMatchesAmbiguousUsage(t *testing.T) {
 			t.Fatalf("token %q from Tokens() does not resolve", token)
 		}
 
-		if slices.Contains(kinds, observation.KindAmbiguousUsage) && token != "USAGE" && token != "ambiguous-usage" {
+		if slices.Contains(kinds, observation.KindAmbiguousUsage) && !isAmbiguousUsageToken(token) {
 			t.Errorf("token %q resolves to %v and matches ambiguous-usage", token, kinds)
 		}
 	}
+}
+
+func checkFacetTokensRejectAmbiguousUsage(t *testing.T) {
+	t.Helper()
 
 	facets := []string{
 		"uses-image", "uses-runtime-identity", "references-secret", "references-configuration", "references-storage",
@@ -122,6 +133,14 @@ func TestNoFacetTokenMatchesAmbiguousUsage(t *testing.T) {
 			t.Errorf("facet token %q matches ambiguous-usage", token)
 		}
 	}
+}
+
+// A token that names a facet never matches ambiguous-usage: only USAGE and its own kebab token do.
+func TestNoFacetTokenMatchesAmbiguousUsage(t *testing.T) {
+	t.Parallel()
+
+	checkTokensForAmbiguousUsage(t)
+	checkFacetTokensRejectAmbiguousUsage(t)
 }
 
 func TestParseAllIsTheSortedUnion(t *testing.T) {

@@ -320,10 +320,22 @@ func (run *traversal) result(graph *Graph, targets []NodeType) Result {
 
 // trigger builds the merged trigger of a visited target.
 func (run *traversal) trigger(target NodeID) Trigger {
-	trig := Trigger{Target: target, Path: []NodeID{}, Changed: []Seed{}, Evidence: []NodeID{}}
+	seen := run.reachingNodes(target)
+	evidence, changed := run.collectTriggerEvidence(target, seen)
+
+	return Trigger{
+		Target:   target,
+		Path:     run.shortestPath(target),
+		Changed:  changed,
+		Evidence: evidence,
+	}
+}
+
+func (run *traversal) shortestPath(target NodeID) []NodeID {
+	path := []NodeID{}
 
 	for node := target; ; {
-		trig.Path = append(trig.Path, node)
+		path = append(path, node)
 
 		parent, ok := run.parent[node]
 		if !ok {
@@ -333,9 +345,13 @@ func (run *traversal) trigger(target NodeID) Trigger {
 		node = parent
 	}
 
-	slices.Reverse(trig.Path)
+	slices.Reverse(path)
 
-	// Every node that reaches the target through followed edges is evidence.
+	return path
+}
+
+// reachingNodes collects every node that reaches target through followed edges.
+func (run *traversal) reachingNodes(target NodeID) map[NodeID]bool {
 	seen := map[NodeID]bool{target: true}
 	stack := []NodeID{target}
 
@@ -343,28 +359,41 @@ func (run *traversal) trigger(target NodeID) Trigger {
 		node := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 
-		for _, p := range run.pred[node] {
-			if !seen[p] {
-				seen[p] = true
-				stack = append(stack, p)
-			}
+		stack = run.pushUnseenPreds(node, seen, stack)
+	}
+
+	return seen
+}
+
+func (run *traversal) pushUnseenPreds(node NodeID, seen map[NodeID]bool, stack []NodeID) []NodeID {
+	for _, pred := range run.pred[node] {
+		if !seen[pred] {
+			seen[pred] = true
+			stack = append(stack, pred)
 		}
 	}
+
+	return stack
+}
+
+func (run *traversal) collectTriggerEvidence(target NodeID, seen map[NodeID]bool) ([]NodeID, []Seed) {
+	evidence := []NodeID{}
+	changed := []Seed{}
 
 	for node := range seen {
 		if node != target {
-			trig.Evidence = append(trig.Evidence, node)
+			evidence = append(evidence, node)
 		}
 
 		if seed, ok := run.seeds[node]; ok {
-			trig.Changed = append(trig.Changed, seed)
+			changed = append(changed, seed)
 		}
 	}
 
-	slices.SortFunc(trig.Evidence, CompareNodeID)
-	slices.SortFunc(trig.Changed, func(a, b Seed) int { return CompareNodeID(a.Node, b.Node) })
+	slices.SortFunc(evidence, CompareNodeID)
+	slices.SortFunc(changed, func(a, b Seed) int { return CompareNodeID(a.Node, b.Node) })
 
-	return trig
+	return evidence, changed
 }
 
 // cycles finds the strongly connected components with more than one node, or one node with an
@@ -418,19 +447,34 @@ func (scc *tarjan) visit(node NodeID) {
 	slices.SortFunc(succ, CompareNodeID)
 
 	for _, other := range succ {
-		if _, seen := scc.index[other]; !seen {
-			scc.visit(other)
-
-			scc.low[node] = min(scc.low[node], scc.low[other])
-		} else if scc.onStack[other] {
-			scc.low[node] = min(scc.low[node], scc.index[other])
-		}
+		scc.visitSuccessor(node, other)
 	}
 
 	if scc.low[node] != scc.index[node] {
 		return
 	}
 
+	comp := scc.popComponent(node)
+	if len(comp) > 1 || slices.Contains(scc.succ[node], node) {
+		slices.SortFunc(comp, CompareNodeID)
+		scc.out = append(scc.out, Cycle{Nodes: comp})
+	}
+}
+
+func (scc *tarjan) visitSuccessor(node, other NodeID) {
+	if _, seen := scc.index[other]; !seen {
+		scc.visit(other)
+		scc.low[node] = min(scc.low[node], scc.low[other])
+
+		return
+	}
+
+	if scc.onStack[other] {
+		scc.low[node] = min(scc.low[node], scc.index[other])
+	}
+}
+
+func (scc *tarjan) popComponent(root NodeID) []NodeID {
 	var comp []NodeID
 
 	for {
@@ -440,13 +484,8 @@ func (scc *tarjan) visit(node NodeID) {
 
 		comp = append(comp, other)
 
-		if other == node {
-			break
+		if other == root {
+			return comp
 		}
-	}
-
-	if len(comp) > 1 || slices.Contains(scc.succ[node], node) {
-		slices.SortFunc(comp, CompareNodeID)
-		scc.out = append(scc.out, Cycle{Nodes: comp})
 	}
 }

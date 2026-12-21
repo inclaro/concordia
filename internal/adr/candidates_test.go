@@ -55,12 +55,12 @@ func TestCollectCandidatesIsEmptyNotNil(t *testing.T) {
 func TestCollectCandidatesDoNotChangeVerdicts(t *testing.T) {
 	const p = "docs/adr/0003.md"
 
-	reg := &adr.Register{Entries: []adr.Entry{testEntry("ADR-3", "", "")}}
+	reg := &adr.Register{Entries: []adr.Entry{testEntry(entrySpec{id: "ADR-3"})}}
 	plain := supportedEvidence(decisionAt(p, "ADR-3", "accepted"))
 	noisy := supportedEvidence(decisionAt(p, "ADR-3", "accepted"), decisionAt("docs/adr/0100.md", "ADR-100", "accepted"))
 	noisy.Mentions = []adr.Mention{{From: p, Subject: "services/orders", Kind: "mentions"}}
 	model := &intent.ArchitectureModel{ADRs: []string{"docs/adr/0100.md", "docs/adr/0200.md"}}
-	git := factsFrom(t, nil, "", "", fakeGit(testRev, []string{p, "docs/adr/0100.md"}))
+	git := factsFrom(t, fakeGit(testRev, []string{p, "docs/adr/0100.md"}))
 
 	verdict := func(ev *adr.DecisionEvidence, withCandidates bool) []any {
 		if withCandidates {

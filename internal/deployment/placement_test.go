@@ -89,7 +89,9 @@ func (w *plcWorld) derive() *observation.EvidenceQueryResult {
 }
 
 func (w *plcWorld) placements(model *intent.ArchitectureModel, env ...string) deployment.PlacementSet {
-	return deployment.Placements(w.derive(), &w.set, w.bindings, envs(env...), model)
+	return deployment.Placements(&deployment.PlacementsInput{
+		Evidence: w.derive(), BindingSet: &w.set, Model: model, Bindings: w.bindings, Environments: envs(env...),
+	})
 }
 
 // modelDeployedIn declares that the node is deployed in the container.
@@ -445,7 +447,7 @@ func wantNonNilEmpty(t *testing.T, got *deployment.PlacementSet) {
 func TestPlacementsAreSortedAndNeverNil(t *testing.T) {
 	t.Parallel()
 
-	empty := deployment.Placements(nil, nil, nil, nil, nil)
+	empty := deployment.Placements(nil)
 	wantNonNilEmpty(t, &empty)
 
 	got := plcSortingWorld().placements(nil, "staging", "production")
@@ -511,8 +513,12 @@ func TestPlacementsIgnoreTheRulesOfTheInput(t *testing.T) {
 		{RuleID: "INFRA-PLC-002", ObligationID: "ob-2", Verdict: "pass", Subject: "api-service", Environment: "staging"},
 	}
 
-	got := deployment.Placements(plain.Evidence, plain.BindingSet, plain.Bindings, plain.Declared, model)
-	again := deployment.Placements(linked.Evidence, linked.BindingSet, linked.Bindings, linked.Declared, model)
+	got := deployment.Placements(&deployment.PlacementsInput{
+		Evidence: plain.Evidence, BindingSet: plain.BindingSet, Model: model, Bindings: plain.Bindings, Environments: plain.Declared,
+	})
+	again := deployment.Placements(&deployment.PlacementsInput{
+		Evidence: linked.Evidence, BindingSet: linked.BindingSet, Model: model, Bindings: linked.Bindings, Environments: linked.Declared,
+	})
 
 	if !reflect.DeepEqual(got, again) {
 		t.Errorf("with rules = %+v\nwithout rules = %+v", again, got)

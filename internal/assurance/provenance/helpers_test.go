@@ -60,60 +60,76 @@ func unsigned() statement.Verification {
 	return statement.Verification{Signature: statement.SignatureNone, Subject: statement.SubjectUnchecked}
 }
 
-func parse(t *testing.T, path, subject, predicateType string, predicate any) statement.Loaded {
+// statementSpec describes an in-toto statement built by parse.
+type statementSpec struct {
+	predicate     any
+	path          string
+	subject       string
+	predicateType string
+}
+
+func parse(t *testing.T, spec statementSpec) statement.Loaded {
 	t.Helper()
 
 	subjects := []statement.Subject{}
 
-	if alg, value, ok := cutDigest(subject); ok {
-		subjects = append(subjects, statement.Subject{Name: "registry.example/shop", Digest: map[string]string{alg: value}})
+	if d, ok := statement.ParseDigest(spec.subject); ok {
+		subjects = append(subjects, statement.Subject{Name: "registry.example/shop", Digest: map[string]string{d.Algorithm: d.Value}})
 	}
 
 	data, err := json.Marshal(map[string]any{
-		"_type": statement.StatementType, "subject": subjects, "predicateType": predicateType, "predicate": predicate,
+		"_type": statement.StatementType, "subject": subjects, "predicateType": spec.predicateType, "predicate": spec.predicate,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	loaded, err := statement.Parse(path, data)
+	loaded, err := statement.Parse(spec.path, data)
 	if err != nil {
-		t.Fatalf("Parse(%s): %v", path, err)
+		t.Fatalf("Parse(%s): %v", spec.path, err)
 	}
 
 	return loaded
 }
 
-func cutDigest(text string) (alg, value string, ok bool) {
-	d, ok := statement.ParseDigest(text)
-
-	return d.Algorithm, d.Value, ok
+// slsaSpec describes a SLSA provenance statement built by slsa and slsaPredicate.
+type slsaSpec struct {
+	verification statement.Verification
+	path         string
+	subject      string
+	builder      string
+	sourceURI    string
 }
 
 // slsaPredicate is a SLSA provenance v1 predicate with one source dependency and one base image.
-func slsaPredicate(builder, sourceURI string) map[string]any {
+func slsaPredicate(spec *slsaSpec) map[string]any {
 	return map[string]any{
 		"buildDefinition": map[string]any{
 			"buildType": "https://actions.github.io/buildtypes/workflow/v1",
 			"resolvedDependencies": []map[string]any{
-				{"uri": sourceURI, "digest": map[string]string{"gitCommit": "1111111111111111111111111111111111111111"}},
+				{"uri": spec.sourceURI, "digest": map[string]string{"gitCommit": "1111111111111111111111111111111111111111"}},
 				{"uri": "pkg:oci/distroless-static?repository_url=gcr.io/distroless/static", "digest": map[string]string{"sha256": "cccc"}},
 			},
 		},
 		"runDetails": map[string]any{
-			"builder":  map[string]any{"id": builder},
+			"builder":  map[string]any{"id": spec.builder},
 			"metadata": map[string]any{"finishedOn": "2026-10-30T12:00:00Z"},
 		},
 	}
 }
 
 // slsa admits a provenance statement with the given verification.
-func slsa(t *testing.T, path, subject, builder, sourceURI string, verification statement.Verification) provenance.Statement {
+func slsa(t *testing.T, spec *slsaSpec) provenance.Statement {
 	t.Helper()
 
-	loaded := parse(t, path, subject, statement.PredicateSLSAProvenance, slsaPredicate(builder, sourceURI))
+	loaded := parse(t, statementSpec{
+		path:          spec.path,
+		subject:       spec.subject,
+		predicateType: statement.PredicateSLSAProvenance,
+		predicate:     slsaPredicate(spec),
+	})
 
-	got, err := provenance.NewStatement(&loaded, verification, obligation(), config())
+	got, err := provenance.NewStatement(&loaded, spec.verification, obligation(), config())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -72,7 +72,7 @@ func Record(ctx context.Context, opts *RecordOptions) error {
 		opts.Log = io.Discard
 	}
 
-	pin, err := readPin(opts.Cases)
+	pin, err := readPin(opts)
 	if err != nil {
 		return err
 	}
@@ -115,8 +115,8 @@ func prepareRecord(opts *RecordOptions, pin Pin) error {
 	return nil
 }
 
-func readPin(dir string) (Pin, error) {
-	data, err := os.ReadFile(filepath.Join(dir, PinFile)) //nolint:gosec // the parity directory comes from the caller.
+func readPin(opts *RecordOptions) (Pin, error) {
+	data, err := os.ReadFile(filepath.Join(opts.Cases, PinFile))
 	if err != nil {
 		return Pin{}, fmt.Errorf("read pin: %w", err)
 	}
@@ -142,15 +142,22 @@ func writeJSON(file string, v any) error {
 	return nil
 }
 
+type schemaSyncDir struct {
+	src string
+	dst string
+}
+
 // syncSchemas copies the CALM release schemas of each supported release from
 // the CALM CLI build to the embedded schema directory. A supported release that
 // the CALM CLI does not bundle keeps its embedded copy.
 func syncSchemas(opts *RecordOptions) error {
 	for _, release := range workspace.CalmSchemaVersions {
-		src := filepath.Join(opts.Upstream, "cli", "dist", "calm", "release", release, "meta")
-		dst := filepath.Join(opts.Schemas, "calm-"+release)
+		dirs := schemaSyncDir{
+			src: filepath.Join(opts.Upstream, "cli", "dist", "calm", "release", release, "meta"),
+			dst: filepath.Join(opts.Schemas, "calm-"+release),
+		}
 
-		entries, err := os.ReadDir(src)
+		entries, err := os.ReadDir(dirs.src)
 		if errors.Is(err, os.ErrNotExist) {
 			_, _ = fmt.Fprintf(opts.Log, "upstream has no CALM %s schemas; keeping the embedded copy\n", release)
 
@@ -161,12 +168,12 @@ func syncSchemas(opts *RecordOptions) error {
 			return fmt.Errorf("read upstream CALM %s schemas: %w", release, err)
 		}
 
-		names, err := copySchemas(entries, src, dst)
+		names, err := copySchemas(entries, dirs)
 		if err != nil {
 			return err
 		}
 
-		if err := removeStaleSchemas(dst, names); err != nil {
+		if err := removeStaleSchemas(dirs, names); err != nil {
 			return err
 		}
 	}
@@ -174,9 +181,9 @@ func syncSchemas(opts *RecordOptions) error {
 	return nil
 }
 
-// copySchemas copies the regular files of the upstream schema directory src to
-// dst and gives their names.
-func copySchemas(entries []os.DirEntry, src, dst string) (map[string]bool, error) {
+// copySchemas copies the regular files of the upstream schema directory to dst
+// and gives their names.
+func copySchemas(entries []os.DirEntry, dirs schemaSyncDir) (map[string]bool, error) {
 	names := map[string]bool{}
 
 	for _, entry := range entries {
@@ -186,16 +193,16 @@ func copySchemas(entries []os.DirEntry, src, dst string) (map[string]bool, error
 
 		names[entry.Name()] = true
 
-		data, err := os.ReadFile(filepath.Join(src, entry.Name())) //nolint:gosec // a file of the upstream build.
+		data, err := os.ReadFile(filepath.Join(dirs.src, entry.Name()))
 		if err != nil {
 			return nil, fmt.Errorf("read upstream schema: %w", err)
 		}
 
-		if err := os.MkdirAll(dst, dirPerm); err != nil {
-			return nil, fmt.Errorf("make %s: %w", dst, err)
+		if err := os.MkdirAll(dirs.dst, dirPerm); err != nil {
+			return nil, fmt.Errorf("make %s: %w", dirs.dst, err)
 		}
 
-		if err := os.WriteFile(filepath.Join(dst, entry.Name()), data, filePerm); err != nil { //nolint:gosec // the name is a file name of the upstream build.
+		if err := os.WriteFile(filepath.Join(dirs.dst, entry.Name()), data, filePerm); err != nil { //nolint:gosec // the name is a file name of the upstream build.
 			return nil, fmt.Errorf("write schema: %w", err)
 		}
 	}
@@ -203,16 +210,16 @@ func copySchemas(entries []os.DirEntry, src, dst string) (map[string]bool, error
 	return names, nil
 }
 
-// removeStaleSchemas removes the files of dst that are not in names.
-func removeStaleSchemas(dst string, names map[string]bool) error {
-	own, err := os.ReadDir(dst)
+// removeStaleSchemas removes the files of dirs.dst that are not in names.
+func removeStaleSchemas(dirs schemaSyncDir, names map[string]bool) error {
+	own, err := os.ReadDir(dirs.dst)
 	if err != nil {
-		return fmt.Errorf("read %s: %w", dst, err)
+		return fmt.Errorf("read %s: %w", dirs.dst, err)
 	}
 
 	for _, entry := range own {
 		if !names[entry.Name()] {
-			if err := os.Remove(filepath.Join(dst, entry.Name())); err != nil {
+			if err := os.Remove(filepath.Join(dirs.dst, entry.Name())); err != nil {
 				return fmt.Errorf("remove stale schema: %w", err)
 			}
 		}

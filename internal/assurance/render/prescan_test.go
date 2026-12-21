@@ -1,7 +1,6 @@
 package render_test
 
 import (
-	"context"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -19,26 +18,30 @@ func TestHostileHelmChartIsRefusedBeforeAnyProgram(t *testing.T) {
 	t.Parallel()
 
 	root := filepath.Join(fixtures(t), "helm-hostile")
+	opts := fakeOptions(t, fakeRenderSpec{
+		root: root,
+		src:  helmSource("production", "chart", "values/post-renderer.yaml"),
+		body: minimalManifest,
+		run:  forbidden(t),
+	})
 
-	opts := fakeOptions(t, root, helmSource("production", "chart", "values/post-renderer.yaml"), minimalManifest, forbidden(t))
-
-	res, err := render.Render(context.Background(), opts)
-	if err != nil {
-		t.Fatalf("Render: %v", err)
-	}
+	res := mustRender(t, opts)
 
 	kinds := gapKinds(res)
 	slices.Sort(kinds)
+	expectDeep(t, "gaps", kinds, []string{render.GapPostRenderer, render.GapRemoteChartRepo, render.GapUnvendoredDependency})
+	expectFailedEmptyResult(t, res)
+	assertHostileChartGapDetails(t, res.Gaps)
 
-	if want := []string{render.GapPostRenderer, render.GapRemoteChartRepo, render.GapUnvendoredDependency}; !reflect.DeepEqual(kinds, want) {
-		t.Errorf("gaps = %v, want %v", kinds, want)
+	if !hasDiag(res, diag.PRV006) {
+		t.Errorf("no CO-PRV-006 warning: %+v", res.Diagnostics)
 	}
+}
 
-	if res.Coverage != assurance.CoverageFailed || len(res.Resources) != 0 || res.OutputDigest != "" {
-		t.Errorf("coverage %s with %d resources", res.Coverage, len(res.Resources))
-	}
+func assertHostileChartGapDetails(t *testing.T, gaps []assurance.Gap) {
+	t.Helper()
 
-	for _, g := range res.Gaps {
+	for _, g := range gaps {
 		switch g.Kind {
 		case render.GapRemoteChartRepo:
 			if !strings.Contains(g.Detail, "redis") || !strings.Contains(g.Detail, "https://charts.example.invalid/stable") {
@@ -50,10 +53,6 @@ func TestHostileHelmChartIsRefusedBeforeAnyProgram(t *testing.T) {
 			}
 		}
 	}
-
-	if !hasDiag(res, diag.PRV006) {
-		t.Errorf("no CO-PRV-006 warning: %+v", res.Diagnostics)
-	}
 }
 
 func TestPostRendererRequestIsIgnoredAndPartial(t *testing.T) {
@@ -62,32 +61,36 @@ func TestPostRendererRequestIsIgnoredAndPartial(t *testing.T) {
 	root := filepath.Join(fixtures(t), "helm-hostile")
 	run := &recorder{}
 
-	res, err := render.Render(context.Background(), fakeOptions(t, root, helmSource("production", "reader", "values/post-renderer.yaml"), minimalManifest, run.run))
-	if err != nil {
-		t.Fatalf("Render: %v", err)
-	}
+	res := mustRender(t, fakeOptions(t, fakeRenderSpec{
+		root: root,
+		src:  helmSource("production", "reader", "values/post-renderer.yaml"),
+		body: minimalManifest,
+		run:  run.run,
+	}))
 
-	if res.Coverage != assurance.CoveragePartial || !reflect.DeepEqual(gapKinds(res), []string{render.GapPostRenderer}) {
+	if res.Coverage != assurance.CoveragePartial {
 		t.Errorf("coverage %s, gaps %v", res.Coverage, res.Gaps)
 	}
 
-	if len(res.Resources) != 1 {
-		t.Errorf("the render proceeds without the post-renderer: %d resources", len(res.Resources))
-	}
+	expectDeep(t, "gaps", gapKinds(res), []string{render.GapPostRenderer})
+	expectLen(t, "resources", res.Resources, 1)
 
 	renders := run.renders()
-	if len(renders) != 1 {
-		t.Fatalf("renders = %v", renders)
-	}
-
-	for _, arg := range renders[0] {
-		if arg == "--post-renderer" || strings.Contains(arg, "evil.sh") {
-			t.Errorf("the post-renderer reached the command line: %v", renders[0])
-		}
-	}
+	expectLen(t, "renders", renders, 1)
+	assertNoPostRendererArg(t, renders[0])
 
 	if !hasDiag(res, diag.PRV006) {
 		t.Errorf("no warning that the request was ignored: %+v", res.Diagnostics)
+	}
+}
+
+func assertNoPostRendererArg(t *testing.T, args []string) {
+	t.Helper()
+
+	for _, arg := range args {
+		if arg == "--post-renderer" || strings.Contains(arg, "evil.sh") {
+			t.Errorf("the post-renderer reached the command line: %v", args)
+		}
 	}
 }
 
@@ -112,10 +115,12 @@ func TestHostileKustomizeOverlaysAreRefused(t *testing.T) {
 		t.Run(tc.dir, func(t *testing.T) {
 			t.Parallel()
 
-			res, err := render.Render(context.Background(), fakeOptions(t, root, kustomizeSource("production", tc.dir), minimalManifest, forbidden(t)))
-			if err != nil {
-				t.Fatalf("Render: %v", err)
-			}
+			res := mustRender(t, fakeOptions(t, fakeRenderSpec{
+				root: root,
+				src:  kustomizeSource("production", tc.dir),
+				body: minimalManifest,
+				run:  forbidden(t),
+			}))
 
 			if got := gapKinds(res); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("gaps = %v, want %v", got, tc.want)

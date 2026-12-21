@@ -219,6 +219,32 @@ func reconciliation(r *conformance.Run) map[string]conformance.ReconciliationEnt
 	return m
 }
 
+func compareTriple(a, b [3]string) int {
+	for i := range a {
+		if r := canonjson.CompareUTF16(a[i], b[i]); r != 0 {
+			return r
+		}
+	}
+
+	return 0
+}
+
+func cmpObservedPair(a, b ObservedPair) int {
+	return compareTriple([3]string{a.From, a.To, a.RelationshipID}, [3]string{b.From, b.To, b.RelationshipID})
+}
+
+func removedObservedPairs(before, after map[string]conformance.ReconciliationEntry) []ObservedPair {
+	removed := []ObservedPair{}
+
+	for k, e := range before {
+		if _, ok := after[k]; !ok {
+			removed = append(removed, ObservedPair{From: e.From, To: e.To, RelationshipID: e.RelationshipID, Classification: string(e.Classification)})
+		}
+	}
+
+	return removed
+}
+
 // Observed compares the reconciliation of two runs.
 func Observed(from, to *conformance.Run) ObservedDiff {
 	out := ObservedDiff{Added: []ObservedPair{}, Removed: []ObservedPair{}, Changed: []ObservedChange{}}
@@ -238,35 +264,12 @@ func Observed(from, to *conformance.Run) ObservedDiff {
 		}
 	}
 
-	for k, e := range before {
-		if _, ok := after[k]; !ok {
-			out.Removed = append(out.Removed, ObservedPair{From: e.From, To: e.To, RelationshipID: e.RelationshipID, Classification: string(e.Classification)})
-		}
-	}
+	out.Removed = removedObservedPairs(before, after)
 
-	pairCmp := func(a, b ObservedPair) int {
-		if r := canonjson.CompareUTF16(a.From, b.From); r != 0 {
-			return r
-		}
-
-		if r := canonjson.CompareUTF16(a.To, b.To); r != 0 {
-			return r
-		}
-
-		return canonjson.CompareUTF16(a.RelationshipID, b.RelationshipID)
-	}
-	slices.SortFunc(out.Added, pairCmp)
-	slices.SortFunc(out.Removed, pairCmp)
+	slices.SortFunc(out.Added, cmpObservedPair)
+	slices.SortFunc(out.Removed, cmpObservedPair)
 	slices.SortFunc(out.Changed, func(a, b ObservedChange) int {
-		if r := canonjson.CompareUTF16(a.From, b.From); r != 0 {
-			return r
-		}
-
-		if r := canonjson.CompareUTF16(a.To, b.To); r != 0 {
-			return r
-		}
-
-		return canonjson.CompareUTF16(a.RelationshipID, b.RelationshipID)
+		return compareTriple([3]string{a.From, a.To, a.RelationshipID}, [3]string{b.From, b.To, b.RelationshipID})
 	})
 
 	return out
@@ -297,52 +300,74 @@ func cmpRef(a, b FindingRef) int {
 	return canonjson.CompareUTF16(a.Fingerprint, b.Fingerprint)
 }
 
+func cmpFindingChange(a, b FindingChange) int {
+	if r := canonjson.CompareUTF16(a.RuleID, b.RuleID); r != 0 {
+		return r
+	}
+
+	return canonjson.CompareUTF16(a.Fingerprint, b.Fingerprint)
+}
+
+func resolvedBaselineSet(from *conformance.Run) map[string]struct{} {
+	resolved := map[string]struct{}{}
+	if from == nil {
+		return resolved
+	}
+
+	for _, fprint := range from.Exceptions.ResolvedBaselineEntries {
+		resolved[fprint] = struct{}{}
+	}
+
+	return resolved
+}
+
+func classifyFinding(out *FindingDiff, cur *conformance.Finding, fromByFP map[string]*conformance.Finding, resolvedBefore map[string]struct{}) {
+	old, ok := fromByFP[cur.Fingerprint]
+	if !ok {
+		if _, was := resolvedBefore[cur.Fingerprint]; was {
+			out.Reintroduced = append(out.Reintroduced, refOf(cur))
+		} else {
+			out.New = append(out.New, refOf(cur))
+		}
+
+		return
+	}
+
+	if old.Disposition != cur.Disposition {
+		out.Changed = append(out.Changed, FindingChange{
+			Fingerprint: cur.Fingerprint, RuleID: cur.RuleID, From: string(old.Disposition), To: string(cur.Disposition),
+		})
+	}
+}
+
+func resolvedFindings(fromByFP, toByFP map[string]*conformance.Finding) []FindingRef {
+	resolved := []FindingRef{}
+
+	for fprint, prev := range fromByFP {
+		if _, ok := toByFP[fprint]; !ok {
+			resolved = append(resolved, refOf(prev))
+		}
+	}
+
+	return resolved
+}
+
 // Findings compares the findings of two runs by fingerprint.
 func Findings(from, to *conformance.Run) FindingDiff {
 	out := FindingDiff{New: []FindingRef{}, Resolved: []FindingRef{}, Reintroduced: []FindingRef{}, Changed: []FindingChange{}}
 	fromByFP, toByFP := findings(from), findings(to)
+	resolvedBefore := resolvedBaselineSet(from)
 
-	resolvedBefore := map[string]struct{}{}
-
-	if from != nil {
-		for _, fprint := range from.Exceptions.ResolvedBaselineEntries {
-			resolvedBefore[fprint] = struct{}{}
-		}
+	for _, cur := range toByFP {
+		classifyFinding(&out, cur, fromByFP, resolvedBefore)
 	}
 
-	for fprint, cur := range toByFP {
-		old, ok := fromByFP[fprint]
-
-		switch {
-		case !ok:
-			if _, was := resolvedBefore[fprint]; was {
-				out.Reintroduced = append(out.Reintroduced, refOf(cur))
-			} else {
-				out.New = append(out.New, refOf(cur))
-			}
-		case old.Disposition != cur.Disposition:
-			out.Changed = append(out.Changed, FindingChange{
-				Fingerprint: fprint, RuleID: cur.RuleID, From: string(old.Disposition), To: string(cur.Disposition),
-			})
-		}
-	}
-
-	for fprint, prev := range fromByFP {
-		if _, ok := toByFP[fprint]; !ok {
-			out.Resolved = append(out.Resolved, refOf(prev))
-		}
-	}
+	out.Resolved = resolvedFindings(fromByFP, toByFP)
 
 	slices.SortFunc(out.New, cmpRef)
 	slices.SortFunc(out.Resolved, cmpRef)
 	slices.SortFunc(out.Reintroduced, cmpRef)
-	slices.SortFunc(out.Changed, func(a, b FindingChange) int {
-		if r := canonjson.CompareUTF16(a.RuleID, b.RuleID); r != 0 {
-			return r
-		}
-
-		return canonjson.CompareUTF16(a.Fingerprint, b.Fingerprint)
-	})
+	slices.SortFunc(out.Changed, cmpFindingChange)
 
 	return out
 }

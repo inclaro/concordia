@@ -45,6 +45,12 @@ const (
 	infraProdDeploy    = "k8s/prod/deployment.yaml"
 )
 
+// infraEdgeType names a CBM graph edge type queried from an infra snapshot.
+type infraEdgeType string
+
+// infraFilePath names a workspace-relative file path inside an infra snapshot.
+type infraFilePath string
+
 // infraSnapshot is a replayed recording: the result of the index call and the whole graph.
 type infraSnapshot struct {
 	graph *cbmprobe.Graph
@@ -116,10 +122,10 @@ func (s *infraSnapshot) resourcesByKey(objKey string) []*cbmprobe.Node {
 }
 
 // edgesFrom gives the edges of one type that start at a node.
-func (s *infraSnapshot) edgesFrom(edgeType string, from *cbmprobe.Node) []*cbmprobe.Edge {
+func (s *infraSnapshot) edgesFrom(edgeType infraEdgeType, from *cbmprobe.Node) []*cbmprobe.Edge {
 	var out []*cbmprobe.Edge
 
-	for _, e := range s.graph.EdgesOf(edgeType) {
+	for _, e := range s.graph.EdgesOf(string(edgeType)) {
 		if e.From == from {
 			out = append(out, e)
 		}
@@ -129,10 +135,10 @@ func (s *infraSnapshot) edgesFrom(edgeType string, from *cbmprobe.Node) []*cbmpr
 }
 
 // edgesWhere gives the edges of one type for which keep is true.
-func (s *infraSnapshot) edgesWhere(edgeType string, keep func(*cbmprobe.Edge) bool) []*cbmprobe.Edge {
+func (s *infraSnapshot) edgesWhere(edgeType infraEdgeType, keep func(*cbmprobe.Edge) bool) []*cbmprobe.Edge {
 	var out []*cbmprobe.Edge
 
-	for _, e := range s.graph.EdgesOf(edgeType) {
+	for _, e := range s.graph.EdgesOf(string(edgeType)) {
 		if keep(e) {
 			out = append(out, e)
 		}
@@ -155,11 +161,11 @@ func (s *infraSnapshot) nodeByQN(t *testing.T, name string) *cbmprobe.Node {
 	return nil
 }
 
-func (s *infraSnapshot) fileNode(t *testing.T, file string) *cbmprobe.Node {
+func (s *infraSnapshot) fileNode(t *testing.T, file infraFilePath) *cbmprobe.Node {
 	t.Helper()
 
 	for _, n := range s.graph.NodesOf(infraLabelFile) {
-		if n.FilePath == file {
+		if n.FilePath == string(file) {
 			return n
 		}
 	}
@@ -205,21 +211,27 @@ func requireProp(t *testing.T, what, got, want string) {
 	}
 }
 
+func requireInfraRecordingHeader(t *testing.T, snap *infraSnapshot) {
+	t.Helper()
+
+	requireProp(t, "recording version", snap.rec.Version, "0.12.1")
+
+	if snap.rec.HeadSHA == "" {
+		t.Error("recording has no head SHA")
+	}
+
+	requireProp(t, "recording project", snap.index.Project, infraProject)
+
+	if snap.index.Nodes != len(snap.graph.Nodes) {
+		t.Errorf("index_repository says %d nodes, the graph has %d", snap.index.Nodes, len(snap.graph.Nodes))
+	}
+}
+
 func TestInfraRecordingHasTheVersionAndTheProject(t *testing.T) {
 	for _, file := range []string{infraRecordingFile, infraReincludeFile} {
-		snap := replayInfra(t, file)
-
-		requireProp(t, file+" version", snap.rec.Version, "0.12.1")
-
-		if snap.rec.HeadSHA == "" {
-			t.Errorf("%s has no head SHA", file)
-		}
-
-		requireProp(t, file+" project", snap.index.Project, infraProject)
-
-		if snap.index.Nodes != len(snap.graph.Nodes) {
-			t.Errorf("%s: index_repository says %d nodes, the graph has %d", file, snap.index.Nodes, len(snap.graph.Nodes))
-		}
+		t.Run(file, func(t *testing.T) {
+			requireInfraRecordingHeader(t, replayInfra(t, file))
+		})
 	}
 }
 
@@ -234,15 +246,10 @@ func mustRead(t *testing.T, file string) []byte {
 	return data
 }
 
-// TestInfraRecordingsHoldNoSeededSecret checks that no seeded secret reached
-// the CBM database (O10) or a recording, in clear text or in base64.
-func TestInfraRecordingsHoldNoSeededSecret(t *testing.T) {
-	var seeds []struct {
-		Path  string `json:"path"`
-		Class string `json:"class"`
-		Value string `json:"value"`
-	}
+func readInfraSeeds(t *testing.T) []infraSeedEntry {
+	t.Helper()
 
+	var seeds []infraSeedEntry
 	if err := json.Unmarshal(mustRead(t, infraSeedsFile), &seeds); err != nil {
 		t.Fatalf("parse the seeds: %v", err)
 	}
@@ -251,16 +258,36 @@ func TestInfraRecordingsHoldNoSeededSecret(t *testing.T) {
 		t.Fatalf("expected the seeds of the contract, got %d", len(seeds))
 	}
 
-	for _, file := range []string{infraRecordingFile, infraReincludeFile} {
-		data := mustRead(t, file)
+	return seeds
+}
 
-		for _, seed := range seeds {
-			for _, needle := range []string{seed.Value, base64.StdEncoding.EncodeToString([]byte(seed.Value))} {
-				if bytes.Contains(data, []byte(needle)) {
-					t.Errorf("%s contains the seed %s (%s)", file, seed.Class, seed.Path)
-				}
-			}
+func requireInfraSeedAbsent(t *testing.T, data []byte, seed *infraSeedEntry) {
+	t.Helper()
+
+	for _, needle := range []string{seed.Value, base64.StdEncoding.EncodeToString([]byte(seed.Value))} {
+		if bytes.Contains(data, []byte(needle)) {
+			t.Errorf("recording contains the seed %s (%s)", seed.Class, seed.Path)
 		}
+	}
+}
+
+func requireInfraRecordingNoSeeds(t *testing.T, data []byte, seeds []infraSeedEntry) {
+	t.Helper()
+
+	for i := range seeds {
+		requireInfraSeedAbsent(t, data, &seeds[i])
+	}
+}
+
+// TestInfraRecordingsHoldNoSeededSecret checks that no seeded secret reached
+// the CBM database (O10) or a recording, in clear text or in base64.
+func TestInfraRecordingsHoldNoSeededSecret(t *testing.T) {
+	seeds := readInfraSeeds(t)
+
+	for _, file := range []string{infraRecordingFile, infraReincludeFile} {
+		t.Run(file, func(t *testing.T) {
+			requireInfraRecordingNoSeeds(t, mustRead(t, file), seeds)
+		})
 	}
 }
 

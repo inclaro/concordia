@@ -25,7 +25,11 @@ func isQuotedStyle(style yaml.Style) bool {
 // isRedactableNode says whether val is a scalar that holds a value to redact: not null, not
 // a boolean, and not a value that is already a marker.
 func isRedactableNode(val *yaml.Node) bool {
-	if !isScalar(val) || val.Tag == nullTag || val.Tag == boolTag {
+	if !isScalar(val) {
+		return false
+	}
+
+	if val.Tag == nullTag || val.Tag == boolTag {
 		return false
 	}
 
@@ -80,7 +84,7 @@ func (p *yamlWalk) assignmentEdit(item *yaml.Node, property string, flow bool) (
 		return edit{}, false
 	}
 
-	end, ok := scalarEnd(p.buf.lines, position{line: line, byte: startByte}, item.Style, flow)
+	end, ok := scalarEnd(p.buf.lines, scalarSpec{from: position{line: line, byte: startByte}, style: item.Style, flow: flow})
 	if !ok || end.line != line {
 		return edit{}, false
 	}
@@ -154,7 +158,7 @@ func (p *yamlWalk) extent(val *yaml.Node, from position, base int, flow bool) (e
 		return len(text), p.continuation(from.line, base, true)
 	}
 
-	pos, ok := scalarEnd(p.buf.lines, from, val.Style, flow)
+	pos, ok := scalarEnd(p.buf.lines, scalarSpec{from: from, style: val.Style, flow: flow})
 
 	switch {
 	case !ok:

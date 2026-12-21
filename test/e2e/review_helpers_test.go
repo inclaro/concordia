@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,6 +82,14 @@ func (s *rvSpec) config() string {
 	var b strings.Builder
 
 	b.WriteString("assessments:\n  paths: [assessments]\n  trustAnchor: { ref: " + s.anchorRef() + " }\n" + s.limits)
+	s.writeAuthorities(&b)
+	s.writeRequired(&b)
+	b.WriteString(s.extra)
+
+	return b.String()
+}
+
+func (s *rvSpec) writeAuthorities(b *strings.Builder) {
 	b.WriteString("  authorities:\n")
 
 	if s.signed {
@@ -92,6 +101,9 @@ func (s *rvSpec) config() string {
 	}
 
 	b.WriteString(s.authorities)
+}
+
+func (s *rvSpec) writeRequired(b *strings.Builder) {
 	b.WriteString("  required:\n")
 
 	for _, req := range s.required {
@@ -103,39 +115,30 @@ func (s *rvSpec) config() string {
 		b.WriteString("    - { id: " + req.id + ", assessment: " + req.assessment + ", type: security, scope: { calmNodes: [api-service] }, environment: " +
 			env + ", authority: " + s.authorityID() + " }\n")
 	}
-
-	b.WriteString(s.extra)
-
-	return b.String()
 }
 
 // fixtureFiles reads a directory of the review fixture into a map of relative paths.
-func fixtureFiles(t *testing.T, dir string) map[string]string {
+func fixtureFiles(t *testing.T, fsys fs.FS) map[string]string {
 	t.Helper()
 
 	files := map[string]string{}
 
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
 
-		rel, err := filepath.Rel(dir, path)
+		data, err := fs.ReadFile(fsys, path)
 		if err != nil {
 			return err
 		}
 
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-
-		files[filepath.ToSlash(rel)] = string(data)
+		files[path] = string(data)
 
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("read %s: %v", dir, err)
+		t.Fatalf("read fixture: %v", err)
 	}
 
 	return files
@@ -146,7 +149,24 @@ func newRvRepo(t *testing.T, spec *rvSpec) *repo {
 	t.Helper()
 
 	project := reviewProjectPrefix + spec.name
-	files := fixtureFiles(t, filepath.Join(reviewFixtureDir, "workspace"))
+	files := rvWorkspaceFiles(t, spec)
+	docFiles := rvDocFiles(t, spec)
+
+	if !spec.candidateDocs {
+		maps.Copy(files, docFiles)
+	}
+
+	r := newDeploymentRepo(t, deploymentRepoSpec{project: project, dirName: spec.name, files: files})
+	rvInitCandidateBranch(t, r, spec, docFiles)
+
+	return r
+}
+
+func rvWorkspaceFiles(t *testing.T, spec *rvSpec) map[string]string {
+	t.Helper()
+
+	project := reviewProjectPrefix + spec.name
+	files := fixtureFiles(t, os.DirFS(filepath.Join(reviewFixtureDir, "workspace")))
 
 	text := strings.Replace(files["concordia.yaml"], infraProjectOld, project, 1)
 	if text == files["concordia.yaml"] {
@@ -159,14 +179,29 @@ func newRvRepo(t *testing.T, spec *rvSpec) *repo {
 
 	files["concordia.yaml"] = text + spec.config()
 
-	// The documents and records that a case names.
+	return files
+}
+
+func rvDocFiles(t *testing.T, spec *rvSpec) map[string]string {
+	t.Helper()
+
 	docFiles := map[string]string{}
+	rvLoadAssessments(t, spec, docFiles)
+	rvLoadApprovals(t, spec, docFiles)
+
+	return docFiles
+}
+
+func rvLoadAssessments(t *testing.T, spec *rvSpec, out map[string]string) {
+	t.Helper()
+
 	assessments := filepath.Join(reviewFixtureDir, "assessments")
 
 	for _, doc := range spec.docs {
-		if _, err := os.Stat(filepath.Join(assessments, doc)); err == nil {
-			for rel, content := range fixtureFiles(t, filepath.Join(assessments, doc)) {
-				docFiles["assessments/"+doc+"/"+rel] = content
+		docDir := filepath.Join(assessments, doc)
+		if _, err := os.Stat(docDir); err == nil {
+			for rel, content := range fixtureFiles(t, os.DirFS(docDir)) {
+				out["assessments/"+doc+"/"+rel] = content
 			}
 
 			continue
@@ -177,8 +212,12 @@ func newRvRepo(t *testing.T, spec *rvSpec) *repo {
 			t.Fatalf("unknown review document %q: %v", doc, err)
 		}
 
-		docFiles["assessments/assumptions/"+doc+".yaml"] = string(data)
+		out["assessments/assumptions/"+doc+".yaml"] = string(data)
 	}
+}
+
+func rvLoadApprovals(t *testing.T, spec *rvSpec, out map[string]string) {
+	t.Helper()
 
 	for _, name := range spec.approvals {
 		data, err := os.ReadFile(filepath.Join(reviewFixtureDir, "records", "approvals", name+".yaml"))
@@ -186,14 +225,12 @@ func newRvRepo(t *testing.T, spec *rvSpec) *repo {
 			t.Fatalf("unknown approval record %q: %v", name, err)
 		}
 
-		docFiles["assessments/approvals/"+name+".yaml"] = string(data)
+		out["assessments/approvals/"+name+".yaml"] = string(data)
 	}
+}
 
-	if !spec.candidateDocs {
-		maps.Copy(files, docFiles)
-	}
-
-	r := newDeploymentRepo(t, project, spec.name, files)
+func rvInitCandidateBranch(t *testing.T, r *repo, spec *rvSpec, docFiles map[string]string) {
+	t.Helper()
 
 	if strings.HasPrefix(spec.anchorRef(), "origin/") {
 		r.addOrigin()
@@ -212,8 +249,6 @@ func newRvRepo(t *testing.T, spec *rvSpec) *repo {
 	if res := r.gu("index"); res.code != 0 {
 		t.Fatalf("index (%d): %s", res.code, res.stderr)
 	}
-
-	return r
 }
 
 // rvEnv is the environment of the runs: the evaluation clock, and no CI variable (approve refuses to run in CI).
@@ -390,31 +425,43 @@ func (d *rvDoc) currencySection() map[string]any {
 	return out
 }
 
+type rvCheckOpts struct {
+	env      []string
+	args     []string
+	wantCode int
+}
+
 // check runs `concordia --format json check <args>` with the suite clock and wants the exit code.
 func (r *repo) check(wantCode int, args ...string) *rvDoc {
 	r.t.Helper()
 
-	return r.checkWith(wantCode, rvEnv(), args...)
+	return r.checkWith(rvCheckOpts{wantCode: wantCode, env: rvEnv(), args: args})
 }
 
-func (r *repo) checkWith(wantCode int, env []string, args ...string) *rvDoc {
+func (r *repo) checkWith(opts rvCheckOpts) *rvDoc {
 	r.t.Helper()
 
-	res := r.cli(env, append([]string{"--format", "json", "check"}, args...)...)
+	res := r.cli(opts.env, append([]string{"--format", "json", "check"}, opts.args...)...)
+
+	return rvDecodeCheckDoc(r.t, res, opts)
+}
+
+func rvDecodeCheckDoc(t *testing.T, res cliResult, opts rvCheckOpts) *rvDoc {
+	t.Helper()
 
 	doc := new(rvDoc)
 	if err := json.Unmarshal([]byte(res.stdout), doc); err != nil {
-		r.t.Fatalf("check %v (exit %d) wrote no JSON: %v\nstderr: %s", args, res.code, err, res.stderr)
+		t.Fatalf("check %v (exit %d) wrote no JSON: %v\nstderr: %s", opts.args, res.code, err, res.stderr)
 	}
 
 	if err := json.Unmarshal([]byte(res.stdout), &doc.Raw); err != nil {
-		r.t.Fatal(err)
+		t.Fatal(err)
 	}
 
 	doc.Code = res.code
 
-	if wantCode >= 0 && res.code != wantCode {
-		r.t.Fatalf("check %v: exit %d, want %d\nstderr: %s\nassessments: %+v", args, res.code, wantCode, res.stderr, doc.AssessmentCurrent.Assessments)
+	if opts.wantCode >= 0 && res.code != opts.wantCode {
+		t.Fatalf("check %v: exit %d, want %d\nstderr: %s\nassessments: %+v", opts.args, res.code, opts.wantCode, res.stderr, doc.AssessmentCurrent.Assessments)
 	}
 
 	return doc
@@ -429,22 +476,28 @@ func (a *rvAssessment) want(t *testing.T, currency string, reasons ...string) {
 	}
 
 	for _, reason := range reasons {
-		if !contains(a.Reasons, reason) {
+		if !slices.Contains(a.Reasons, reason) {
 			t.Errorf("%s: reasons %v lack %q", a.ID, a.Reasons, reason)
 		}
 	}
 }
 
+type fileEdit struct {
+	rel  string
+	from string
+	to   string
+}
+
 // editFile replaces text in a file of the repository and fails when the text is absent.
-func (r *repo) editFile(rel, from, to string) {
+func (r *repo) editFile(edit fileEdit) {
 	r.t.Helper()
 
-	content := r.read(rel)
-	if !strings.Contains(content, from) {
-		r.t.Fatalf("%s has no %q", rel, from)
+	content := r.read(edit.rel)
+	if !strings.Contains(content, edit.from) {
+		r.t.Fatalf("%s has no %q", edit.rel, edit.from)
 	}
 
-	r.write(rel, strings.Replace(content, from, to, 1))
+	r.write(edit.rel, strings.Replace(content, edit.from, edit.to, 1))
 }
 
 // sameJSON reports whether two decoded values are equal.
@@ -452,17 +505,22 @@ func sameJSON(a, b any) bool {
 	return reflect.DeepEqual(a, b)
 }
 
+type anchorCommit struct {
+	files   map[string]string
+	message string
+}
+
 // toAnchor commits the files to `main` (the trust anchor) and rebuilds the candidate on it.
-func (r *repo) toAnchor(message string, files map[string]string) {
+func (r *repo) toAnchor(commit anchorCommit) {
 	r.t.Helper()
 
 	r.git("switch", "-q", reviewBase)
 
-	for rel, content := range files {
+	for rel, content := range commit.files {
 		r.write(rel, content)
 	}
 
-	r.commitAll(message)
+	r.commitAll(commit.message)
 	r.git("switch", "-q", "candidate")
 	r.git("merge", "-q", "--no-edit", reviewBase)
 

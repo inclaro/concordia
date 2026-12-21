@@ -94,11 +94,22 @@ var infraKindCounts = map[observation.CanonicalEdgeKind]int{
 func reportKindCountDifferences(t *testing.T, got, want map[observation.CanonicalEdgeKind]int) {
 	t.Helper()
 
+	reportMismatchedKindCounts(t, got, want)
+	reportUnexpectedKinds(t, got, want)
+}
+
+func reportMismatchedKindCounts(t *testing.T, got, want map[observation.CanonicalEdgeKind]int) {
+	t.Helper()
+
 	for k, n := range want {
 		if got[k] != n {
 			t.Errorf("kind %s: got %d, want %d", k, got[k], n)
 		}
 	}
+}
+
+func reportUnexpectedKinds(t *testing.T, got, want map[observation.CanonicalEdgeKind]int) {
+	t.Helper()
 
 	for k, n := range got {
 		if _, ok := want[k]; !ok {
@@ -373,6 +384,26 @@ func isAmbiguousUsageWithRef(e *observation.EvidenceEdge) bool {
 	return e.NativeKind == "USAGE" && e.Properties["ref"] != ""
 }
 
+func requireValidAmbiguousUsages(t *testing.T, usage []*observation.EvidenceEdge) {
+	t.Helper()
+
+	for _, e := range usage {
+		if isMalformedAmbiguousUsage(e) {
+			t.Fatalf("ambiguous-usage = %+v", e)
+		}
+	}
+}
+
+func requireNoRefAmbiguousUsage(t *testing.T, edges []*observation.EvidenceEdge) {
+	t.Helper()
+
+	for _, e := range edges {
+		if isAmbiguousUsageWithRef(e) {
+			t.Fatalf("USAGE with a ref became ambiguous-usage: %+v", e)
+		}
+	}
+}
+
 func TestReplayCodeUsageIsTheOnlyAmbiguousUsage(t *testing.T) {
 	r := fetchInfra(t)
 
@@ -381,17 +412,8 @@ func TestReplayCodeUsageIsTheOnlyAmbiguousUsage(t *testing.T) {
 		t.Fatalf("ambiguous-usage facts = %d", len(usage))
 	}
 
-	for _, e := range usage {
-		if isMalformedAmbiguousUsage(e) {
-			t.Fatalf("ambiguous-usage = %+v", e)
-		}
-	}
-
-	for _, e := range r.Edges {
-		if isAmbiguousUsageWithRef(e) {
-			t.Fatalf("USAGE with a ref became ambiguous-usage: %+v", e)
-		}
-	}
+	requireValidAmbiguousUsages(t, usage)
+	requireNoRefAmbiguousUsage(t, r.Edges)
 }
 
 // requireTerraformImport checks an IMPORTS fact of a Terraform file.

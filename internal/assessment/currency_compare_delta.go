@@ -61,11 +61,25 @@ func (e *evaluator) deltaProblemOf(approval *Approval) *deltaProblem {
 	}
 
 	// The record lists something that did not change.
-	if len(got.Added) != len(want.Added) || len(got.Removed) != len(want.Removed) || len(got.Modified) != len(want.Modified) {
+	if !deltaCountsMatch(&want, got) {
 		return &deltaProblem{detail: "the delta lists an item that the two subjects do not differ in"}
 	}
 
 	return nil
+}
+
+// deltaCountsMatch reports whether the recorded delta has the same number of added, removed, and modified items
+// as the recomputed delta.
+func deltaCountsMatch(want, got *Delta) bool {
+	if len(got.Added) != len(want.Added) {
+		return false
+	}
+
+	if len(got.Removed) != len(want.Removed) {
+		return false
+	}
+
+	return len(got.Modified) == len(want.Modified)
 }
 
 // understatedDelta finds an item that the recomputed delta names and the record leaves out: the approval

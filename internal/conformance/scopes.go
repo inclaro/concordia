@@ -98,28 +98,36 @@ func nodeProjects(loaded *binding.Loaded, wspace *workspace.Workspace, all []str
 
 	for i := range loaded.Bindings {
 		b := &loaded.Bindings[i]
-		if sets[b.ArchitectureRef] == nil {
-			sets[b.ArchitectureRef] = map[string]struct{}{}
-		}
-
-		for _, p := range bindingProjects(b, wspace, all) {
-			sets[b.ArchitectureRef][p] = struct{}{}
-		}
+		addProjectNames(sets, b.ArchitectureRef, bindingProjects(b, wspace, all))
 	}
 
 	out := make(map[string][]string, len(sets))
-
 	for id, set := range sets {
-		list := make([]string, 0, len(set))
-		for p := range set {
-			list = append(list, p)
-		}
-
-		slices.SortFunc(list, canonjson.CompareUTF16)
-		out[id] = list
+		out[id] = sortedProjectNames(set)
 	}
 
 	return out
+}
+
+func addProjectNames(sets map[string]map[string]struct{}, id string, projects []string) {
+	if sets[id] == nil {
+		sets[id] = map[string]struct{}{}
+	}
+
+	for _, p := range projects {
+		sets[id][p] = struct{}{}
+	}
+}
+
+func sortedProjectNames(set map[string]struct{}) []string {
+	list := make([]string, 0, len(set))
+	for p := range set {
+		list = append(list, p)
+	}
+
+	slices.SortFunc(list, canonjson.CompareUTF16)
+
+	return list
 }
 
 // withoutFailedDependents gives the bindings without the required ones whose evidence can come from a failed project:
@@ -189,20 +197,36 @@ func attributeSelected(wspace *workspace.Workspace, selected []string, p string)
 
 // readWorkspaceFile reads a workspace path of a selected project, confined to the project root.
 func readWorkspaceFile(state *frozen, path string) ([]byte, error) {
-	for i := range state.projects {
-		fp := &state.projects[i]
-		if fp.prefix != "" && strings.HasPrefix(path, fp.prefix) {
-			return readConfined(fp.root, strings.TrimPrefix(path, fp.prefix))
-		}
+	if root, rel, ok := matchPrefixedProject(state.projects, path); ok {
+		return readConfined(root, rel)
 	}
 
-	for i := range state.projects {
-		if state.projects[i].prefix == "" {
-			return readConfined(state.projects[i].root, path)
-		}
+	if root, ok := primaryProjectRoot(state.projects); ok {
+		return readConfined(root, path)
 	}
 
 	return nil, fmt.Errorf("%w: %s", os.ErrNotExist, path)
+}
+
+func matchPrefixedProject(projects []frozenProject, path string) (root, rel string, ok bool) {
+	for i := range projects {
+		fp := &projects[i]
+		if fp.prefix != "" && strings.HasPrefix(path, fp.prefix) {
+			return fp.root, strings.TrimPrefix(path, fp.prefix), true
+		}
+	}
+
+	return "", "", false
+}
+
+func primaryProjectRoot(projects []frozenProject) (string, bool) {
+	for i := range projects {
+		if projects[i].prefix == "" {
+			return projects[i].root, true
+		}
+	}
+
+	return "", false
 }
 
 func readConfined(root, rel string) ([]byte, error) {
@@ -267,6 +291,13 @@ func readIndexResults(wspace *workspace.Workspace, state *frozen, runCov *RunCov
 // indexGaps gives the gaps of the index results: default-excluded directories under the sources of the selected
 // environments (with the CO-OBS-020 diagnostic and the `.cbmignore` hint), raster images, and partly parsed files.
 func indexGaps(wspace *workspace.Workspace, selected, names []string, records map[string]*observation.IndexRecord) ([]observation.CoverageGap, []diag.Diagnostic) {
+	gaps, diagnostics := excludedDirectoryGaps(wspace, selected, names, records)
+	gaps = append(gaps, unattributedIndexGaps(wspace, selected, names, records)...)
+
+	return gaps, diagnostics
+}
+
+func excludedDirectoryGaps(wspace *workspace.Workspace, selected, names []string, records map[string]*observation.IndexRecord) ([]observation.CoverageGap, []diag.Diagnostic) {
 	var gaps []observation.CoverageGap
 
 	var diagnostics []diag.Diagnostic
@@ -277,31 +308,59 @@ func indexGaps(wspace *workspace.Workspace, selected, names []string, records ma
 			continue
 		}
 
-		for _, p := range names {
-			sources := sourcesOfProject(wspace, env, p)
-			found := observation.IndexGaps(records[p], []observation.EnvironmentSources{{ID: envID, Sources: sources}})
-
-			for i := range found {
-				gap := &found[i]
-				if gap.Reason != observation.LossDefaultExcludedDirectory {
-					continue
-				}
-
-				gaps = append(gaps, *gap)
-				diagnostics = append(diagnostics, diag.New(diag.OBS020, diag.Params{"environment": envID, "source": gap.Source, "directory": strings.TrimSuffix(gap.Path, "/"), "hint": gap.Hint}))
-			}
-		}
+		envGaps, envDiags := envExcludedDirGaps(wspace, env, names, records)
+		gaps = append(gaps, envGaps...)
+		diagnostics = append(diagnostics, envDiags...)
 	}
+
+	return gaps, diagnostics
+}
+
+func envExcludedDirGaps(wspace *workspace.Workspace, env *workspace.Environment, names []string, records map[string]*observation.IndexRecord) ([]observation.CoverageGap, []diag.Diagnostic) {
+	var gaps []observation.CoverageGap
+
+	var diagnostics []diag.Diagnostic
+
+	for _, p := range names {
+		sources := sourcesOfProject(wspace, env, p)
+		found := observation.IndexGaps(records[p], []observation.EnvironmentSources{{ID: env.ID, Sources: sources}})
+		pGaps, pDiags := defaultExcludedGaps(env.ID, found)
+		gaps = append(gaps, pGaps...)
+		diagnostics = append(diagnostics, pDiags...)
+	}
+
+	return gaps, diagnostics
+}
+
+func defaultExcludedGaps(envID string, found []observation.CoverageGap) ([]observation.CoverageGap, []diag.Diagnostic) {
+	var gaps []observation.CoverageGap
+
+	var diagnostics []diag.Diagnostic
+
+	for i := range found {
+		gap := &found[i]
+		if gap.Reason != observation.LossDefaultExcludedDirectory {
+			continue
+		}
+
+		gaps = append(gaps, *gap)
+		diagnostics = append(diagnostics, diag.New(diag.OBS020, diag.Params{"environment": envID, "source": gap.Source, "directory": strings.TrimSuffix(gap.Path, "/"), "hint": gap.Hint}))
+	}
+
+	return gaps, diagnostics
+}
+
+func unattributedIndexGaps(wspace *workspace.Workspace, selected, names []string, records map[string]*observation.IndexRecord) []observation.CoverageGap {
+	var gaps []observation.CoverageGap
 
 	for _, p := range names {
 		found := observation.IndexGaps(records[p], nil)
-
 		for i := range found {
 			gaps = append(gaps, attributedGaps(wspace, selected, p, &found[i])...)
 		}
 	}
 
-	return gaps, diagnostics
+	return gaps
 }
 
 // manifestGaps runs the manifest cross-check and gives its gaps, with the facts that show a loss by themselves.
@@ -405,11 +464,23 @@ func buildScope(input *coverageInput) (scopeOut, []diag.Diagnostic) {
 
 // crossCheckedOf gives the unsupported sources and the workload documents that the manifest cross-check found in an environment.
 func crossCheckedOf(checked *observation.CrossCheckResult, environment string) (unsupported []string, workloads []observation.WorkloadDocument) {
+	return crossCheckedUnsupported(checked, environment), crossCheckedWorkloads(checked, environment)
+}
+
+func crossCheckedUnsupported(checked *observation.CrossCheckResult, environment string) []string {
+	var unsupported []string
+
 	for _, source := range checked.UnsupportedSources {
 		if source.Environment == environment {
 			unsupported = append(unsupported, source.Path)
 		}
 	}
+
+	return unsupported
+}
+
+func crossCheckedWorkloads(checked *observation.CrossCheckResult, environment string) []observation.WorkloadDocument {
+	var workloads []observation.WorkloadDocument
 
 	for i := range checked.Workloads {
 		if checked.Workloads[i].Environment == environment {
@@ -417,7 +488,7 @@ func crossCheckedOf(checked *observation.CrossCheckResult, environment string) (
 		}
 	}
 
-	return unsupported, workloads
+	return workloads
 }
 
 // dockerfilesOf gives the Dockerfiles of a project in the workspace files: their project-relative paths, and the

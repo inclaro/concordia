@@ -22,13 +22,16 @@ func runHook(t *testing.T, call *hookCall) (code int, stdout, stderr string) {
 
 	var outBuf, errBuf bytes.Buffer
 
-	code = cli.Run(t.Context(), call.args, &cli.IO{
-		Stdin:  strings.NewReader(call.stdin),
-		Stdout: &outBuf,
-		Stderr: &errBuf,
-		Cwd:    call.dir,
-		Env:    call.env,
-	}, cli.Deps{}, cli.BuildInfo{Version: "test"})
+	code = cli.Run(t.Context(), call.args, &cli.RunOptions{
+		IO: &cli.IO{
+			Stdin:  strings.NewReader(call.stdin),
+			Stdout: &outBuf,
+			Stderr: &errBuf,
+			Cwd:    call.dir,
+			Env:    call.env,
+		},
+		Build: cli.BuildInfo{Version: "test"},
+	})
 
 	return code, outBuf.String(), errBuf.String()
 }

@@ -45,56 +45,27 @@ func exportTestVerifyCleanBundle(t *testing.T) {
 	}
 }
 
-func exportTestVerifyChangedFile(t *testing.T) {
-	t.Helper()
+type exportTestTamperCase struct {
+	edit  func(string, []byte) ([]byte, bool)
+	extra map[string]string
+	name  string
+	want  []string
+}
 
-	t.Parallel()
+func exportTestVerifyTampered(tc *exportTestTamperCase) func(t *testing.T) {
+	return func(t *testing.T) {
+		t.Helper()
 
-	s := newChkSetup(t, nil, nil)
-	path := exportedBundle(t, s)
-	tamper(t, path, func(n string, d []byte) ([]byte, bool) {
-		if n == "results/results.json" {
-			return append(d, ' '), true
+		t.Parallel()
+
+		s := newChkSetup(t, nil, nil)
+		path := exportedBundle(t, s)
+		tamper(t, path, tc.edit, tc.extra)
+
+		res := s.run(t, "export", "verify", path)
+		if !exportTestVerifyRefusedNaming(res.Code, res.Stderr, tc.want...) {
+			t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
 		}
-
-		return d, true
-	}, nil)
-
-	res := s.run(t, "export", "verify", path)
-	if !exportTestVerifyRefusedNaming(res.Code, res.Stderr, "CO-REP-004", "results/results.json") {
-		t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
-	}
-}
-
-func exportTestVerifyMissingFile(t *testing.T) {
-	t.Helper()
-
-	t.Parallel()
-
-	s := newChkSetup(t, nil, nil)
-	path := exportedBundle(t, s)
-	tamper(t, path, func(n string, d []byte) ([]byte, bool) { return d, n != "results/results.sarif" }, nil)
-
-	res := s.run(t, "export", "verify", path)
-	if !exportTestVerifyRefusedNaming(res.Code, res.Stderr, "results/results.sarif") {
-		t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
-	}
-}
-
-func exportTestVerifyExtraFile(t *testing.T) {
-	t.Helper()
-
-	t.Parallel()
-
-	keep := func(_ string, d []byte) ([]byte, bool) { return d, true }
-
-	s := newChkSetup(t, nil, nil)
-	path := exportedBundle(t, s)
-	tamper(t, path, keep, map[string]string{"extra.txt": "x"})
-
-	res := s.run(t, "export", "verify", path)
-	if !exportTestVerifyRefusedNaming(res.Code, res.Stderr, "extra.txt") {
-		t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
 }
 
@@ -126,18 +97,39 @@ func exportTestVerifySignature(t *testing.T) {
 func TestExportVerify(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		run  func(t *testing.T)
-		name string
-	}{
-		{exportTestVerifyCleanBundle, "a clean bundle shows the digest level"},
-		{exportTestVerifyChangedFile, "a changed file"},
-		{exportTestVerifyMissingFile, "a missing file"},
-		{exportTestVerifyExtraFile, "an extra file"},
-		{exportTestVerifySignature, "a verified signature shows the authenticated level"},
-	} {
-		t.Run(tc.name, tc.run)
+	tamperCases := []exportTestTamperCase{
+		{
+			name: "a changed file",
+			edit: func(n string, d []byte) ([]byte, bool) {
+				if n == "results/results.json" {
+					return append(d, ' '), true
+				}
+
+				return d, true
+			},
+			want: []string{"CO-REP-004", "results/results.json"},
+		},
+		{
+			name: "a missing file",
+			edit: func(n string, d []byte) ([]byte, bool) { return d, n != "results/results.sarif" },
+			want: []string{"results/results.sarif"},
+		},
+		{
+			name:  "an extra file",
+			edit:  func(_ string, d []byte) ([]byte, bool) { return d, true },
+			extra: map[string]string{"extra.txt": "x"},
+			want:  []string{"extra.txt"},
+		},
 	}
+
+	t.Run("a clean bundle shows the digest level", exportTestVerifyCleanBundle)
+
+	for i := range tamperCases {
+		tc := &tamperCases[i]
+		t.Run(tc.name, exportTestVerifyTampered(tc))
+	}
+
+	t.Run("a verified signature shows the authenticated level", exportTestVerifySignature)
 }
 
 // cosign 3 writes a signature made with a key to the public transparency log, so `export bundle --sign` stops with

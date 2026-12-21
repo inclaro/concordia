@@ -115,8 +115,8 @@ func writeDeploysFile(t *testing.T, dir, rel, text string) {
 	}
 }
 
-func TestFoundationA43DeploysRuleOnTheInfraRecording(t *testing.T) {
-	run := checkDeploysWorkspace(t, deploysWorkspace)
+func requireNoPOL009InRun(t *testing.T, run *conformance.Run) {
+	t.Helper()
 
 	for i := range run.Diagnostics {
 		if run.Diagnostics[i].Code == diag.POL009 {
@@ -124,31 +124,33 @@ func TestFoundationA43DeploysRuleOnTheInfraRecording(t *testing.T) {
 		}
 	}
 
-	verdicts := verdictsOf(run)
-
-	// The script deploys the production deployment manifest (`kubectl apply -f`, O8), so the
-	// forbidden dependency is a violation; the reverse direction has no deploy action.
-	if verdicts["CO-DEP-001"] != conformance.VerdictViolation {
-		t.Errorf("CO-DEP-001 verdict = %q, want violation", verdicts["CO-DEP-001"])
+	for i := range run.Rules {
+		requireRuleHasNoPOL009(t, &run.Rules[i])
 	}
+}
 
-	if verdicts["CO-DEP-002"] != conformance.VerdictPass {
-		t.Errorf("CO-DEP-002 verdict = %q, want pass", verdicts["CO-DEP-002"])
+func requireRuleHasNoPOL009(t *testing.T, rule *conformance.RuleResult) {
+	t.Helper()
 
-		for i := range run.Rules {
-			if run.Rules[i].RuleID == "CO-DEP-002" {
-				t.Logf("CO-DEP-002 reasons %+v", run.Rules[i].Reasons)
-			}
+	for _, reason := range rule.Reasons {
+		if reason.Code == diag.POL009 {
+			t.Errorf("%s has the reason CO-POL-009", rule.RuleID)
 		}
 	}
+}
+
+func logRuleReasons(t *testing.T, run *conformance.Run, ruleID string) {
+	t.Helper()
 
 	for i := range run.Rules {
-		for _, reason := range run.Rules[i].Reasons {
-			if reason.Code == diag.POL009 {
-				t.Errorf("%s has the reason CO-POL-009", run.Rules[i].RuleID)
-			}
+		if run.Rules[i].RuleID == ruleID {
+			t.Logf("%s reasons %+v", ruleID, run.Rules[i].Reasons)
 		}
 	}
+}
+
+func requireDeploysArtifactFindings(t *testing.T, run *conformance.Run) {
+	t.Helper()
 
 	findings := findingsOf(run, "CO-DEP-001")
 	if len(findings) == 0 {
@@ -160,4 +162,25 @@ func TestFoundationA43DeploysRuleOnTheInfraRecording(t *testing.T) {
 			t.Errorf("finding %d edge = %+v, want deploys-artifact evidence", i, findings[i].Edge)
 		}
 	}
+}
+
+func TestFoundationA43DeploysRuleOnTheInfraRecording(t *testing.T) {
+	run := checkDeploysWorkspace(t, deploysWorkspace)
+
+	requireNoPOL009InRun(t, run)
+
+	verdicts := verdictsOf(run)
+
+	// The script deploys the production deployment manifest (`kubectl apply -f`, O8), so the
+	// forbidden dependency is a violation; the reverse direction has no deploy action.
+	if verdicts["CO-DEP-001"] != conformance.VerdictViolation {
+		t.Errorf("CO-DEP-001 verdict = %q, want violation", verdicts["CO-DEP-001"])
+	}
+
+	if verdicts["CO-DEP-002"] != conformance.VerdictPass {
+		t.Errorf("CO-DEP-002 verdict = %q, want pass", verdicts["CO-DEP-002"])
+		logRuleReasons(t, run, "CO-DEP-002")
+	}
+
+	requireDeploysArtifactFindings(t, run)
 }

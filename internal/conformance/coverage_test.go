@@ -95,7 +95,7 @@ func TestSkipCountsReportAllFourReasons(t *testing.T) {
 		edge(inv, helper),   // helper has no binding: unbound.
 		edge(inv, ghost),    // ghost is not in the graph result: endpoint missing.
 		edge(inv, excluded), // excluded file: out of scope.
-		edgeOf(inv, billingAPI, observation.KindAmbiguous, observation.ConfidenceHeuristic, 5), // unsupported kind.
+		edgeOf(inv, billingAPI, edgeSpec{observation.KindAmbiguous, observation.ConfidenceHeuristic, 5}), // unsupported kind.
 	}
 
 	r, out := evaluateWithScope(t, &scenario{
@@ -491,7 +491,7 @@ func TestTraversalLimitMakesACycleSearchIncompleteNotPass(t *testing.T) {
 func TestTraversalLimitMakesAPathSearchIncompleteNotPass(t *testing.T) {
 	t.Parallel()
 
-	edges := []*observation.EvidenceEdge{edge(inv, helper), edgeOf(helper, store, observation.KindImports, observation.ConfidenceSyntactic, 8)}
+	edges := []*observation.EvidenceEdge{edge(inv, helper), edgeOf(helper, store, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 8})}
 
 	r, _ := evaluateWithScope(t, &scenario{edges: edges, plans: []policy.RulePlan{denyPathPlan(2)}}, &conformance.ScopeContext{Limits: workspace.DefaultLimits()})
 	if r.Verdict != conformance.VerdictViolation {

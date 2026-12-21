@@ -91,7 +91,8 @@ func TestRunCapturesOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if res.Code != 0 || res.Stdout != "out-text" || res.Stderr != "err-text" || res.TimedOut {
+	want := procexec.Result{Code: 0, Stdout: "out-text", Stderr: "err-text", TimedOut: false}
+	if res != want {
 		t.Fatalf("result %+v", res)
 	}
 }
@@ -206,7 +207,11 @@ func TestRunEnvAndDir(t *testing.T) {
 	got, _ := os.Stat(res.Stdout)
 	want, _ := os.Stat(opts.Dir)
 
-	if got == nil || want == nil || !os.SameFile(got, want) {
+	if got == nil || want == nil {
+		t.Fatalf("cwd %q, want %q", res.Stdout, opts.Dir)
+	}
+
+	if !os.SameFile(got, want) {
 		t.Fatalf("cwd %q, want %q", res.Stdout, opts.Dir)
 	}
 }

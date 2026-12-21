@@ -24,6 +24,11 @@ type providerIndex struct {
 	all       []providerResource
 }
 
+type indexedProviderNode struct {
+	node *ObservedNode
+	id   string
+}
+
 func newProviderIndex(evidence *EvidenceQueryResult) *providerIndex {
 	index := &providerIndex{
 		byFile: map[string][]providerResource{}, usesImage: map[string]map[string]bool{}, selecting: map[string]bool{},
@@ -34,7 +39,7 @@ func newProviderIndex(evidence *EvidenceQueryResult) *providerIndex {
 
 	for nodeID := range evidence.Nodes {
 		node := evidence.Nodes[nodeID]
-		index.addNode(nodeID, &node)
+		index.addNode(indexedProviderNode{id: nodeID, node: &node})
 	}
 
 	for _, e := range evidence.Edges {
@@ -45,8 +50,8 @@ func newProviderIndex(evidence *EvidenceQueryResult) *providerIndex {
 }
 
 // addNode indexes a provider node that has a parseable object key.
-func (p *providerIndex) addNode(nodeID string, node *ObservedNode) {
-	key, ok := ObjKeyOf(node)
+func (p *providerIndex) addNode(entry indexedProviderNode) {
+	key, ok := ObjKeyOf(entry.node)
 	if !ok {
 		return
 	}
@@ -56,12 +61,17 @@ func (p *providerIndex) addNode(nodeID string, node *ObservedNode) {
 		return
 	}
 
+	env := entry.node.Environment
+	if env == "unresolved" {
+		env = ""
+	}
+
 	r := providerResource{
-		ids: []string{nodeID, node.ObservedID}, kind: parsed.Kind, name: parsed.Name, namespace: parsed.Namespace,
-		env: concreteEnv(node.Environment),
+		ids: []string{entry.id, entry.node.ObservedID}, kind: parsed.Kind, name: parsed.Name, namespace: parsed.Namespace,
+		env: env,
 	}
 	p.all = append(p.all, r)
-	p.byFile[node.FilePath] = append(p.byFile[node.FilePath], r)
+	p.byFile[entry.node.FilePath] = append(p.byFile[entry.node.FilePath], r)
 }
 
 func (p *providerIndex) addEdge(edge *EvidenceEdge) {
@@ -85,25 +95,17 @@ func (p *providerIndex) addEdge(edge *EvidenceEdge) {
 
 // isSelectionEdge says whether the provider gives the edge for a selector.
 func isSelectionEdge(edge *EvidenceEdge) bool {
-	ref := edge.Properties["ref"]
+	ref := edge.Properties[propRef]
 
-	return ref == "podSelector" || ref == "selector" || edge.Properties["kind"] == "selector"
+	return ref == propPodSelector || ref == propSelector || edge.Properties[propKind] == propSelector
 }
 
-func concreteEnv(env string) string {
-	if env == "unresolved" {
-		return ""
-	}
-
-	return env
-}
-
-// resources gives the provider nodes of one file for a kind and name in an environment.
-func (p *providerIndex) resources(file, kind, nm, env string) []providerResource {
+// resources gives the provider nodes of one manifest document in an environment.
+func (p *providerIndex) resources(doc *manifestDoc, env string) []providerResource {
 	var out []providerResource
 
-	for _, r := range p.byFile[file] {
-		if r.isNamed(kind, nm) && !environmentsDiffer(r.env, env) {
+	for _, r := range p.byFile[doc.path] {
+		if r.matchesDoc(doc) && !r.differsFromEnv(env) {
 			out = append(out, r)
 		}
 	}
@@ -111,11 +113,13 @@ func (p *providerIndex) resources(file, kind, nm, env string) []providerResource
 	return out
 }
 
-func (r *providerResource) isNamed(kind, nm string) bool { return r.kind == kind && r.name == nm }
+func (r *providerResource) matchesDoc(doc *manifestDoc) bool {
+	return r.kind == doc.kind && r.name == doc.name
+}
 
-// environmentsDiffer says whether two environments are both known and not the same.
-func environmentsDiffer(a, b string) bool {
-	return a != "" && b != "" && a != b
+// differsFromEnv says whether the resource environment and env are both known and not the same.
+func (r *providerResource) differsFromEnv(env string) bool {
+	return r.env != "" && env != "" && r.env != env
 }
 
 // anyID says whether any node id of the nodes satisfies the predicate.

@@ -16,6 +16,7 @@ import (
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/workspace"
 )
 
 // assuranceValidateVersion is the version of the JSON output of `assurance validate`.
@@ -127,49 +128,71 @@ func assuranceValidate(ctx context.Context, app *Context, opts *assuranceValidat
 func validateAssurance(ctx context.Context, app *Context, opts *assuranceValidateOptions) (int, error) {
 	loaded, err := conformance.LoadAssurance(ctx, &conformance.CheckOptions{Env: checkEnv(app), Deps: checkDeps(app), SkipReports: true}, true)
 	if err != nil {
-		var config *evidence.ConfigError
-		if errors.As(err, &config) {
-			for _, failure := range config.Errors {
-				app.Err(diag.FormatDiagnostic(failure.Diagnostic) + "\n")
-			}
-
-			return diag.InvalidInput, nil
-		}
-
-		return diag.Internal, err
+		return handleAssuranceLoadError(app, err)
 	}
 
 	doc := newValidateDocument(loaded.Evidence)
-	doc.Candidates = lastCandidates(loaded.Workspace)
+	attachLastCandidates(&doc, loaded.Workspace)
 
-	if len(doc.Candidates) > 0 {
-		doc.CandidatesFrom = jsonReportPath(loaded.Workspace)
+	text, err := formatAssuranceOutput(app, opts, &doc)
+	if err != nil {
+		return diag.Internal, err
 	}
 
-	text := prettyValidate(&doc)
-
-	if opts.json || app.Opts.Format == modelFormatJSON {
-		data, err := canonjson.Marshal(&doc)
-		if err != nil {
-			return diag.Internal, fmt.Errorf("encode assurance validate: %w", err)
-		}
-
-		text = string(data)
-	}
-
-	for i := range doc.Diagnostics {
-		app.Err(diag.FormatDiagnostic(doc.Diagnostics[i]) + "\n")
-	}
+	writeDiagnostics(app, doc.Diagnostics)
 
 	if err := app.WriteOutput(text, ""); err != nil {
 		return diag.Internal, err
 	}
 
-	if slices.ContainsFunc(doc.Diagnostics, func(d diag.Diagnostic) bool { return d.Severity == diag.SeverityError }) {
+	if hasErrorDiagnostics(doc.Diagnostics) {
 		return diag.InvalidInput, nil
 	}
 
 	return diag.OK, nil
+}
+
+func handleAssuranceLoadError(app *Context, err error) (int, error) {
+	var config *evidence.ConfigError
+	if !errors.As(err, &config) {
+		return diag.Internal, err
+	}
+
+	for _, failure := range config.Errors {
+		app.Err(diag.FormatDiagnostic(failure.Diagnostic) + "\n")
+	}
+
+	return diag.InvalidInput, nil
+}
+
+func attachLastCandidates(doc *validateDocument, wsp *workspace.Workspace) {
+	doc.Candidates = lastCandidates(wsp)
+	if len(doc.Candidates) > 0 {
+		doc.CandidatesFrom = jsonReportPath(wsp)
+	}
+}
+
+func formatAssuranceOutput(app *Context, opts *assuranceValidateOptions, doc *validateDocument) (string, error) {
+	if !opts.json && app.Opts.Format != modelFormatJSON {
+		return prettyValidate(doc), nil
+	}
+
+	data, err := canonjson.Marshal(doc)
+	if err != nil {
+		return "", fmt.Errorf("encode assurance validate: %w", err)
+	}
+
+	return string(data), nil
+}
+
+func writeDiagnostics(app *Context, diagnostics []diag.Diagnostic) {
+	for i := range diagnostics {
+		app.Err(diag.FormatDiagnostic(diagnostics[i]) + "\n")
+	}
+}
+
+func hasErrorDiagnostics(diagnostics []diag.Diagnostic) bool {
+	return slices.ContainsFunc(diagnostics, func(d diag.Diagnostic) bool { return d.Severity == diag.SeverityError })
 }
 
 func newValidateDocument(loaded *evidence.Evidence) validateDocument {
@@ -389,25 +412,10 @@ func prettyValidate(doc *validateDocument) string {
 		return out.String()
 	}
 
-	admissible := 0
-
-	for i := range doc.Inputs {
-		if doc.Inputs[i].Admissible {
-			admissible++
-		}
-
-		writeInput(&out, &doc.Inputs[i])
-	}
+	admissible := writeInputs(&out, doc.Inputs)
 
 	writeEnvironments(&out, doc.Environments)
-
-	if len(doc.Renderers) > 0 {
-		out.WriteString("\nrenderers\n")
-
-		for _, id := range doc.Renderers {
-			out.WriteString("  " + id.Name + " " + id.Version + "\n")
-		}
-	}
+	writeRenderers(&out, doc.Renderers)
 
 	// The command loads no code graph: the candidates are the ones the last `check` recorded, which may be older than
 	// the working tree, so the block says where they come from.
@@ -418,6 +426,32 @@ func prettyValidate(doc *validateDocument) string {
 	out.WriteString("\n" + plural(len(doc.Inputs), "input") + ", " + strconv.Itoa(admissible) + " admissible\n")
 
 	return out.String()
+}
+
+func writeInputs(out *strings.Builder, inputs []validateInput) int {
+	admissible := 0
+
+	for i := range inputs {
+		if inputs[i].Admissible {
+			admissible++
+		}
+
+		writeInput(out, &inputs[i])
+	}
+
+	return admissible
+}
+
+func writeRenderers(out *strings.Builder, renderers []renderer.Identity) {
+	if len(renderers) == 0 {
+		return
+	}
+
+	out.WriteString("\nrenderers\n")
+
+	for _, id := range renderers {
+		out.WriteString("  " + id.Name + " " + id.Version + "\n")
+	}
 }
 
 // writeInput writes the block of one input: its heading, then one indented line for each fact that it has.

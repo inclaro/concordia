@@ -338,6 +338,10 @@ func DirtyTree(ctx context.Context, wsp *workspace.Workspace, git workspace.GitP
 // ArtifactDigest is the digest of the bytes of a committed artifact.
 func ArtifactDigest(data []byte) string { return digest.OfBytes(data) }
 
+func isDiagramNode(label string) bool {
+	return label == labelDiagram || label == labelDiagramElement
+}
+
 // DiagramPaths gives the repository paths that the evidence nodes hold a diagram or a diagram element for. It is
 // the CBM side of the presence cross-check (design D4): the input of PresenceInput.IndexedPaths.
 func DiagramPaths(nodes map[string]observation.ObservedNode) []string {
@@ -345,7 +349,7 @@ func DiagramPaths(nodes map[string]observation.ObservedNode) []string {
 
 	for id := range nodes {
 		n := nodes[id]
-		if (n.Label == labelDiagram || n.Label == labelDiagramElement) && n.FilePath != "" {
+		if isDiagramNode(n.Label) && n.FilePath != "" {
 			seen[n.FilePath] = true
 		}
 	}

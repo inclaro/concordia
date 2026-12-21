@@ -19,11 +19,26 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
-// mustInit runs `init` in the directory and stops the test unless it exits 0.
-func mustInit(t *testing.T, dir string, deps cli.Deps, args ...string) result {
+func initIn(t *testing.T, dir string, deps cli.Deps, args ...string) result {
 	t.Helper()
 
-	res := initIn(t, dir, deps, args...)
+	return runWith(t, &runConfig{Dir: dir, Deps: deps}, append([]string{"init"}, args...)...)
+}
+
+type initTestDir struct {
+	dir string
+}
+
+type initFileCheck struct {
+	rel  string
+	want string
+}
+
+// mustInit runs `init` in the directory and stops the test unless it exits 0.
+func (d initTestDir) mustInit(t *testing.T, deps cli.Deps, args ...string) result {
+	t.Helper()
+
+	res := initIn(t, d.dir, deps, args...)
 	if res.Code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
@@ -31,32 +46,32 @@ func mustInit(t *testing.T, dir string, deps cli.Deps, args ...string) result {
 	return res
 }
 
-// expectFilesExist reports each of the files that `init` did not write.
-func expectFilesExist(t *testing.T, dir string, files ...string) {
+// expectFiles reports each of the files that `init` did not write.
+func (d initTestDir) expectFiles(t *testing.T, files []string) {
 	t.Helper()
 
 	for _, f := range files {
-		if !exists(dir, f) {
+		if !exists(d.dir, f) {
 			t.Errorf("%s was not written", f)
 		}
 	}
 }
 
-// expectFileContains reports failure when the file does not contain want.
-func expectFileContains(t *testing.T, dir, rel, want string) {
+// expectContains reports failure when the file does not contain want.
+func (d initTestDir) expectContains(t *testing.T, check initFileCheck) {
 	t.Helper()
 
-	if text := readFile(t, dir, rel); !strings.Contains(text, want) {
-		t.Errorf("%s lacks %q: %q", rel, want, text)
+	if text := readFile(t, d.dir, check.rel); !strings.Contains(text, check.want) {
+		t.Errorf("%s lacks %q: %q", check.rel, check.want, text)
 	}
 }
 
-// expectFileEquals reports failure when the file is not exactly want.
-func expectFileEquals(t *testing.T, dir, rel, want string) {
+// expectEquals reports failure when the file is not exactly want.
+func (d initTestDir) expectEquals(t *testing.T, check initFileCheck) {
 	t.Helper()
 
-	if got := readFile(t, dir, rel); got != want {
-		t.Errorf("%s = %q", rel, got)
+	if got := readFile(t, d.dir, check.rel); got != check.want {
+		t.Errorf("%s = %q", check.rel, got)
 	}
 }
 
@@ -68,9 +83,10 @@ func TestInitWritesStarterFilesForAPresetAndValidatesThem(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := mustInit(t, dir, cbmVersion("0.12.1"), "--preset", "services", "--ci", "github")
+	ws := initTestDir{dir: dir}
+	res := ws.mustInit(t, cbmVersion("0.12.1"), "--preset", "services", "--ci", "github")
 
-	expectFilesExist(t, dir,
+	ws.expectFiles(t, []string{
 		"concordia.yaml",
 		"architecture/architecture.json",
 		"bindings/concordia.bindings.yaml",
@@ -78,12 +94,12 @@ func TestInitWritesStarterFilesForAPresetAndValidatesThem(t *testing.T) {
 		"exceptions/waivers.yaml",
 		".concordia.lock",
 		".github/workflows/concordia.yml",
-	)
+	})
 
-	expectFileContains(t, dir, ".concordia.lock", "0.12.1")
-	expectFileContains(t, dir, "policies/default.policy.yaml", "CO-DECL-001")
-	expectFileEquals(t, dir, ".gitignore", "build/concordia/\n.concordia/\n")
-	expectFileContains(t, dir, "concordia.yaml", "name: my-repo-x")
+	ws.expectContains(t, initFileCheck{rel: ".concordia.lock", want: "0.12.1"})
+	ws.expectContains(t, initFileCheck{rel: "policies/default.policy.yaml", want: "CO-DECL-001"})
+	ws.expectEquals(t, initFileCheck{rel: ".gitignore", want: "build/concordia/\n.concordia/\n"})
+	ws.expectContains(t, initFileCheck{rel: "concordia.yaml", want: "name: my-repo-x"})
 
 	for _, line := range []string{"wrote concordia.yaml", "updated .gitignore", "initialized: workspace, architecture, and policies are valid"} {
 		if !strings.Contains(res.Stdout, line) {
@@ -95,21 +111,21 @@ func TestInitWritesStarterFilesForAPresetAndValidatesThem(t *testing.T) {
 func TestInitSupportsTheOtherPresetsAndCITemplates(t *testing.T) {
 	t.Parallel()
 
-	a := t.TempDir()
-	mustInit(t, a, cbmVersion(""), "--preset", "modular-monolith", "--ci", "gitlab")
+	wsA := initTestDir{dir: t.TempDir()}
+	wsA.mustInit(t, cbmVersion(""), "--preset", "modular-monolith", "--ci", "gitlab")
 
-	expectFileContains(t, a, "policies/default.policy.yaml", "CO-CYC-001")
+	wsA.expectContains(t, initFileCheck{rel: "policies/default.policy.yaml", want: "CO-CYC-001"})
 
-	if !exists(a, ".gitlab/concordia.gitlab-ci.yml") {
+	if !exists(wsA.dir, ".gitlab/concordia.gitlab-ci.yml") {
 		t.Error("the GitLab template is missing")
 	}
 
-	expectFileContains(t, a, ".concordia.lock", "unknown")
+	wsA.expectContains(t, initFileCheck{rel: ".concordia.lock", want: "unknown"})
 
-	b := t.TempDir()
-	mustInit(t, b, cbmVersion(""), "--ci", "generic")
+	wsB := initTestDir{dir: t.TempDir()}
+	wsB.mustInit(t, cbmVersion(""), "--ci", "generic")
 
-	if !exists(b, "ci/concordia.sh") {
+	if !exists(wsB.dir, "ci/concordia.sh") {
 		t.Error("the generic template is missing")
 	}
 }
@@ -122,36 +138,52 @@ type initCITemplate struct {
 	absent   []string
 }
 
+type ciTemplateCheck struct {
+	tmpl *initCITemplate
+	text string
+}
+
 // check reports the wanted text that the template lacks, the unwanted text that it has, and invalid YAML.
-func (c *initCITemplate) check(t *testing.T, text string) {
+func (c *initCITemplate) checkDir(t *testing.T, ws initTestDir) {
 	t.Helper()
 
-	for _, want := range c.contains {
-		if !strings.Contains(text, want) {
-			t.Errorf("%s lacks %q", c.file, want)
+	chk := ciTemplateCheck{tmpl: c, text: readFile(t, ws.dir, c.file)}
+	chk.checkContains(t)
+	chk.checkAbsent(t)
+	chk.checkYAML(t)
+}
+
+func (c *ciTemplateCheck) checkContains(t *testing.T) {
+	t.Helper()
+
+	for _, want := range c.tmpl.contains {
+		if !strings.Contains(c.text, want) {
+			t.Errorf("%s lacks %q", c.tmpl.file, want)
 		}
 	}
+}
 
-	for _, bad := range c.absent {
-		if strings.Contains(text, bad) {
-			t.Errorf("%s has %q", c.file, bad)
+func (c *ciTemplateCheck) checkAbsent(t *testing.T) {
+	t.Helper()
+
+	for _, bad := range c.tmpl.absent {
+		if strings.Contains(c.text, bad) {
+			t.Errorf("%s has %q", c.tmpl.file, bad)
 		}
 	}
-
-	c.checkYAML(t, text)
 }
 
 // checkYAML reports a template that is not YAML. The generic template is a shell script.
-func (c *initCITemplate) checkYAML(t *testing.T, text string) {
+func (c *ciTemplateCheck) checkYAML(t *testing.T) {
 	t.Helper()
 
-	if c.ci == "generic" {
+	if c.tmpl.ci == "generic" {
 		return
 	}
 
 	var doc any
-	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
-		t.Errorf("%s is not YAML: %v", c.file, err)
+	if err := yaml.Unmarshal([]byte(c.text), &doc); err != nil {
+		t.Errorf("%s is not YAML: %v", c.tmpl.file, err)
 	}
 }
 
@@ -173,10 +205,10 @@ func TestInitCITemplates(t *testing.T) {
 		t.Run(tc.ci, func(t *testing.T) {
 			t.Parallel()
 
-			dir := t.TempDir()
-			mustInit(t, dir, cbmVersion(""), "--ci", tc.ci)
+			ws := initTestDir{dir: t.TempDir()}
+			ws.mustInit(t, cbmVersion(""), "--ci", tc.ci)
 
-			tc.check(t, readFile(t, dir, tc.file))
+			tc.checkDir(t, ws)
 		})
 	}
 }
@@ -184,25 +216,25 @@ func TestInitCITemplates(t *testing.T) {
 func TestInitDoesNotOverwriteWithoutForceAndDoesNotDuplicateGitignoreLines(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	testutil.WriteTree(t, dir, map[string]string{
+	ws := initTestDir{dir: t.TempDir()}
+	testutil.WriteTree(t, ws.dir, map[string]string{
 		"bindings/concordia.bindings.yaml": "bindings: []\n# mine\n",
 		".gitignore":                       "node_modules/\nbuild/concordia/\n.concordia/\n",
 	})
 
-	res := mustInit(t, dir, cbmVersion(""))
+	res := ws.mustInit(t, cbmVersion(""))
 
-	expectFileContains(t, dir, "bindings/concordia.bindings.yaml", "# mine")
+	ws.expectContains(t, initFileCheck{rel: "bindings/concordia.bindings.yaml", want: "# mine"})
 
 	if !strings.Contains(res.Stderr, "CO-WRK-005") {
 		t.Errorf("stderr = %q", res.Stderr)
 	}
 
-	expectFileEquals(t, dir, ".gitignore", "node_modules/\nbuild/concordia/\n.concordia/\n")
+	ws.expectEquals(t, initFileCheck{rel: ".gitignore", want: "node_modules/\nbuild/concordia/\n.concordia/\n"})
 
-	mustInit(t, dir, cbmVersion(""), "--force")
+	ws.mustInit(t, cbmVersion(""), "--force")
 
-	if strings.Contains(readFile(t, dir, "bindings/concordia.bindings.yaml"), "# mine") {
+	if strings.Contains(readFile(t, ws.dir, "bindings/concordia.bindings.yaml"), "# mine") {
 		t.Error("--force did not overwrite")
 	}
 }
@@ -210,12 +242,12 @@ func TestInitDoesNotOverwriteWithoutForceAndDoesNotDuplicateGitignoreLines(t *te
 func TestInitAppendsToGitignoreWithoutFinalNewline(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	testutil.WriteTree(t, dir, map[string]string{".gitignore": "node_modules/\r\n.concordia/"})
+	ws := initTestDir{dir: t.TempDir()}
+	testutil.WriteTree(t, ws.dir, map[string]string{".gitignore": "node_modules/\r\n.concordia/"})
 
-	mustInit(t, dir, cbmVersion(""))
+	ws.mustInit(t, cbmVersion(""))
 
-	expectFileEquals(t, dir, ".gitignore", "node_modules/\r\n.concordia/\nbuild/concordia/\n")
+	ws.expectEquals(t, initFileCheck{rel: ".gitignore", want: "node_modules/\r\n.concordia/\nbuild/concordia/\n"})
 }
 
 func TestInitWithCalmDoesNotWriteTheDefaultArchitectureAndAnUnreadableFileFailsValidation(t *testing.T) {
@@ -236,14 +268,14 @@ func TestInitWithCalmDoesNotWriteTheDefaultArchitectureAndAnUnreadableFileFailsV
 func TestInitLocksTheCalmSchemaOfTheArchitecture(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	testutil.WriteTree(t, dir, map[string]string{
+	ws := initTestDir{dir: t.TempDir()}
+	testutil.WriteTree(t, ws.dir, map[string]string{
 		"arch/a.json": `{"$schema":"https://calm.finos.org/release/1.2/meta/calm.json","nodes":[],"relationships":[]}`,
 	})
 
-	mustInit(t, dir, cbmVersion("0.12.1"), "--calm", "arch/a.json")
+	ws.mustInit(t, cbmVersion("0.12.1"), "--calm", "arch/a.json")
 
-	if lock := readFile(t, dir, ".concordia.lock"); !strings.Contains(lock, `schemaVersion: "1.2"`) {
+	if lock := readFile(t, ws.dir, ".concordia.lock"); !strings.Contains(lock, `schemaVersion: "1.2"`) {
 		t.Errorf("lock = %q", lock)
 	}
 }
@@ -259,47 +291,64 @@ func TestInitRejectsBadChoices(t *testing.T) {
 	}
 }
 
-// initGoldenSkipped reports whether a file of `init` has no golden counterpart on purpose: the CI templates changed
+type initGoldenRun struct {
+	dir    string
+	golden string
+	prefix string
+}
+
+// initGoldenFile is a golden file of the TypeScript tool, as the label of its comparison, its path in the init
+// directory and its content.
+type initGoldenFile struct {
+	label string
+	rel   string
+	got   string
+	want  []byte
+}
+
+// isSkipped reports whether a file of `init` has no golden counterpart on purpose: the CI templates changed
 // (Go instead of Node.js) and the Go starter bindings file is a valid BindingSet.
-func initGoldenSkipped(rel string) bool {
-	if rel == "bindings/concordia.bindings.yaml" {
+func (g initGoldenFile) isSkipped() bool {
+	if g.rel == "bindings/concordia.bindings.yaml" {
 		return true
 	}
 
 	return slices.ContainsFunc([]string{"concordia.yml", "gitlab-ci.yml", ".sh"}, func(suffix string) bool {
-		return strings.HasSuffix(rel, suffix)
+		return strings.HasSuffix(g.rel, suffix)
 	})
 }
 
-// compareInitGolden compares the files of the init directory with the golden files of the scenario, and gives the
+// compare compares the files of the init directory with the golden files of the scenario, and gives the
 // number of files that it compared.
-func compareInitGolden(t *testing.T, dir, golden, prefix string) int {
+func (r initGoldenRun) compare(t *testing.T) int {
 	t.Helper()
 
 	compared := 0
 
-	err := filepath.WalkDir(dir, func(p string, entry os.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(r.dir, func(p string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil || entry.IsDir() {
 			return walkErr
 		}
 
-		rel, _ := filepath.Rel(dir, p)
+		rel, _ := filepath.Rel(r.dir, p)
 		rel = filepath.ToSlash(rel)
 
-		if initGoldenSkipped(rel) {
+		gf := initGoldenFile{label: r.prefix + " " + rel, rel: rel}
+		if gf.isSkipped() {
 			return nil
 		}
 
-		want, readErr := os.ReadFile(filepath.Join(golden, prefix+"-"+strings.ReplaceAll(rel, "/", "_")))
+		want, readErr := os.ReadFile(filepath.Join(r.golden, r.prefix+"-"+strings.ReplaceAll(rel, "/", "_")))
 		if readErr != nil {
-			t.Errorf("%s: no golden file for %s: %v", prefix, rel, readErr)
+			t.Errorf("%s: no golden file for %s: %v", r.prefix, rel, readErr)
 
 			return nil
 		}
 
 		compared++
-
-		initGoldenFile{label: prefix + " " + rel, rel: rel, want: want}.compare(t, readFile(t, dir, rel))
+		gf.want = want
+		gf.got = readFile(t, r.dir, rel)
+		gf.compare(t)
 
 		return nil
 	})
@@ -337,27 +386,19 @@ func TestInitMatchesTheTypeScriptGolden(t *testing.T) {
 			t.Fatalf("%s: exit code = %d, stderr = %q", sc.prefix, res.Code, res.Stderr)
 		}
 
-		if compared := compareInitGolden(t, dir, golden, sc.prefix); compared < 6 {
+		if compared := (initGoldenRun{dir: dir, golden: golden, prefix: sc.prefix}).compare(t); compared < 6 {
 			t.Errorf("%s: compared only %d files", sc.prefix, compared)
 		}
 	}
 }
 
-// initGoldenFile is a golden file of the TypeScript tool, as the label of its comparison, its path in the init
-// directory and its content.
-type initGoldenFile struct {
-	label string
-	rel   string
-	want  []byte
-}
-
 // compare checks that the generated content is the golden one: the same text for .gitignore, else equal parsed values.
-func (g initGoldenFile) compare(t *testing.T, got string) {
+func (g *initGoldenFile) compare(t *testing.T) {
 	t.Helper()
 
 	if g.rel == ".gitignore" {
-		if string(g.want) != got {
-			t.Errorf("%s: got %q, want %q", g.label, got, g.want)
+		if string(g.want) != g.got {
+			t.Errorf("%s: got %q, want %q", g.label, g.got, g.want)
 		}
 
 		return
@@ -374,7 +415,7 @@ func (g initGoldenFile) compare(t *testing.T, got string) {
 		t.Fatalf("%s: golden does not parse: %v", g.label, err)
 	}
 
-	if err := unmarshal([]byte(got), &gotValue); err != nil {
+	if err := unmarshal([]byte(g.got), &gotValue); err != nil {
 		t.Fatalf("%s: output does not parse: %v", g.label, err)
 	}
 

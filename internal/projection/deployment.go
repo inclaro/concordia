@@ -64,11 +64,21 @@ func (m *dslModel) writeDeployment(out *dslWriter, model *intent.ArchitectureMod
 	return m.writeDeclaredDeployments(out, model, deploying, opts)
 }
 
+type envWriteSpec struct {
+	out         *dslWriter
+	model       *intent.ArchitectureModel
+	declared    map[string]bool
+	env         *deployment.EnvironmentPlacement
+	diagnostics *[]diag.Diagnostic
+	name        string
+}
+
 // writeDefaultDeployment writes the `Default` environment, or appends CO-PRJ-008 when there is nothing to draw.
 func (m *dslModel) writeDefaultDeployment(
 	out *dslWriter, model *intent.ArchitectureModel, deploying map[string]bool, opts *DSLOptions,
 ) []string {
-	if len(deploying) > 0 && m.writeEnvironment(out, model, deploying, nil, deploymentEnvironment, opts.Diagnostics) {
+	spec := &envWriteSpec{out: out, model: model, declared: deploying, name: deploymentEnvironment, diagnostics: opts.Diagnostics}
+	if len(deploying) > 0 && m.writeEnvironment(spec) {
 		return []string{deploymentEnvironment}
 	}
 
@@ -88,7 +98,9 @@ func (m *dslModel) writeDeclaredDeployments(
 
 	for i := range combined {
 		env := &combined[i]
-		if env.Shown() && m.writeEnvironment(out, model, deploying, env, env.Environment, diagnostics) {
+		spec := &envWriteSpec{out: out, model: model, declared: deploying, env: env, name: env.Environment, diagnostics: diagnostics}
+
+		if env.Shown() && m.writeEnvironment(spec) {
 			written = append(written, env.Environment)
 			diagnostics = nil // CO-PRJ-006 is a property of the model: once.
 
@@ -108,14 +120,13 @@ func (m *dslModel) writeDeclaredDeployments(
 // writeEnvironment writes the block of one environment. env is nil for the `Default` environment. It reports
 // whether it wrote the block: an environment with no deployment node has nothing to draw, and Structurizr rejects
 // a deployment view of an environment without elements.
-func (m *dslModel) writeEnvironment(
-	out *dslWriter, model *intent.ArchitectureModel, declared map[string]bool, env *deployment.EnvironmentPlacement, name string,
-	diagnostics *[]diag.Diagnostic,
-) bool {
-	walk := &deploymentWalk{model: m, out: out, env: env, diagnostics: diagnostics, visited: map[string]bool{}}
-	walk.load(model, declared)
+func (m *dslModel) writeEnvironment(spec *envWriteSpec) bool {
+	walk := &deploymentWalk{
+		model: m, out: spec.out, env: spec.env, diagnostics: spec.diagnostics, visited: map[string]bool{}, name: spec.name,
+	}
+	walk.load(spec.model, spec.declared)
 
-	if env != nil {
+	if spec.env != nil {
 		walk.addObserved()
 	}
 
@@ -126,9 +137,9 @@ func (m *dslModel) writeEnvironment(
 		return false
 	}
 
-	walk.writeBlock(name, roots, unresolved)
+	walk.writeBlock(roots, unresolved)
 
-	if env != nil {
+	if spec.env != nil {
 		m.statusTagged = true
 	}
 
@@ -145,6 +156,31 @@ type deploymentWalk struct {
 	deploying   map[string]bool
 	targets     map[string][]string
 	visited     map[string]bool
+	name        string
+}
+
+type deployNodeRef struct {
+	id    string
+	depth int
+}
+
+type deployTargetRef struct {
+	container string
+	target    string
+	depth     int
+}
+
+type deployInstanceEmit struct {
+	keyword   string
+	container string
+	target    string
+	depth     int
+}
+
+type statusVisit struct {
+	seen   map[string]bool
+	nodeID string
+	target string
 }
 
 // load indexes the nodes of the model and fills the deployment nodes and targets from the declared relationships.
@@ -162,14 +198,14 @@ func (w *deploymentWalk) load(model *intent.ArchitectureModel, declared map[stri
 
 // writeBlock writes the deploymentEnvironment block: the root deployment nodes that no other node visited, then the
 // synthetic targets.
-func (w *deploymentWalk) writeBlock(name string, roots []string, unresolved []unresolvedTarget) {
-	w.out.line(2, "deploymentEnvironment "+DSLString(name)+" {")
+func (w *deploymentWalk) writeBlock(roots []string, unresolved []unresolvedTarget) {
+	w.out.line(2, "deploymentEnvironment "+DSLString(w.name)+" {")
 
 	w.writeUnvisited(roots)
 	w.writeUnvisited(w.deploymentNodes())
 
 	for _, target := range unresolved {
-		w.unresolvedTarget(target, bodyDepth)
+		w.unresolvedTarget(target)
 	}
 
 	w.out.line(2, "}")
@@ -178,7 +214,7 @@ func (w *deploymentWalk) writeBlock(name string, roots []string, unresolved []un
 func (w *deploymentWalk) writeUnvisited(ids []string) {
 	for _, id := range ids {
 		if !w.visited[id] {
-			w.node(id, bodyDepth)
+			w.node(deployNodeRef{id: id, depth: bodyDepth})
 		}
 	}
 }
@@ -325,9 +361,9 @@ func deploymentInstanceKeyword(element *C4Element) string {
 }
 
 // unresolvedTarget writes the synthetic deployment node and the `unknown` instances of its nodes.
-func (w *deploymentWalk) unresolvedTarget(target unresolvedTarget, depth int) {
-	w.out.line(depth, "deploymentNode "+DSLString(target.name)+" "+DSLString("")+" "+DSLString("")+" {")
-	w.out.line(depth+1, "tags "+DSLString("concordia:deployment,"+statusTag(deployment.PlacementUnknown)))
+func (w *deploymentWalk) unresolvedTarget(target unresolvedTarget) {
+	w.out.line(bodyDepth, "deploymentNode "+DSLString(target.name)+" "+DSLString("")+" "+DSLString("")+" {")
+	w.out.line(bodyDepth+1, "tags "+DSLString("concordia:deployment,"+statusTag(deployment.PlacementUnknown)))
 
 	for _, nodeID := range target.nodes {
 		keyword := deploymentInstanceKeyword(w.model.byID[nodeID])
@@ -335,12 +371,12 @@ func (w *deploymentWalk) unresolvedTarget(target unresolvedTarget, depth int) {
 			continue
 		}
 
-		w.out.line(depth+1, keyword+" "+w.model.ident[nodeID]+" {")
-		w.out.line(depth+2, "tags "+DSLString(statusTag(deployment.PlacementUnknown)))
-		w.out.line(depth+1, "}")
+		w.out.line(bodyDepth+1, keyword+" "+w.model.ident[nodeID]+" {")
+		w.out.line(bodyDepth+2, "tags "+DSLString(statusTag(deployment.PlacementUnknown)))
+		w.out.line(bodyDepth+1, "}")
 	}
 
-	w.out.line(depth, "}")
+	w.out.line(bodyDepth, "}")
 }
 
 // deployedTargets gives the set of the nodes that some node deploys.
@@ -386,51 +422,51 @@ func (w *deploymentWalk) collectTargets(model *intent.ArchitectureModel) {
 }
 
 // node writes the deployment node id and what it deploys.
-func (w *deploymentWalk) node(nodeID string, depth int) {
-	w.visited[nodeID] = true
-	node := w.nodes[nodeID]
+func (w *deploymentWalk) node(ref deployNodeRef) {
+	w.visited[ref.id] = true
+	node := w.nodes[ref.id]
 
-	w.out.line(depth, "deploymentNode "+DSLString(node.Name)+" "+DSLString(node.Description)+" "+DSLString(node.NodeType)+" {")
+	w.out.line(ref.depth, "deploymentNode "+DSLString(node.Name)+" "+DSLString(node.Description)+" "+DSLString(node.NodeType)+" {")
 
 	tags := "concordia:deployment"
 	if w.env != nil {
-		tags += "," + statusTag(w.subtreeStatus(nodeID))
+		tags += "," + statusTag(w.subtreeStatus(ref))
 	}
 
-	w.out.line(depth+1, "tags "+DSLString(tags))
-	w.out.props(depth+1, property{propUniqueID, nodeID})
+	w.out.line(ref.depth+1, "tags "+DSLString(tags))
+	w.out.props(ref.depth+1, property{propUniqueID, ref.id})
 
-	for _, target := range w.targets[nodeID] {
-		w.target(nodeID, target, depth+1)
+	for _, target := range w.targets[ref.id] {
+		w.target(deployTargetRef{container: ref.id, target: target, depth: ref.depth + 1})
 	}
 
-	w.out.line(depth, "}")
+	w.out.line(ref.depth, "}")
 }
 
 // target writes one thing that a deployment node deploys.
-func (w *deploymentWalk) target(container, target string, depth int) {
-	if w.isDeploymentNode(target) {
-		if !w.visited[target] {
-			w.node(target, depth)
+func (w *deploymentWalk) target(ref deployTargetRef) {
+	if w.isDeploymentNode(ref.target) {
+		if !w.visited[ref.target] {
+			w.node(deployNodeRef{id: ref.target, depth: ref.depth})
 		}
 
 		return
 	}
 
-	element := w.model.byID[target]
+	element := w.model.byID[ref.target]
 	if keyword := deploymentInstanceKeyword(element); keyword != "" {
-		w.instances(keyword, container, target, depth)
+		w.instances(&deployInstanceEmit{keyword: keyword, container: ref.container, target: ref.target, depth: ref.depth})
 
 		return
 	}
 
-	if w.nodes[target] != nil {
-		w.warnUndeployable(target, element)
+	if w.nodes[ref.target] != nil {
+		w.warnUndeployable(ref, element)
 	}
 }
 
 // warnUndeployable appends CO-PRJ-006 for a node that has no C4 level that a deployment node can deploy.
-func (w *deploymentWalk) warnUndeployable(target string, element *C4Element) {
+func (w *deploymentWalk) warnUndeployable(ref deployTargetRef, element *C4Element) {
 	if w.diagnostics == nil {
 		return
 	}
@@ -440,17 +476,17 @@ func (w *deploymentWalk) warnUndeployable(target string, element *C4Element) {
 		level = string(element.Level)
 	}
 
-	*w.diagnostics = append(*w.diagnostics, diag.New(diag.PRJ006, diag.Params{"id": target, "detail": "cannot deploy a " + level}))
+	*w.diagnostics = append(*w.diagnostics, diag.New(diag.PRJ006, diag.Params{"id": ref.target, "detail": "cannot deploy a " + level}))
 }
 
 // instancesIn gives the instances of target that container deploys in the environment.
-func (w *deploymentWalk) instancesIn(container, target string) []*deployment.PlacedInstance {
+func (w *deploymentWalk) instancesIn(ref deployTargetRef) []*deployment.PlacedInstance {
 	var placed []*deployment.PlacedInstance
 
-	instances := w.env.Instances(target)
+	instances := w.env.Instances(ref.target)
 
 	for i := range instances {
-		if instances[i].Container == container {
+		if instances[i].Container == ref.container {
 			placed = append(placed, &instances[i])
 		}
 	}
@@ -460,24 +496,24 @@ func (w *deploymentWalk) instancesIn(container, target string) []*deployment.Pla
 
 // instances writes the instances of target in container: one plain line without a declared environment, else one
 // block with the status tag for each instance of the environment.
-func (w *deploymentWalk) instances(keyword, container, target string, depth int) {
-	line := keyword + " " + w.model.ident[target]
+func (w *deploymentWalk) instances(emit *deployInstanceEmit) {
+	line := emit.keyword + " " + w.model.ident[emit.target]
 
 	var placed []*deployment.PlacedInstance
 	if w.env != nil {
-		placed = w.instancesIn(container, target)
+		placed = w.instancesIn(deployTargetRef{container: emit.container, target: emit.target})
 	}
 
 	if len(placed) == 0 {
-		w.out.line(depth, line)
+		w.out.line(emit.depth, line)
 
 		return
 	}
 
 	for _, instance := range placed {
-		w.out.line(depth, line+" {")
-		w.out.line(depth+1, "tags "+DSLString(statusTag(instance.Status)))
-		w.out.line(depth, "}")
+		w.out.line(emit.depth, line+" {")
+		w.out.line(emit.depth+1, "tags "+DSLString(statusTag(instance.Status)))
+		w.out.line(emit.depth, "}")
 	}
 }
 
@@ -485,37 +521,37 @@ func (w *deploymentWalk) instances(keyword, container, target string, depth int)
 func statusTag[S ~string](status S) string { return "concordia:" + string(status) }
 
 // subtreeStatus gives the worst status of the instances in the deployment node nodeID and in the nodes it deploys.
-func (w *deploymentWalk) subtreeStatus(nodeID string) deployment.PlacementStatus {
-	return deployment.WorstPlacementStatus(w.subtreeStatuses(nodeID, map[string]bool{})...)
+func (w *deploymentWalk) subtreeStatus(ref deployNodeRef) deployment.PlacementStatus {
+	return deployment.WorstPlacementStatus(w.subtreeStatuses(statusVisit{seen: map[string]bool{}, nodeID: ref.id})...)
 }
 
 // subtreeStatuses gives the statuses of the instances in the deployment node nodeID and in the nodes it deploys,
 // visiting each node once.
-func (w *deploymentWalk) subtreeStatuses(nodeID string, seen map[string]bool) []deployment.PlacementStatus {
-	if seen[nodeID] {
+func (w *deploymentWalk) subtreeStatuses(visit statusVisit) []deployment.PlacementStatus {
+	if visit.seen[visit.nodeID] {
 		return nil
 	}
 
-	seen[nodeID] = true
+	visit.seen[visit.nodeID] = true
 
 	var statuses []deployment.PlacementStatus
 
-	for _, target := range w.targets[nodeID] {
-		statuses = append(statuses, w.targetStatuses(nodeID, target, seen)...)
+	for _, target := range w.targets[visit.nodeID] {
+		statuses = append(statuses, w.targetStatuses(statusVisit{seen: visit.seen, nodeID: visit.nodeID, target: target})...)
 	}
 
 	return statuses
 }
 
 // targetStatuses gives the statuses of one target of the deployment node nodeID.
-func (w *deploymentWalk) targetStatuses(nodeID, target string, seen map[string]bool) []deployment.PlacementStatus {
-	if w.isDeploymentNode(target) {
-		return w.subtreeStatuses(target, seen)
+func (w *deploymentWalk) targetStatuses(visit statusVisit) []deployment.PlacementStatus {
+	if w.isDeploymentNode(visit.target) {
+		return w.subtreeStatuses(statusVisit{seen: visit.seen, nodeID: visit.target})
 	}
 
 	var statuses []deployment.PlacementStatus
 
-	for _, instance := range w.instancesIn(nodeID, target) {
+	for _, instance := range w.instancesIn(deployTargetRef{container: visit.nodeID, target: visit.target}) {
 		statuses = append(statuses, instance.Status)
 	}
 

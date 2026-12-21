@@ -62,38 +62,9 @@ func ObserveProjection(view *Definition, in *ObserveInput) *Projection {
 	}
 
 	bound := run.boundElements()
-	elements := map[string]string{}
-
-	for id := range lay.inScope {
-		if bound[id] {
-			elements[id] = ""
-		}
-	}
-
-	for id := range run.ends {
-		elements[id] = ""
-	}
-
+	elements := run.collectElements(bound)
 	required := lay.required(view, run.betweenDeclared())
-	for _, id := range required.Elements {
-		if lay.byID[id] != nil && !bound[id] {
-			lost = append(lost, LostCoverage{Kind: LostBinding, Subject: id})
-		}
-	}
-
-	lost = sortLost(lost)
-
-	rows := make([]ProjectionRelationship, 0, len(run.rows))
-	for _, row := range run.rows {
-		rows = append(rows, *row)
-	}
-
-	sortRelationships(rows)
-
-	unbound := UnboundCoverage{Class: UnboundNone, Elements: sortedKeys(run.unbound)}
-	if len(unbound.Elements) > 0 {
-		unbound.Class = UnboundSome
-	}
+	lost = sortLost(append(lost, run.missingBoundCoverage(required, bound)...))
 
 	return &Projection{
 		ObservedPart:  &ObservedPart{Ambiguous: run.ambiguousEntities()},
@@ -101,9 +72,9 @@ func ObserveProjection(view *Definition, in *ObserveInput) *Projection {
 		Basis:         BasisObserved,
 		View:          viewOf(view),
 		Elements:      lay.elementRows(view, elements),
-		Relationships: rows,
+		Relationships: run.sortedRows(),
 		Depicts:       Subject{Elements: sortedKeys(elements), Relationships: []string{}},
-		Coverage:      ProjectionCoverage{Required: required, Lost: nonNil(lost), Unbound: &unbound},
+		Coverage:      ProjectionCoverage{Required: required, Lost: nonNil(lost), Unbound: run.unboundCoverage()},
 		Missing:       []string{MissingRelationshipContext, MissingRelationshipInterface},
 	}
 }
@@ -180,6 +151,54 @@ type observedRun struct {
 	keepSelf bool
 }
 
+func (r *observedRun) collectElements(bound map[string]bool) map[string]string {
+	elements := map[string]string{}
+
+	for id := range r.lay.inScope {
+		if bound[id] {
+			elements[id] = ""
+		}
+	}
+
+	for id := range r.ends {
+		elements[id] = ""
+	}
+
+	return elements
+}
+
+func (r *observedRun) missingBoundCoverage(required RequiredCoverage, bound map[string]bool) []LostCoverage {
+	var lost []LostCoverage
+
+	for _, id := range required.Elements {
+		if r.lay.byID[id] != nil && !bound[id] {
+			lost = append(lost, LostCoverage{Kind: LostBinding, Subject: id})
+		}
+	}
+
+	return lost
+}
+
+func (r *observedRun) sortedRows() []ProjectionRelationship {
+	rows := make([]ProjectionRelationship, 0, len(r.rows))
+	for _, row := range r.rows {
+		rows = append(rows, *row)
+	}
+
+	sortRelationships(rows)
+
+	return rows
+}
+
+func (r *observedRun) unboundCoverage() *UnboundCoverage {
+	unbound := UnboundCoverage{Class: UnboundNone, Elements: sortedKeys(r.unbound)}
+	if len(unbound.Elements) > 0 {
+		unbound.Class = UnboundSome
+	}
+
+	return &unbound
+}
+
 // keeps says whether the edge counts for the view: its confidence reaches the minimum, and it belongs to the
 // environment of the view (an edge without an environment belongs to every one).
 func (r *observedRun) keeps(edge *observation.EvidenceEdge) bool {
@@ -227,16 +246,21 @@ func entityName(node *observation.ObservedNode) string {
 	return node.ObservedID
 }
 
-func (r *observedRun) edge(bound *conformance.BoundEdge) {
-	if !r.keeps(bound.Edge) {
-		return
-	}
+type edgeEndpoints struct {
+	from string
+	dest string
+}
 
+func (r *observedRun) touchesScope(fromElements, toElements []string) bool {
+	return slices.ContainsFunc(slices.Concat(fromElements, toElements), func(e string) bool { return r.lay.inScope[e] })
+}
+
+func (r *observedRun) resolveEndpoints(bound *conformance.BoundEdge) (edgeEndpoints, bool) {
 	fromElements, toElements := r.elementsOf(bound.FromIDs), r.elementsOf(bound.ToIDs)
 
 	// An edge outside the scope neither shows nor makes an entity ambiguous for this view.
-	if !slices.ContainsFunc(slices.Concat(fromElements, toElements), func(e string) bool { return r.lay.inScope[e] }) {
-		return
+	if !r.touchesScope(fromElements, toElements) {
+		return edgeEndpoints{}, false
 	}
 
 	if len(fromElements) > 1 {
@@ -248,17 +272,29 @@ func (r *observedRun) edge(bound *conformance.BoundEdge) {
 	}
 
 	if len(fromElements) != 1 || len(toElements) != 1 {
+		return edgeEndpoints{}, false
+	}
+
+	return edgeEndpoints{from: fromElements[0], dest: toElements[0]}, true
+}
+
+func (r *observedRun) edge(bound *conformance.BoundEdge) {
+	if !r.keeps(bound.Edge) {
 		return
 	}
 
-	from, dest := fromElements[0], toElements[0]
-	if from == dest && !r.keepSelf {
+	ends, ok := r.resolveEndpoints(bound)
+	if !ok {
+		return
+	}
+
+	if ends.from == ends.dest && !r.keepSelf {
 		return
 	}
 
 	protocol := observation.EdgeKeyOf(bound.Edge).Operation
 	row := ProjectionRelationship{
-		From: from, To: dest, Kind: string(bound.Edge.Kind), Direction: DirectionForward, Protocol: stringPtr(protocol),
+		From: ends.from, To: ends.dest, Kind: string(bound.Edge.Kind), Direction: DirectionForward, Protocol: stringPtr(protocol),
 	}
 
 	if r.separate {
@@ -270,7 +306,7 @@ func (r *observedRun) edge(bound *conformance.BoundEdge) {
 		r.rows[key] = &row
 	}
 
-	r.ends[from], r.ends[dest] = true, true
+	r.ends[ends.from], r.ends[ends.dest] = true, true
 }
 
 // discriminator tells parallel edges of one kind and protocol apart.

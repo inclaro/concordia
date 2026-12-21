@@ -34,28 +34,42 @@ func cbmBinaryName() string {
 func cbmArchive(t *testing.T, name string, files map[string][]byte) []byte {
 	t.Helper()
 
+	if strings.HasSuffix(name, ".zip") {
+		return cbmZipArchive(t, files)
+	}
+
+	return cbmTarGzArchive(t, files)
+}
+
+func cbmZipArchive(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+
 	var buf bytes.Buffer
 
-	if strings.HasSuffix(name, ".zip") {
-		zw := zip.NewWriter(&buf)
+	zw := zip.NewWriter(&buf)
 
-		for fileName, body := range files {
-			w, err := zw.Create(fileName)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if _, err := w.Write(body); err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		if err := zw.Close(); err != nil {
+	for fileName, body := range files {
+		w, err := zw.Create(fileName)
+		if err != nil {
 			t.Fatal(err)
 		}
 
-		return buf.Bytes()
+		if _, err := w.Write(body); err != nil {
+			t.Fatal(err)
+		}
 	}
+
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	return buf.Bytes()
+}
+
+func cbmTarGzArchive(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+
+	var buf bytes.Buffer
 
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
@@ -276,47 +290,65 @@ func TestCbmInstallSaysThatThePinnedBuildIsAlreadyThere(t *testing.T) {
 func TestCbmInstallRefusesAnotherBuildAndNeverOverwritesIt(t *testing.T) {
 	t.Parallel()
 
-	other := []byte("#!/bin/sh\necho another build\n")
+	cases := []struct {
+		name   string
+		onPath bool
+	}{{"in the install directory", false}, {"on the PATH", true}}
 
-	for _, where := range []string{"in the install directory", "on the PATH"} {
-		t.Run(where, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			rel := standardRelease(t)
-			installDir, otherDir := filepath.Join(t.TempDir(), "bin"), filepath.Join(t.TempDir(), "other")
-			cfg := rel.cfg(t)
-
-			var existing string
-			if where == "on the PATH" {
-				existing = writeCbm(t, otherDir, other)
-				cfg.Env["PATH"] = otherDir
-			} else {
-				existing = writeCbm(t, installDir, other)
-			}
-
-			res := runWith(t, cfg, "cbm", "install", "--dir", installDir)
-
-			if res.Code != 5 {
-				t.Fatalf("exit code = %d, want 5; stderr = %q", res.Code, res.Stderr)
-			}
-
-			expectStdoutHas(t, res.Stderr, "CO-OBS-005", existing, digest.OfBytes(other), "v9.9.9", digest.OfBytes(pinnedContent), "docs/explanation/cbm-and-agents.md")
-
-			if got, _ := os.ReadFile(existing); !bytes.Equal(got, other) {
-				t.Errorf("the other build was changed: %q", got)
-			}
-
-			if rel.hits.Load() != 0 {
-				t.Errorf("requests = %d, want none", rel.hits.Load())
-			}
-
-			if where == "on the PATH" {
-				if _, err := os.Stat(installDir); err == nil {
-					t.Error("the install directory was created")
-				}
-			}
+			assertCbmInstallRefusesOtherBuild(t, tc.onPath)
 		})
 	}
+}
+
+func assertCbmInstallRefusesOtherBuild(t *testing.T, onPath bool) {
+	t.Helper()
+
+	other := []byte("#!/bin/sh\necho another build\n")
+	rel := standardRelease(t)
+	installDir := filepath.Join(t.TempDir(), "bin")
+	cfg := rel.cfg(t)
+
+	existing := installExistingCbm(t, cfg, installDir, onPath)
+	res := runWith(t, cfg, "cbm", "install", "--dir", installDir)
+
+	if res.Code != 5 {
+		t.Fatalf("exit code = %d, want 5; stderr = %q", res.Code, res.Stderr)
+	}
+
+	expectStdoutHas(t, res.Stderr, "CO-OBS-005", existing, digest.OfBytes(other), "v9.9.9", digest.OfBytes(pinnedContent), "docs/explanation/cbm-and-agents.md")
+
+	if got, _ := os.ReadFile(existing); !bytes.Equal(got, other) {
+		t.Errorf("the other build was changed: %q", got)
+	}
+
+	if rel.hits.Load() != 0 {
+		t.Errorf("requests = %d, want none", rel.hits.Load())
+	}
+
+	if onPath {
+		if _, err := os.Stat(installDir); err == nil {
+			t.Error("the install directory was created")
+		}
+	}
+}
+
+func installExistingCbm(t *testing.T, cfg *runConfig, installDir string, onPath bool) string {
+	t.Helper()
+
+	other := []byte("#!/bin/sh\necho another build\n")
+
+	if onPath {
+		otherDir := filepath.Join(t.TempDir(), "other")
+		cfg.Env["PATH"] = otherDir
+
+		return writeCbm(t, otherDir, other)
+	}
+
+	return writeCbm(t, installDir, other)
 }
 
 func TestCbmInstallFailsWithCOOBS006WhenAnArchiveCheckFails(t *testing.T) {
@@ -364,9 +396,11 @@ func TestCbmInstallDoesNotDownloadWithOffline(t *testing.T) {
 
 	res := runWith(t, rel.cfg(t, dir), "--offline", "cbm", "install", "--dir", dir)
 
-	if res.Code != 6 || !strings.Contains(res.Stderr, "CO-OBS-006") || !strings.Contains(res.Stderr, "--offline") {
+	if res.Code != 6 {
 		t.Errorf("exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
+
+	expectStdoutHas(t, res.Stderr, "CO-OBS-006", "--offline")
 
 	if rel.hits.Load() != 0 {
 		t.Errorf("requests = %d, want none", rel.hits.Load())

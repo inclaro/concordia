@@ -159,51 +159,58 @@ func loadInvalidFieldCases(t *testing.T) []loadInvalidCase {
 	return []loadInvalidCase{
 		{
 			name:  "missing field",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "environment: production\n", ""),
+			files: edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "environment: production\n", repl: ""}),
 			part:  "environment",
 			line:  2,
 		},
 		{
 			// Scenario: Unknown key.
 			name:  "unknown key",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "outcome: satisfactory\n", "outcome: satisfactory\nsigned-off: true\n"),
+			files: edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "outcome: satisfactory\n", repl: "outcome: satisfactory\nsigned-off: true\n"}),
 			part:  "signed-off",
 			line:  2,
 		},
 		{
 			name:  "unknown key inside the subject",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "  summary: Public", "  approved: yes\n  summary: Public"),
+			files: edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "  summary: Public", repl: "  approved: yes\n  summary: Public"}),
 			part:  "approved",
 			line:  12,
 		},
 		{
 			// Scenario: Unknown assumption reference.
 			name:  "unknown assumption reference",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "assumptions: [ASM-EDGE-1]", "assumptions: [ASM-EDGE-1, ASM-NOPE-9]"),
+			files: edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "assumptions: [ASM-EDGE-1]", repl: "assumptions: [ASM-EDGE-1, ASM-NOPE-9]"}),
 			part:  "ASM-NOPE-9",
 			line:  2,
 		},
 		{
 			name: "assumption with neither selector nor evidence",
-			files: edit(t, edgeFiles(), "assessments/assumptions/ASM-EDGE-1.yaml", `selectors:
+			files: edit(t, edgeFiles(), textEdit{
+				file: "assessments/assumptions/ASM-EDGE-1.yaml",
+				old: `selectors:
   - kind: public-entry-point
     selector:
       calmNodes: [api-gateway]
-`, ""),
+`,
+				repl: "",
+			}),
 			part: "neither selectors nor evidence",
 			line: 1,
 		},
 		{
 			// Scenario: SEC-03 unknown kind.
 			name: "unknown dependency kind",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "kind: public-entry-point\n      selector",
-				"kind: firewall-rule\n      selector"),
+			files: edit(t, edgeFiles(), textEdit{
+				file: "assessments/ASM-EDGE/v1.yaml",
+				old:  "kind: public-entry-point\n      selector",
+				repl: "kind: firewall-rule\n      selector",
+			}),
 			part: "/subject/dependencies/0/kind",
 			line: 14,
 		},
 		{
 			name:  "authored outcome outside the enum",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "outcome: satisfactory", "outcome: fine"),
+			files: edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "outcome: satisfactory", repl: "outcome: fine"}),
 			part:  "/outcome",
 			line:  21,
 		},
@@ -269,8 +276,11 @@ func TestEveryDependencyKindIsAccepted(t *testing.T) {
 		fmt.Fprintf(&deps, "    - kind: %s\n      selector: {identity: x}\n", kind)
 	}
 
-	text := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml",
-		"    - kind: public-entry-point\n      selector:\n        calmNodes: [api-gateway]\n", deps.String())
+	text := edit(t, edgeFiles(), textEdit{
+		file: "assessments/ASM-EDGE/v1.yaml",
+		old:  "    - kind: public-entry-point\n      selector:\n        calmNodes: [api-gateway]\n",
+		repl: deps.String(),
+	})
 
 	if _, err := loadEdge(t, text); err != nil {
 		t.Fatalf("Load: %v", err)
@@ -296,8 +306,11 @@ func TestLoadRejectsMultipleDependencyEnvironments(t *testing.T) {
 				indent = "        "
 			}
 
-			files := edit(t, edgeFiles(), tc.file, "selector:\n"+indent+"calmNodes: [api-gateway]",
-				"selector:\n"+indent+"environment: [production, staging]")
+			files := edit(t, edgeFiles(), textEdit{
+				file: tc.file,
+				old:  "selector:\n" + indent + "calmNodes: [api-gateway]",
+				repl: "selector:\n" + indent + "environment: [production, staging]",
+			})
 			_, err := loadEdge(t, files)
 
 			failure := wantDiag(t, err, diag.ASM001,
@@ -335,7 +348,7 @@ func TestDependencyKindsEqualTheTrustVocabulary(t *testing.T) {
 func TestLoadAllReportsEveryProblem(t *testing.T) {
 	t.Parallel()
 
-	files := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "environment: production\n", "")
+	files := edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "environment: production\n", repl: ""})
 	files["assessments/ASM-LATENCY/v1.yaml"] = strings.Replace(qualityAssessment, "outcome: inconclusive", "outcome: nope", 1)
 
 	set, errs := assessment.LoadAll(workspace(t, files), []string{"assessments"})

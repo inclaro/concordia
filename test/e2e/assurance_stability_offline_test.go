@@ -107,17 +107,26 @@ func TestAssuranceOfflineWithoutTrustedRootIsUnknown(t *testing.T) {
 	}
 }
 
+// asrStabilityIsUnauthenticatedOffline reports whether a statement is unauthenticated, inadmissible, and names the offline reason.
+func asrStabilityIsUnauthenticatedOffline(provenance jv) bool {
+	if provenance.at("integrity").str() == "producer-authenticated" {
+		return false
+	}
+
+	if provenance.at("admissible").text() != "false" {
+		return false
+	}
+
+	return strings.Contains(provenance.at("details").text(), "offline-verification-unavailable")
+}
+
 // asrStabilityRequireUnauthenticatedProvenance says that the provenance statement is not authenticated, not admissible,
 // and names the offline reason.
 func asrStabilityRequireUnauthenticatedProvenance(t *testing.T, doc jv) {
 	t.Helper()
 
 	provenance := doc.at("assurance", "statements").where("kind", "build-provenance")
-	authenticated := provenance.at("integrity").str() == "producer-authenticated"
-	admitted := provenance.at("admissible").text() != "false"
-	named := strings.Contains(provenance.at("details").text(), "offline-verification-unavailable")
-
-	if authenticated || admitted || !named {
+	if !asrStabilityIsUnauthenticatedOffline(provenance) {
 		t.Errorf("provenance statement = %s", provenance.text())
 	}
 }

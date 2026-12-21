@@ -114,29 +114,18 @@ func patternSchema(pattern *patternFile, tree obj) (*jsonschema.Schema, []diag.D
 // architecture narrow the pattern, the architecture must match the narrowed
 // pattern, and each oneOf decision needs an answer. A pattern never proves that
 // the code agrees with the architecture. The architecture diagnostics have the
-// source architectureURI; all pointers are below prefix.
-func validatePattern(data []byte, architecture obj, pattern patternFile, architectureURI, prefix string) patternResult {
+// source l.uri; all pointers are below l.prefix.
+func (l *loader) validatePattern(data []byte, pattern patternFile) patternResult {
 	tree, problems := readPattern(&pattern)
 	if tree == nil {
 		return patternResult{diagnostics: problems}
 	}
 
-	out := patternRules(tree).diagnostics(pattern.URI, prefix)
-	typeError := func(err error) patternResult {
-		out = append(out, diag.New(diag.INT001, diag.Detail("pattern "+pattern.URI+": the decisions cannot be applied: "+err.Error()),
-			pattern.src()))
+	out := patternRules(tree).diagnostics(pattern.URI, l.prefix)
 
-		return patternResult{diagnostics: out, tree: tree}
-	}
-
-	narrowed, err := applyArchitectureOptionsToPattern(architecture, tree)
+	narrowedTree, err := narrowPatternTree(l.doc, tree)
 	if err != nil {
-		return typeError(err)
-	}
-
-	narrowedTree, isObj := narrowed.(obj)
-	if !isObj {
-		return typeError(errNotObject)
+		return patternDecisionError(out, &pattern, tree, err)
 	}
 
 	schema, problems := patternSchema(&pattern, narrowedTree)
@@ -144,19 +133,50 @@ func validatePattern(data []byte, architecture obj, pattern patternFile, archite
 		return patternResult{diagnostics: append(out, problems...), tree: tree}
 	}
 
+	validationDiags, err := l.validateAgainstPatternSchema(schema, data, &pattern, tree)
+	if err != nil {
+		return patternDecisionError(append(out, validationDiags...), &pattern, tree, err)
+	}
+
+	return patternResult{diagnostics: append(out, validationDiags...), tree: tree, compiled: true}
+}
+
+func narrowPatternTree(architecture, tree obj) (obj, error) {
+	narrowed, err := applyArchitectureOptionsToPattern(architecture, tree)
+	if err != nil {
+		return nil, err
+	}
+
+	narrowedTree, isObj := narrowed.(obj)
+	if !isObj {
+		return nil, errNotObject
+	}
+
+	return narrowedTree, nil
+}
+
+func patternDecisionError(out []diag.Diagnostic, pattern *patternFile, tree obj, err error) patternResult {
+	out = append(out, diag.New(diag.INT001, diag.Detail("pattern "+pattern.URI+": the decisions cannot be applied: "+err.Error()),
+		pattern.src()))
+
+	return patternResult{diagnostics: out, tree: tree}
+}
+
+func (l *loader) validateAgainstPatternSchema(schema *jsonschema.Schema, data []byte, pattern *patternFile, tree obj) ([]diag.Diagnostic, error) {
 	errs := schema.ValidateJSON(data)
-	errorPaths := map[string]bool{}
+	errorPaths := make(map[string]bool, len(errs))
+	out := make([]diag.Diagnostic, 0, len(errs))
 
 	for _, e := range errs {
 		errorPaths[e.InstancePath] = true
 		out = append(out, diag.New(diag.INT006,
 			diag.Detail(e.Message+" (pattern "+pattern.URI+")"),
-			diag.WithSource(diag.Source{URI: architectureURI, Pointer: prefix + e.InstancePath}), diag.WithRule(ruleJSONSchema)))
+			diag.WithSource(diag.Source{URI: l.uri, Pointer: l.prefix + e.InstancePath}), diag.WithRule(ruleJSONSchema)))
 	}
 
-	unanswered, err := unansweredOneOfDecisions(architecture, tree)
+	unanswered, err := unansweredOneOfDecisions(l.doc, tree)
 	if err != nil {
-		return typeError(err)
+		return out, err
 	}
 
 	// The pattern may already reject an empty answer, with `minItems` on its options list.
@@ -167,8 +187,8 @@ func validatePattern(data []byte, architecture obj, pattern patternFile, archite
 		}
 
 		out = append(out, diag.New(f.code, f.params,
-			diag.WithSource(diag.Source{URI: architectureURI, Pointer: prefix + pointer}), diag.WithRule(f.rule)))
+			diag.WithSource(diag.Source{URI: l.uri, Pointer: l.prefix + pointer}), diag.WithRule(f.rule)))
 	}
 
-	return patternResult{diagnostics: out, tree: tree, compiled: true}
+	return out, nil
 }

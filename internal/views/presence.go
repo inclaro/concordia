@@ -81,46 +81,18 @@ type PresenceInput struct {
 // definition. If the revision cannot be listed the result is `unknown` with the reason and no file entry; it is
 // never `pass` or `violation` then.
 func CheckPresence(ctx context.Context, input *PresenceInput) PresenceResult {
-	revision, err := input.Git.Revision(ctx)
-	if err != nil {
-		return presenceUnknown("", fmt.Sprintf("cannot read the revision: %v", err))
-	}
-
-	if revision == "" {
-		return presenceUnknown("", "the workspace is not in a Git repository with a commit")
-	}
-
-	listing, err := input.Git.ListFilesAt(ctx, revision)
-	if err != nil {
-		return presenceUnknown(revision, fmt.Sprintf("cannot list the files of revision %s: %v", revision, err))
-	}
-
-	tree := make(map[string]bool, len(listing))
-	for _, p := range listing {
-		tree[p] = true
+	revision, tree, unknown := resolveTrackedTree(ctx, input.Git)
+	if unknown != nil {
+		return *unknown
 	}
 
 	check := &presenceCheck{in: input, revision: revision, tree: tree, indexed: slices.Clone(input.IndexedPaths)}
 	result := PresenceResult{Revision: revision, Files: []PresenceFile{}, Reasons: []string{}}
 
-	for _, need := range presenceNeeds(input.View) {
-		file := check.file(need.path, need.role)
-		result.Files = append(result.Files, file)
+	check.collectFiles(&result)
 
-		if file.Reason != "" {
-			result.Reasons = append(result.Reasons, file.Reason)
-		}
-	}
-
-	if input.View.Origin == OriginGenerated && input.View.Output != nil {
-		reasons, unknown := check.manifest(ctx, input.View.ManifestPath())
-		if unknown != "" {
-			return presenceUnknown(revision, unknown)
-		}
-
-		result.manifestReasons(reasons)
-
-		result.Reasons = append(result.Reasons, reasons...)
+	if fail := check.applyManifestCheck(ctx, &result); fail != nil {
+		return *fail
 	}
 
 	slices.Sort(result.Reasons)
@@ -132,6 +104,35 @@ func CheckPresence(ctx context.Context, input *PresenceInput) PresenceResult {
 	}
 
 	return result
+}
+
+func resolveTrackedTree(ctx context.Context, git workspace.GitPort) (revision string, tree map[string]bool, unknown *PresenceResult) {
+	revision, err := git.Revision(ctx)
+	if err != nil {
+		res := presenceUnknown("", fmt.Sprintf("cannot read the revision: %v", err))
+
+		return "", nil, &res
+	}
+
+	if revision == "" {
+		res := presenceUnknown("", "the workspace is not in a Git repository with a commit")
+
+		return "", nil, &res
+	}
+
+	listing, err := git.ListFilesAt(ctx, revision)
+	if err != nil {
+		res := presenceUnknown(revision, fmt.Sprintf("cannot list the files of revision %s: %v", revision, err))
+
+		return "", nil, &res
+	}
+
+	tree = make(map[string]bool, len(listing))
+	for _, p := range listing {
+		tree[p] = true
+	}
+
+	return revision, tree, nil
 }
 
 func (r *PresenceResult) manifestReasons(reasons []string) {
@@ -184,10 +185,39 @@ type presenceCheck struct {
 	indexed  []string
 }
 
+func (c *presenceCheck) collectFiles(result *PresenceResult) {
+	for _, need := range presenceNeeds(c.in.View) {
+		file := c.file(need)
+		result.Files = append(result.Files, file)
+
+		if file.Reason != "" {
+			result.Reasons = append(result.Reasons, file.Reason)
+		}
+	}
+}
+
+func (c *presenceCheck) applyManifestCheck(ctx context.Context, result *PresenceResult) *PresenceResult {
+	if c.in.View.Origin != OriginGenerated || c.in.View.Output == nil {
+		return nil
+	}
+
+	reasons, unknown := c.manifest(ctx)
+	if unknown != "" {
+		res := presenceUnknown(c.revision, unknown)
+
+		return &res
+	}
+
+	result.manifestReasons(reasons)
+	result.Reasons = append(result.Reasons, reasons...)
+
+	return nil
+}
+
 // file classifies one needed file against the tracked revision.
-func (c *presenceCheck) file(target, role string) PresenceFile {
-	target = path.Clean(filepath.ToSlash(target))
-	out := PresenceFile{Path: target, Role: role}
+func (c *presenceCheck) file(need presenceNeed) PresenceFile {
+	target := path.Clean(filepath.ToSlash(need.path))
+	out := PresenceFile{Path: target, Role: need.role}
 
 	if c.tree[target] {
 		out.Committed = true
@@ -221,14 +251,15 @@ func (c *presenceCheck) inWorkingTree(p string) bool {
 
 // manifest compares the committed manifest with the definition. A manifest that is not in the tree is reported by
 // file(); a Git failure gives the reason that makes the whole result unknown.
-func (c *presenceCheck) manifest(ctx context.Context, p string) (reasons []string, unknown string) {
-	if !c.tree[p] {
+func (c *presenceCheck) manifest(ctx context.Context) (reasons []string, unknown string) {
+	target := c.in.View.ManifestPath()
+	if !c.tree[target] {
 		return nil, ""
 	}
 
-	data, found, err := c.in.Git.ShowFile(ctx, c.revision, p)
+	data, found, err := c.in.Git.ShowFile(ctx, c.revision, target)
 	if err != nil {
-		return nil, fmt.Sprintf("cannot read %s at revision %s: %v", p, c.revision, err)
+		return nil, fmt.Sprintf("cannot read %s at revision %s: %v", target, c.revision, err)
 	}
 
 	if !found {

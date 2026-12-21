@@ -53,27 +53,12 @@ func adrValidate(ctx context.Context, app *Context) error {
 		return err
 	}
 
-	files, problems, err := policy.LoadWorkspaceFiles(wsp)
+	compiled, err := compileAdrPolicies(wsp, model)
 	if err != nil {
 		return err
 	}
 
-	if err := policy.ThrowOnErrors(problems); err != nil {
-		return err
-	}
-
-	caps := policy.ProviderCaps{SupportedCanonicalKinds: observation.SupportedCanonicalKinds()}
-
-	compiled, err := policy.CompilePolicies(files, model, caps, nil)
-	if err != nil {
-		return err
-	}
-
-	if err := policy.ThrowOnErrors(compiled.Diagnostics); err != nil {
-		return err
-	}
-
-	decl, err := adr.LoadDeclarations(wsp, model, &compiled)
+	decl, err := adr.LoadDeclarations(wsp, model, compiled)
 	if err != nil {
 		return err
 	}
@@ -82,39 +67,107 @@ func adrValidate(ctx context.Context, app *Context) error {
 		return nil
 	}
 
+	app.Out(fmt.Sprintf("adr: %d decision(s) in %d register file(s) valid; %d rule link(s) checked; active statuses: %s\n",
+		len(decl.Register.Entries), len(decl.Register.Files), countAdrRuleLinks(decl), strings.Join(decl.Lifecycle.Active(), ", ")))
+
+	return nil
+}
+
+func compileAdrPolicies(wsp *workspace.Workspace, model *intent.ArchitectureModel) (*policy.CompileResult, error) {
+	files, problems, err := policy.LoadWorkspaceFiles(wsp)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := policy.ThrowOnErrors(problems); err != nil {
+		return nil, err
+	}
+
+	caps := policy.ProviderCaps{SupportedCanonicalKinds: observation.SupportedCanonicalKinds()}
+
+	compiled, err := policy.CompilePolicies(files, model, caps, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := policy.ThrowOnErrors(compiled.Diagnostics); err != nil {
+		return nil, err
+	}
+
+	return &compiled, nil
+}
+
+func countAdrRuleLinks(decl *adr.Declarations) int {
 	linked := 0
 
 	for i := range decl.Register.Entries {
 		linked += len(decl.Register.Entries[i].EnforcedBy)
 	}
 
-	app.Out(fmt.Sprintf("adr: %d decision(s) in %d register file(s) valid; %d rule link(s) checked; active statuses: %s\n",
-		len(decl.Register.Entries), len(decl.Register.Files), linked, strings.Join(decl.Lifecycle.Active(), ", ")))
-
-	return nil
+	return linked
 }
 
 // loadAdrModel loads the CALM architecture model of the workspace from local files and the pinned remote cache
 // only. `adr validate` never uses the network, with or without --offline: a remote resource that is not in the
 // lockfile and cache gives CO-INT-012.
 func loadAdrModel(ctx context.Context, app *Context, wsp *workspace.Workspace) (*intent.ArchitectureModel, error) {
-	if wsp.Architecture.Source == "" {
-		return nil, diag.Fail(diag.WRK010, diag.Detail("no architecture: set architecture.source"))
-	}
-
 	res := app.remoteResolver(wsp)
 	res.Offline = true
 
-	local, _, err := remote.ResolvePath(ctx, res, wsp.Architecture.Source)
+	archPath, err := resolveAdrArchitecturePath(ctx, res, wsp)
 	if err != nil {
 		return nil, err
 	}
 
-	archPath := local
-	if !strings.HasPrefix(wsp.Architecture.Source, httpsPrefix) {
-		archPath = wsp.ResolveInRoot(local)
+	inputs, err := loadAdrArchitectureInputs(ctx, res, wsp)
+	if err != nil {
+		return nil, err
 	}
 
+	loaded := intent.LoadArchitecture(archPath, intent.LoadContext{
+		Root: wsp.Root, URLMapping: inputs.urlMapping, Patterns: inputs.patterns, Decorators: inputs.decorators, Trust: trust.FromWorkspace(wsp),
+		ArchitectureURL: remoteArchitectureURL(wsp, ""),
+		Remote:          func(u string) (string, string, string) { return res.Resolve(ctx, u) },
+	})
+	if err = policy.ThrowOnErrors(loaded.Diagnostics); err != nil {
+		return nil, fmt.Errorf("load architecture: %w", err)
+	}
+
+	if loaded.Model == nil {
+		return nil, diag.Fail(diag.INT001, diag.Detail("architecture not loaded"))
+	}
+
+	return loaded.Model, nil
+}
+
+type adrArchitectureInputs struct {
+	urlMapping map[string]string
+	patterns   []string
+	decorators []string
+}
+
+func resolveAdrArchitecturePath(ctx context.Context, res *remote.Resolver, wsp *workspace.Workspace) (string, error) {
+	if wsp.Architecture.Source == "" {
+		return "", diag.Fail(diag.WRK010, diag.Detail("no architecture: set architecture.source"))
+	}
+
+	local, _, err := remote.ResolvePath(ctx, res, wsp.Architecture.Source)
+	if err != nil {
+		return "", err
+	}
+
+	if strings.HasPrefix(wsp.Architecture.Source, httpsPrefix) {
+		return local, nil
+	}
+
+	return wsp.ResolveInRoot(local), nil
+}
+
+func loadAdrArchitectureInputs(
+	ctx context.Context,
+	res *remote.Resolver,
+	wsp *workspace.Workspace,
+) (*adrArchitectureInputs, error) {
 	urlMapping, err := intent.LoadURLMapping(wsp)
 	if err != nil {
 		return nil, err
@@ -130,18 +183,5 @@ func loadAdrModel(ctx context.Context, app *Context, wsp *workspace.Workspace) (
 		return nil, err
 	}
 
-	loaded := intent.LoadArchitecture(archPath, intent.LoadContext{
-		Root: wsp.Root, URLMapping: urlMapping, Patterns: patterns, Decorators: decorators, Trust: trust.FromWorkspace(wsp),
-		ArchitectureURL: remoteArchitectureURL(wsp, ""),
-		Remote:          func(u string) (string, string, string) { return res.Resolve(ctx, u) },
-	})
-	if err = policy.ThrowOnErrors(loaded.Diagnostics); err != nil {
-		return nil, fmt.Errorf("load architecture: %w", err)
-	}
-
-	if loaded.Model == nil {
-		return nil, diag.Fail(diag.INT001, diag.Detail("architecture not loaded"))
-	}
-
-	return loaded.Model, nil
+	return &adrArchitectureInputs{urlMapping: urlMapping, patterns: patterns, decorators: decorators}, nil
 }

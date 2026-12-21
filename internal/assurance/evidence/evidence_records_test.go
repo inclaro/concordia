@@ -40,16 +40,16 @@ func recordsFixture(t *testing.T, root string) *workspace.Assurance {
 		"container": "api", "digest": sameDigest, "time": now.Add(-time.Minute).Format(time.RFC3339),
 	}
 
-	writeFile(t, root, "build/records/deploy-1.json", bundle(t, bareStatement(t, statement.PredicateDeploymentRecord, deployment, strings.Repeat("a", 64))))
-	writeFile(t, root, "build/records/observed-1.json", bundle(t, bareStatement(t, statement.PredicateWorkloadObservation, observation, strings.Repeat("a", 64))))
+	writeFile(t, root, "build/records/deploy-1.json", bundle(t, bareStatement(t, statementSpec{predicateType: statement.PredicateDeploymentRecord, predicate: deployment, subjectDigest: strings.Repeat("a", 64)})))
+	writeFile(t, root, "build/records/observed-1.json", bundle(t, bareStatement(t, statementSpec{predicateType: statement.PredicateWorkloadObservation, predicate: observation, subjectDigest: strings.Repeat("a", 64)})))
 	// A signed record whose subject is not the digest its predicate states: the loader admits it exactly as
 	// provenance.NewRecord does, as an integrity failure.
-	writeFile(t, root, "build/records/deploy-3.json", bundle(t, bareStatement(t, statement.PredicateDeploymentRecord, deployment, strings.Repeat("b", 64))))
+	writeFile(t, root, "build/records/deploy-3.json", bundle(t, bareStatement(t, statementSpec{predicateType: statement.PredicateDeploymentRecord, predicate: deployment, subjectDigest: strings.Repeat("b", 64)})))
 	// A statement of the wrong predicate type in the deployment glob is malformed for that kind.
 	writeFile(t, root, "build/records/deploy-2.json", bare(t, observation))
 
 	return &workspace.Assurance{
-		Producers:  []workspace.Producer{producer("ci", workspace.ProducerClaimBuildProvenance, workspace.ProducerClaimDeploymentRecord, workspace.ProducerClaimWorkloadObservation)},
+		Producers:  []workspace.Producer{producer(producerSpec{id: "ci", claims: []string{workspace.ProducerClaimBuildProvenance, workspace.ProducerClaimDeploymentRecord, workspace.ProducerClaimWorkloadObservation}})},
 		Provenance: &workspace.AssuranceProvenance{Statements: []string{"build/attestations/*.json"}},
 		Records:    &workspace.AssuranceRecords{Deployments: []string{"build/records/deploy-*.json"}, Observations: []string{"build/records/observed-*.json"}},
 	}
@@ -114,11 +114,11 @@ func warnedPaths(list []diag.Diagnostic, code string) map[string]bool {
 func TestProvenanceAndRecordsAreLoadedAndVerified(t *testing.T) {
 	t.Parallel()
 
-	exe, _ := fakeCosign(t)
+	cosign := fakeCosign(t)
 	root := t.TempDir()
 	cfg := recordsFixture(t, root)
 
-	got := mustLoad(t, context.Background(), options(root, cfg, exe))
+	got := mustLoad(t, context.Background(), options(optionsSpec{root: root, cfg: cfg, cosignExe: cosign.exe}))
 
 	expectProvenance(t, got)
 	expectDeployments(t, got)
@@ -152,7 +152,7 @@ func TestScenarioErrorsAreConfigurationErrors(t *testing.T) {
 		Rendering: rendering(helmSource("production")),
 		Quality:   &workspace.AssuranceQuality{Scenarios: []string{"quality/*.yaml"}},
 	}
-	opts := options(root, cfg, "")
+	opts := options(optionsSpec{root: root, cfg: cfg})
 	opts.Known = known()
 	opts.Run = forbiddenRun(t)
 	opts.Locate = func(string) (string, error) {
@@ -164,7 +164,11 @@ func TestScenarioErrorsAreConfigurationErrors(t *testing.T) {
 	got, err := evidence.Load(context.Background(), opts)
 
 	var config *evidence.ConfigError
-	if !errors.As(err, &config) || len(config.Errors) < 2 || config.ExitCode() != diag.InvalidInput {
+	if !errors.As(err, &config) {
+		t.Fatalf("error = %v, want a ConfigError with at least two errors", err)
+	}
+
+	if len(config.Errors) < 2 || config.ExitCode() != diag.InvalidInput {
 		t.Fatalf("error = %v, want a ConfigError with at least two errors", err)
 	}
 
@@ -188,13 +192,13 @@ func measurementsFixture(t *testing.T, root string) *workspace.Assurance {
 		"evaluator": map[string]string{"name": "chaos", "version": "1.0.0"},
 		"window":    map[string]string{"start": now.Add(-2 * time.Hour).Format(time.RFC3339), "end": now.Add(-time.Hour).Format(time.RFC3339)},
 	}
-	writeFile(t, root, "build/measurements/failover.json", bundle(t, bareStatement(t, statement.PredicateMeasurement, measurement, "aa")))
+	writeFile(t, root, "build/measurements/failover.json", bundle(t, bareStatement(t, statementSpec{predicateType: statement.PredicateMeasurement, predicate: measurement, subjectDigest: "aa"})))
 	// A measurement that names no scenario cannot be assigned: CO-QUA-003.
 	delete(measurement, "scenario")
-	writeFile(t, root, "build/measurements/orphan.json", bundle(t, bareStatement(t, statement.PredicateMeasurement, measurement, "bb")))
+	writeFile(t, root, "build/measurements/orphan.json", bundle(t, bareStatement(t, statementSpec{predicateType: statement.PredicateMeasurement, predicate: measurement, subjectDigest: "bb"})))
 
 	return &workspace.Assurance{
-		Producers: []workspace.Producer{producer("ci", workspace.ProducerClaimMeasurement)},
+		Producers: []workspace.Producer{producer(producerSpec{id: "ci", claims: []string{workspace.ProducerClaimMeasurement}})},
 		Quality:   &workspace.AssuranceQuality{Scenarios: []string{"quality/*.yaml"}, Measurements: []string{"build/measurements/*.json"}},
 	}
 }
@@ -202,9 +206,9 @@ func measurementsFixture(t *testing.T, root string) *workspace.Assurance {
 func TestScenariosAndMeasurementsAreLoaded(t *testing.T) {
 	t.Parallel()
 
-	exe, _ := fakeCosign(t)
+	cosign := fakeCosign(t)
 	root := t.TempDir()
-	opts := options(root, measurementsFixture(t, root), exe)
+	opts := options(optionsSpec{root: root, cfg: measurementsFixture(t, root), cosignExe: cosign.exe})
 	opts.Known = known()
 
 	got := mustLoad(t, context.Background(), opts)
@@ -228,17 +232,17 @@ func TestScenariosAndMeasurementsAreLoaded(t *testing.T) {
 func TestLoadIsDeterministic(t *testing.T) {
 	t.Parallel()
 
-	exe, _ := fakeCosign(t)
+	cosign := fakeCosign(t)
 	root := t.TempDir()
 	copyAs(t, root, "plain", "deploy/plain")
 	copyAs(t, root, "plans/terraform-1.2-create.json", "build/plans/prod.json")
 	copyAs(t, root, "quality/valid.yaml", "quality/valid.yaml")
 
 	cfg := signedResults(t, root, map[string]map[string]any{
-		"a.json":      checkResult("unit-tests", "passed", "production"),
-		"b.json":      checkResult("unit-tests", "failed", "production"),
-		"refuse.json": checkResult("lint", "passed", "production"),
-		"c.json":      checkResult("lint", "passed", "staging"),
+		"a.json":      checkResult(checkSpec{check: "unit-tests", outcome: "passed", environment: "production"}),
+		"b.json":      checkResult(checkSpec{check: "unit-tests", outcome: "failed", environment: "production"}),
+		"refuse.json": checkResult(checkSpec{check: "lint", outcome: "passed", environment: "production"}),
+		"c.json":      checkResult(checkSpec{check: "lint", outcome: "passed", environment: "staging"}),
 	})
 	cfg.Rendering = rendering(plainSource("staging", "deploy/plain"), plainSource("production", "deploy/plain"))
 	cfg.Plans = []workspace.AssurancePlan{{Environment: "production", Tool: "terraform", File: "build/plans/prod.json"}}
@@ -246,7 +250,7 @@ func TestLoadIsDeterministic(t *testing.T) {
 	cfg.Quality = &workspace.AssuranceQuality{Scenarios: []string{"quality/*.yaml"}}
 
 	load := func() *evidence.Evidence {
-		opts := options(root, cfg, exe)
+		opts := options(optionsSpec{root: root, cfg: cfg, cosignExe: cosign.exe})
 		opts.Known = known()
 
 		return mustLoad(t, context.Background(), opts)

@@ -24,6 +24,14 @@ func obligationID(ruleID, subject, environment string, relation *policy.Relation
 	return sum[:obligationIDLength]
 }
 
+// ObligationInput holds the declared intent and workspace context that BuildObligations needs.
+type ObligationInput struct {
+	Model        *intent.ArchitectureModel
+	Workspace    *workspace.Workspace
+	Bindings     *binding.Loaded
+	Environments *RunEnvironments
+}
+
 // BuildObligations makes the obligations of a typed rule from the declared intent (the subjects of the rule, the
 // `deployed-in` relationships of the model), the rule scope, and the workspace environments. The observed graph
 // is not an input. Each subject gets one obligation for each environment of the rule:
@@ -36,17 +44,21 @@ func obligationID(ruleID, subject, environment string, relation *policy.Relation
 //
 // The result is sorted by subject, then environment; the same inputs give the same IDs and the same order.
 // A plan that is not typed gives nil.
-func BuildObligations(plan *policy.RulePlan, model *intent.ArchitectureModel, wspace *workspace.Workspace, bindings *binding.Loaded, selected *RunEnvironments) []Obligation {
+func BuildObligations(plan *policy.RulePlan, input *ObligationInput) []Obligation {
 	spec := plan.Obligation
 	if spec == nil || plan.Predicate.Family != policy.FamilyTyped {
 		return nil
 	}
 
-	envs := obligationEnvironments(spec, wspace, selected)
+	if input == nil {
+		input = &ObligationInput{}
+	}
+
+	envs := obligationEnvironments(spec, input.Workspace, input.Environments)
 	out := make([]Obligation, 0, len(plan.Subjects)*len(envs))
 
 	for _, subject := range plan.Subjects {
-		out = append(out, obligationsOfSubject(plan, spec, subject, envs, model, bindings)...)
+		out = append(out, obligationsOfSubject(plan, subject, envs, input)...)
 	}
 
 	slices.SortStableFunc(out, func(a, b Obligation) int {
@@ -57,15 +69,14 @@ func BuildObligations(plan *policy.RulePlan, model *intent.ArchitectureModel, ws
 }
 
 // obligationsOfSubject gives the obligations of one subject, one for each environment.
-func obligationsOfSubject(
-	plan *policy.RulePlan, spec *policy.ObligationSpec, subject string, envs []obligationEnv,
-	model *intent.ArchitectureModel, bindings *binding.Loaded,
-) []Obligation {
+func obligationsOfSubject(plan *policy.RulePlan, subject string, envs []obligationEnv, input *ObligationInput) []Obligation {
+	spec := plan.Obligation
+
 	// A target that the rule takes from the model (`deployedIn`) is, for each subject, the containers of the
 	// relationships that list it. The ID stays that of the rule relation, so that it does not depend on the model.
 	relation := spec.Relation
 	if relation.TargetMode != policy.TargetExplicit {
-		relation.Target = containersOf(model, subject)
+		relation.Target = containersOf(input.Model, subject)
 	}
 
 	out := make([]Obligation, 0, len(envs))
@@ -74,7 +85,7 @@ func obligationsOfSubject(
 		out = append(out, Obligation{
 			ID: obligationID(plan.RuleID, subject, env.id, &spec.Relation), RuleID: plan.RuleID, Subject: subject, Environment: env.id,
 			Type: spec.Type, Scope: spec.Scope, Relation: relation,
-			Placement: placementOf(model, subject, relation.Target), Bindings: bindingIDsOf(bindings, subject),
+			Placement: placementOf(input.Model, subject, relation.Target), Bindings: bindingIDsOf(input.Bindings, subject),
 			EnvironmentUndeclared: env.undeclared,
 		})
 	}

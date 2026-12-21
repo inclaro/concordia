@@ -21,30 +21,38 @@ func signedResults(t *testing.T, root string, files map[string]map[string]any) *
 	t.Helper()
 
 	for name, predicate := range files {
-		writeFile(t, root, "build/results/"+name, bundle(t, bareStatement(t, statement.PredicateCheckResult, predicate, "aa")))
+		writeFile(t, root, "build/results/"+name, bundle(t, bareStatement(t, statementSpec{predicateType: statement.PredicateCheckResult, predicate: predicate, subjectDigest: "aa"})))
 	}
 
 	return &workspace.Assurance{
-		Producers:    []workspace.Producer{producer("ci", workspace.ProducerClaimCheckResult, workspace.ProducerClaimMeasurement)},
+		Producers:    []workspace.Producer{producer(producerSpec{id: "ci", claims: []string{workspace.ProducerClaimCheckResult, workspace.ProducerClaimMeasurement}})},
 		Verification: &workspace.AssuranceVerification{Results: []string{"build/results/*.json"}},
 	}
 }
 
+// wantCheckVerdict is the expected verdict and reason for one check in an environment.
+type wantCheckVerdict struct {
+	check       string
+	environment string
+	verdict     string
+	reason      string
+}
+
 // expectVerdict reports a check whose verdict over an environment is not the wanted one.
-func expectVerdict(t *testing.T, ev *evidence.Evidence, check, environment, wantVerdict, wantReason string) {
+func expectVerdict(t *testing.T, ev *evidence.Evidence, want wantCheckVerdict) {
 	t.Helper()
 
-	got := ev.CheckVerdict(check, environment)
-	if got.Verdict != wantVerdict || got.Reason != wantReason {
-		t.Errorf("verdict of %s in %q = %s (%s), want %s (%s)", check, environment, got.Verdict, got.Reason, wantVerdict, wantReason)
+	got := ev.CheckVerdict(want.check, want.environment)
+	if got.Verdict != want.verdict || got.Reason != want.reason {
+		t.Errorf("verdict of %s in %q = %s (%s), want %s (%s)", want.check, want.environment, got.Verdict, got.Reason, want.verdict, want.reason)
 	}
 }
 
 // expectCosignNotStarted stops the test when the log of the fake cosign has a call.
-func expectCosignNotStarted(t *testing.T, logPath string) {
+func expectCosignNotStarted(t *testing.T, cosign fakeCosignTool) {
 	t.Helper()
 
-	if text := calls(t, logPath); text != "" {
+	if text := cosign.calls(t); text != "" {
 		t.Fatalf("cosign started offline without a trusted root: %s", text)
 	}
 }
@@ -79,18 +87,18 @@ func expectOfflineWithRoot(t *testing.T, summary *evidence.StatementSummary) {
 func TestOfflineWithoutTrustedRootStartsNoCosign(t *testing.T) {
 	t.Parallel()
 
-	exe, log := fakeCosign(t)
+	cosign := fakeCosign(t)
 	root := t.TempDir()
-	cfg := signedResults(t, root, map[string]map[string]any{"unit.json": checkResult("unit-tests", "passed", "production")})
+	cfg := signedResults(t, root, map[string]map[string]any{"unit.json": checkResult(checkSpec{check: "unit-tests", outcome: "passed", environment: "production"})})
 
-	opts := options(root, cfg, exe)
+	opts := options(optionsSpec{root: root, cfg: cfg, cosignExe: cosign.exe})
 	opts.Context.Offline = true
 
 	got := mustLoad(t, context.Background(), opts)
 
-	expectCosignNotStarted(t, log)
+	expectCosignNotStarted(t, cosign)
 	expectOfflineWithoutRoot(t, &got.Statements[0])
-	expectVerdict(t, got, "unit-tests", "production", verdict.Unknown, verdict.ReasonNoEvidenceSupplied)
+	expectVerdict(t, got, wantCheckVerdict{check: "unit-tests", environment: "production", verdict: verdict.Unknown, reason: verdict.ReasonNoEvidenceSupplied})
 	expectEqual(t, "cosign version recorded for a cosign that never started", got.Toolchain.Cosign, "")
 
 	// The same statement with a trusted root runs cosign offline, with the root.
@@ -100,7 +108,7 @@ func TestOfflineWithoutTrustedRootStartsNoCosign(t *testing.T) {
 
 	got = mustLoad(t, context.Background(), opts)
 
-	text := calls(t, log)
+	text := cosign.calls(t)
 	if !strings.Contains(text, "verify-blob-attestation") {
 		t.Errorf("cosign calls = %q, want verify-blob-attestation", text)
 	}
@@ -127,17 +135,17 @@ type outcomeKey struct{ check, environment, verdict string }
 func TestCheckResultsAreGroupedByCheckAndEnvironment(t *testing.T) {
 	t.Parallel()
 
-	exe, _ := fakeCosign(t)
+	cosign := fakeCosign(t)
 	root := t.TempDir()
 	cfg := signedResults(t, root, map[string]map[string]any{
-		"unit-production.json": checkResult("unit-tests", "passed", "production"),
-		"unit-staging.json":    checkResult("unit-tests", "failed", "staging"),
-		"lint-production.json": checkResult("lint", "passed", "production"),
+		"unit-production.json": checkResult(checkSpec{check: "unit-tests", outcome: "passed", environment: "production"}),
+		"unit-staging.json":    checkResult(checkSpec{check: "unit-tests", outcome: "failed", environment: "staging"}),
+		"lint-production.json": checkResult(checkSpec{check: "lint", outcome: "passed", environment: "production"}),
 		// The fake cosign refuses the file name: the signature fails, the result is inadmissible.
-		"refuse-production.json": checkResult("e2e", "passed", "production"),
+		"refuse-production.json": checkResult(checkSpec{check: "e2e", outcome: "passed", environment: "production"}),
 	})
 
-	got := mustLoad(t, context.Background(), options(root, cfg, exe))
+	got := mustLoad(t, context.Background(), options(optionsSpec{root: root, cfg: cfg, cosignExe: cosign.exe}))
 
 	expectDeepEqual(t, "check ids", got.CheckIDs, []string{"e2e", "lint", "unit-tests"})
 
@@ -157,8 +165,8 @@ func TestCheckResultsAreGroupedByCheckAndEnvironment(t *testing.T) {
 		t.Error("CO-PRV-012 for results of two environments")
 	}
 
-	expectVerdict(t, got, "unit-tests", "", verdict.Unknown, verdict.ReasonEvidenceConflict)
-	expectVerdict(t, got, "never-ran", "production", verdict.Unknown, verdict.ReasonNoEvidenceSupplied)
+	expectVerdict(t, got, wantCheckVerdict{check: "unit-tests", environment: "", verdict: verdict.Unknown, reason: verdict.ReasonEvidenceConflict})
+	expectVerdict(t, got, wantCheckVerdict{check: "never-ran", environment: "production", verdict: verdict.Unknown, reason: verdict.ReasonNoEvidenceSupplied})
 
 	// The refused signature gives a warning for the file and an info with the reason; the others are quiet.
 	expectCode(t, got.Diagnostics, diag.PRV009)
@@ -198,7 +206,7 @@ func TestRealCosignVerifiesTheRecordedAttestation(t *testing.T) {
 	t.Parallel()
 
 	exe := pinnedCosign(t)
-	opts := options(filepath.Join(fixtures(t), "statements", "real-cosign"), keyedCosignConfig(), exe)
+	opts := options(optionsSpec{root: filepath.Join(fixtures(t), "statements", "real-cosign"), cfg: keyedCosignConfig(), cosignExe: exe})
 	opts.Context.Offline = true
 
 	got := mustLoad(t, context.Background(), opts)

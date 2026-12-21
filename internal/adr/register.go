@@ -47,6 +47,31 @@ func EntryKey(e *Entry) string { return e.ID + "\x00" + e.Project }
 // globMeta are the characters that make a `files` item a glob.
 const globMeta = "*?[{"
 
+// registerLoader reads and expands register files under a workspace root.
+type registerLoader struct {
+	root string
+}
+
+// jsonPointer is an RFC 6901 JSON Pointer locating a YAML node inside a register document.
+type jsonPointer string
+
+// pointerSegment is one decoded segment of a JSON Pointer.
+type pointerSegment string
+
+func (p jsonPointer) orRoot() string {
+	if p == "" {
+		return "the document root"
+	}
+
+	return string(p)
+}
+
+// registerProblem describes a CO-ADR-001 validation error at a JSON Pointer.
+type registerProblem struct {
+	detail  string
+	pointer jsonPointer
+}
+
 // LoadRegister reads the decision register files. Each item of files is a workspace-relative "/" path or glob
 // (a path without glob characters must exist). The files are read once, validated against the embedded schema,
 // and merged; entries are sorted by canonical ID, then project.
@@ -54,7 +79,9 @@ const globMeta = "*?[{"
 // Errors are *diag.Error: CO-ADR-001 (not valid: unreadable, syntax, schema, `released` on an active entry) and
 // CO-ADR-002 (the same canonical ID and project twice, in one file or across files; both locations are named).
 func LoadRegister(root string, files []string) (*Register, error) {
-	paths, err := expandRegisterFiles(root, files)
+	loader := registerLoader{root: root}
+
+	paths, err := loader.expandFiles(files)
 	if err != nil {
 		return nil, err
 	}
@@ -62,8 +89,8 @@ func LoadRegister(root string, files []string) (*Register, error) {
 	reg := &Register{Files: []RegisterFile{}, Entries: []Entry{}}
 	seen := map[string]*Entry{}
 
-	for _, path := range paths {
-		file, entries, loadErr := loadRegisterFile(root, path)
+	for _, relPath := range paths {
+		file, entries, loadErr := loader.loadFile(relPath)
 		if loadErr != nil {
 			return nil, loadErr
 		}
@@ -104,15 +131,15 @@ func (r *Register) addEntries(entries []Entry, seen map[string]*Entry) error {
 	return nil
 }
 
-// expandRegisterFiles gives the sorted unique register files that the items name.
-func expandRegisterFiles(root string, items []string) ([]string, error) {
+// expandFiles gives the sorted unique register files that the items name.
+func (l registerLoader) expandFiles(items []string) ([]string, error) {
 	set := map[string]struct{}{}
 
 	for _, item := range items {
 		item = strings.TrimPrefix(item, "./")
 
 		if !strings.ContainsAny(item, globMeta) {
-			if !regularRegisterFile(root, item) {
+			if !l.isRegularFile(item) {
 				return nil, diag.Fail(diag.ADR001, diag.Detail("register file not found: "+item),
 					diag.WithSource(diag.Source{URI: item}))
 			}
@@ -122,7 +149,7 @@ func expandRegisterFiles(root string, items []string) ([]string, error) {
 			continue
 		}
 
-		matched, err := binding.ExpandFileGlobs(root, []string{item})
+		matched, err := binding.ExpandFileGlobs(l.root, []string{item})
 		if err != nil {
 			return nil, diag.Fail(diag.ADR001, diag.Detail(err.Error()), diag.WithSource(diag.Source{URI: item}))
 		}
@@ -142,8 +169,8 @@ func expandRegisterFiles(root string, items []string) ([]string, error) {
 	return out, nil
 }
 
-func regularRegisterFile(root, item string) bool {
-	abs, err := fsutil.Confine(root, item)
+func (l registerLoader) isRegularFile(item string) bool {
+	abs, err := fsutil.Confine(l.root, item)
 	if err != nil {
 		return false
 	}
@@ -160,12 +187,14 @@ type registerSource struct {
 }
 
 // problem makes a CO-ADR-001 error at the node of the JSON Pointer (line 0 without a tree).
-func (s registerSource) problem(detail, pointer string) *diag.Error {
-	return diag.Fail(diag.ADR001, diag.Detail(detail), diag.WithSource(diag.Source{URI: s.file, Pointer: pointer, Line: s.line(pointer)}))
+func (s registerSource) problem(prob registerProblem) *diag.Error {
+	return diag.Fail(diag.ADR001, diag.Detail(prob.detail), diag.WithSource(diag.Source{
+		URI: s.file, Pointer: string(prob.pointer), Line: s.line(prob.pointer),
+	}))
 }
 
 // line gives the line of the node at the JSON Pointer, 0 when there is none.
-func (s registerSource) line(pointer string) int {
+func (s registerSource) line(pointer jsonPointer) int {
 	if node := nodeAt(s.root, pointer); node != nil {
 		return node.Line
 	}
@@ -173,26 +202,27 @@ func (s registerSource) line(pointer string) int {
 	return 0
 }
 
-// loadRegisterFile reads, validates, and converts one register file.
-func loadRegisterFile(root, path string) (RegisterFile, []Entry, error) {
-	text, err := fsutil.ReadFileConfined(root, path)
+// loadFile reads, validates, and converts one register file.
+func (l registerLoader) loadFile(relPath string) (RegisterFile, []Entry, error) {
+	text, err := fsutil.ReadFileConfined(l.root, relPath)
 	if err != nil {
-		return RegisterFile{}, nil, registerSource{file: path}.problem("cannot read: "+err.Error(), "")
+		return RegisterFile{}, nil, registerSource{file: relPath}.problem(registerProblem{detail: "cannot read: " + err.Error()})
 	}
 
 	doc, problems := yamlparse.Parse(text)
 	if len(problems) > 0 {
 		return RegisterFile{}, nil, diag.Fail(diag.ADR001, diag.Detail("cannot parse: "+problems[0].Message),
-			diag.WithSource(diag.Source{URI: path, Line: problems[0].Line}))
+			diag.WithSource(diag.Source{URI: relPath, Line: problems[0].Line}))
 	}
 
 	node, _ := yamlparse.ParseNode(text)
-	src := registerSource{file: path, root: node}
+	src := registerSource{file: relPath, root: node}
 
 	if errs := registerSchema().Validate(doc); len(errs) > 0 {
 		first := errs[0]
+		ptr := jsonPointer(first.InstancePath)
 
-		return RegisterFile{}, nil, src.problem(first.Message+" at "+orRoot(first.InstancePath), first.InstancePath)
+		return RegisterFile{}, nil, src.problem(registerProblem{detail: first.Message + " at " + ptr.orRoot(), pointer: ptr})
 	}
 
 	entries, err := entriesOf(doc, src)
@@ -200,7 +230,7 @@ func loadRegisterFile(root, path string) (RegisterFile, []Entry, error) {
 		return RegisterFile{}, nil, err
 	}
 
-	return RegisterFile{Path: path, Digest: digest.OfBytes(text)}, entries, nil
+	return RegisterFile{Path: relPath, Digest: digest.OfBytes(text)}, entries, nil
 }
 
 // entriesOf converts the `decisions` of a schema-valid register document.
@@ -211,8 +241,9 @@ func entriesOf(doc any, src registerSource) ([]Entry, error) {
 
 	for i, raw := range list {
 		fields, _ := raw.(map[string]any)
+		parser := entryParser{fields: fields, src: src, pointer: jsonPointer("/decisions/" + strconv.Itoa(i))}
 
-		entry, err := entryOf(fields, src, "/decisions/"+strconv.Itoa(i))
+		entry, err := parser.parse()
 		if err != nil {
 			return nil, err
 		}
@@ -223,23 +254,15 @@ func entriesOf(doc any, src registerSource) ([]Entry, error) {
 	return entries, nil
 }
 
-func orRoot(pointer string) string {
-	if pointer == "" {
-		return "the document root"
-	}
-
-	return pointer
-}
-
 // nodeAt finds the node at a JSON Pointer; when the pointer leaves the tree, the deepest node found.
-func nodeAt(root *yaml.Node, pointer string) *yaml.Node {
+func nodeAt(root *yaml.Node, pointer jsonPointer) *yaml.Node {
 	cur := root
 	if cur == nil || pointer == "" {
 		return cur
 	}
 
-	for seg := range strings.SplitSeq(strings.TrimPrefix(pointer, "/"), "/") {
-		next := childNode(cur, seg)
+	for seg := range strings.SplitSeq(strings.TrimPrefix(string(pointer), "/"), "/") {
+		next := childNode(cur, pointerSegment(seg))
 		if next == nil {
 			return cur
 		}
@@ -251,7 +274,7 @@ func nodeAt(root *yaml.Node, pointer string) *yaml.Node {
 }
 
 // childNode gives the child of a mapping (by key) or sequence (by index) node, or nil.
-func childNode(node *yaml.Node, seg string) *yaml.Node {
+func childNode(node *yaml.Node, seg pointerSegment) *yaml.Node {
 	for node != nil && node.Kind == yaml.AliasNode {
 		node = node.Alias
 	}
@@ -272,9 +295,9 @@ func childNode(node *yaml.Node, seg string) *yaml.Node {
 }
 
 // mappingChild gives the value of the key in a mapping node, or nil.
-func mappingChild(node *yaml.Node, key string) *yaml.Node {
+func mappingChild(node *yaml.Node, key pointerSegment) *yaml.Node {
 	for i := 0; i+1 < len(node.Content); i += 2 {
-		if node.Content[i].Value == key {
+		if node.Content[i].Value == string(key) {
 			return node.Content[i+1]
 		}
 	}
@@ -283,8 +306,8 @@ func mappingChild(node *yaml.Node, key string) *yaml.Node {
 }
 
 // sequenceChild gives the item at the decimal index in a sequence node, or nil.
-func sequenceChild(node *yaml.Node, index string) *yaml.Node {
-	idx, err := strconv.Atoi(index)
+func sequenceChild(node *yaml.Node, index pointerSegment) *yaml.Node {
+	idx, err := strconv.Atoi(string(index))
 	if err != nil {
 		return nil
 	}
@@ -320,39 +343,48 @@ func stringOf(m map[string]any, key string) string {
 // another form could never match a decision.
 var registerIDPattern = regexp.MustCompile(`(?i)^ADR-\d+$`)
 
-// entryOf converts one schema-valid decision. It fails with CO-ADR-001 for an ID that is not `ADR-<number>` and for
+// entryParser converts one schema-valid decision map into an Entry.
+type entryParser struct {
+	fields  map[string]any
+	src     registerSource
+	pointer jsonPointer
+}
+
+// parse converts one schema-valid decision. It fails with CO-ADR-001 for an ID that is not `ADR-<number>` and for
 // a `released` list on an active entry. The ID is stored in canonical form (see CanonicalID): it is the one name of
 // the decision in every result.
-func entryOf(fields map[string]any, src registerSource, pointer string) (Entry, error) {
-	id := strings.TrimSpace(stringOf(fields, "id"))
+func (p *entryParser) parse() (Entry, error) {
+	id := strings.TrimSpace(stringOf(p.fields, "id"))
 	if !registerIDPattern.MatchString(id) {
-		return Entry{}, src.problem(fmt.Sprintf(
-			"decision id %q is not of the form ADR-<number> (for example ADR-7 or ADR-0007)", id), pointer+"/id")
+		return Entry{}, p.src.problem(registerProblem{
+			detail:  fmt.Sprintf("decision id %q is not of the form ADR-<number> (for example ADR-7 or ADR-0007)", id),
+			pointer: p.pointer + "/id",
+		})
 	}
 
 	entry := Entry{
 		ID:          CanonicalID(id),
-		Path:        stringOf(fields, "path"),
-		Project:     stringOf(fields, "project"),
+		Path:        stringOf(p.fields, "path"),
+		Project:     stringOf(p.fields, "project"),
 		Expect:      ExpectActive,
-		Categories:  stringsOf(fields["categories"]),
+		Categories:  stringsOf(p.fields["categories"]),
 		Enforcement: EnforcementNone,
-		File:        src.file,
-		Line:        src.line(pointer),
+		File:        p.src.file,
+		Line:        p.src.line(p.pointer),
 	}
 
-	if v := stringOf(fields, "expect"); v != "" {
+	if v := stringOf(p.fields, "expect"); v != "" {
 		entry.Expect = Expect(v)
 	}
 
-	if v := stringOf(fields, "enforcement"); v != "" {
+	if v := stringOf(p.fields, "enforcement"); v != "" {
 		entry.Enforcement = EnforcementMode(v)
 	}
 
-	entry.Governs = governsOf(fields, src, pointer)
-	entry.EnforcedBy = enforcedByOf(fields, src, pointer)
+	entry.Governs = p.governs()
+	entry.EnforcedBy = p.enforcedBy()
 
-	released, err := releasedOf(fields, src, pointer)
+	released, err := p.released()
 	if err != nil {
 		return Entry{}, err
 	}
@@ -360,20 +392,23 @@ func entryOf(fields map[string]any, src registerSource, pointer string) (Entry, 
 	entry.Released = released
 
 	if len(entry.Released) > 0 && entry.Expect != ExpectHistorical {
-		return Entry{}, src.problem(fmt.Sprintf("decision %s lists released items but expects %s; released needs expect: historical",
-			entry.ID, entry.Expect), pointer+"/released")
+		return Entry{}, p.src.problem(registerProblem{
+			detail:  fmt.Sprintf("decision %s lists released items but expects %s; released needs expect: historical", entry.ID, entry.Expect),
+			pointer: p.pointer + "/released",
+		})
 	}
 
 	return entry, nil
 }
 
-// governsOf converts the `governs` list of a decision.
-func governsOf(fields map[string]any, src registerSource, pointer string) []GovernsRef {
-	out := make([]GovernsRef, 0, len(anyList(fields["governs"])))
+// governs converts the `governs` list of a decision.
+func (p *entryParser) governs() []GovernsRef {
+	items := anyList(p.fields["governs"])
+	out := make([]GovernsRef, 0, len(items))
 
-	for j, raw := range anyList(fields["governs"]) {
+	for j, raw := range items {
 		item, _ := raw.(map[string]any)
-		ref := GovernsRef{Ref: stringOf(item, "ref"), Line: src.line(pointer + "/governs/" + strconv.Itoa(j))}
+		ref := GovernsRef{Ref: stringOf(item, "ref"), Line: p.src.line(p.pointer + jsonPointer("/governs/"+strconv.Itoa(j)))}
 
 		if sel, ok := item["select"].(map[string]any); ok {
 			ref.Select = &Selector{CalmNodes: stringsOf(sel["calmNodes"]), NodeTypes: stringsOf(sel["nodeTypes"]), Tags: stringsOf(sel["tags"])}
@@ -385,37 +420,41 @@ func governsOf(fields map[string]any, src registerSource, pointer string) []Gove
 	return out
 }
 
-// enforcedByOf converts the `enforcedBy` list of a decision.
-func enforcedByOf(fields map[string]any, src registerSource, pointer string) []RuleRef {
-	out := make([]RuleRef, 0, len(anyList(fields["enforcedBy"])))
+// enforcedBy converts the `enforcedBy` list of a decision.
+func (p *entryParser) enforcedBy() []RuleRef {
+	items := anyList(p.fields["enforcedBy"])
+	out := make([]RuleRef, 0, len(items))
 
-	for j, raw := range anyList(fields["enforcedBy"]) {
+	for j, raw := range items {
 		item, _ := raw.(map[string]any)
 		pack, _ := item["pack"].(map[string]any)
 
 		out = append(out, RuleRef{
 			Rule: stringOf(item, "rule"), PackID: stringOf(pack, "id"), PackVersion: stringOf(pack, "version"),
-			Line: src.line(pointer + "/enforcedBy/" + strconv.Itoa(j)),
+			Line: p.src.line(p.pointer + jsonPointer("/enforcedBy/"+strconv.Itoa(j))),
 		})
 	}
 
 	return out
 }
 
-// releasedOf converts the `released` list of a decision. It fails with CO-ADR-001 for a released rule that is not
+// released converts the `released` list of a decision. It fails with CO-ADR-001 for a released rule that is not
 // `<rule-id>@<pack-id>/<pack-version>`.
-func releasedOf(fields map[string]any, src registerSource, pointer string) ([]Release, error) {
+func (p *entryParser) released() ([]Release, error) {
 	out := []Release{}
 
-	for j, raw := range anyList(fields["released"]) {
+	for j, raw := range anyList(p.fields["released"]) {
 		item, _ := raw.(map[string]any)
-		at := pointer + "/released/" + strconv.Itoa(j)
-		rel := Release{Ref: stringOf(item, "ref"), Reason: stringOf(item, "reason"), Line: src.line(at)}
+		at := p.pointer + jsonPointer("/released/"+strconv.Itoa(j))
+		rel := Release{Ref: stringOf(item, "ref"), Reason: stringOf(item, "reason"), Line: p.src.line(at)}
 
 		if text := stringOf(item, "rule"); text != "" {
 			parsed, ok := ParseRuleRef(text)
 			if !ok {
-				return nil, src.problem("released rule "+strconv.Quote(text)+" is not <rule-id>@<pack-id>/<pack-version>", at)
+				return nil, p.src.problem(registerProblem{
+					detail:  "released rule " + strconv.Quote(text) + " is not <rule-id>@<pack-id>/<pack-version>",
+					pointer: at,
+				})
 			}
 
 			parsed.Line = rel.Line

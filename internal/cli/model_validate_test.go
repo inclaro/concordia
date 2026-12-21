@@ -111,8 +111,12 @@ func TestModelValidateValidDocument(t *testing.T) {
 		Diagnostics []any `json:"diagnostics"`
 	}
 
-	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil || doc.Architecture.Digest == "" || doc.Diagnostics == nil {
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
 		t.Errorf("json output = %q (%v)", res.Stdout, err)
+	}
+
+	if doc.Architecture.Digest == "" || doc.Diagnostics == nil {
+		t.Errorf("json output = %q", res.Stdout)
 	}
 
 	res = runIn(t, dir, "model", "validate", "--format", "sarif")

@@ -29,32 +29,38 @@ func TestEvaluateApplicabilityTable(t *testing.T) {
 		return adr.PresenceResult{State: adr.PresenceCommitted, Path: p}
 	}
 
+	type applicabilityOutcome struct {
+		state  adr.ApplicabilityState
+		reason string
+		lags   bool
+	}
+
 	tests := []struct {
 		name     string
-		state    adr.ApplicabilityState
-		reason   string
+		want     applicabilityOutcome
 		presence adr.PresenceResult
-		lags     bool
 	}{
-		{"active head", adr.ApplicabilityActive, "", committed(cur), false},
-		{"superseded with lagging text", adr.ApplicabilitySuperseded, "superseded", committed(old), true},
-		{"proposed is inactive", adr.ApplicabilityInactive, "inactive", committed(pro), false},
-		{"rejected is inactive", adr.ApplicabilityInactive, "inactive", committed(rej), false},
-		{"index-only text is unknown", adr.ApplicabilityUnknown, adr.EvidenceNotCommitted, adr.PresenceResult{State: adr.PresenceIndexOnly, Reason: "index-only", Path: cur}, false},
-		{"uncommitted edit is unknown", adr.ApplicabilityUnknown, adr.EvidenceNotCommitted, adr.PresenceResult{State: adr.PresenceUncommittedEdit, Reason: "uncommitted-edit", Path: cur}, false},
-		{"absent is unknown", adr.ApplicabilityUnknown, adr.EvidenceNotCommitted, adr.PresenceResult{State: adr.PresenceAbsent, Reason: "absent"}, false},
-		{"path mismatch is unknown", adr.ApplicabilityUnknown, adr.EvidenceNotCommitted, adr.PresenceResult{State: adr.PresencePathMismatch, Reason: "path-mismatch"}, false},
-		{"not recognized is unknown", adr.ApplicabilityUnknown, adr.EvidenceNotCommitted, adr.PresenceResult{State: adr.PresenceNotRecognized, Reason: "not-recognized"}, false},
-		{"unverifiable carries its reason", adr.ApplicabilityUnknown, adr.EvidenceNoRevision, adr.PresenceResult{State: adr.PresenceUnverifiable, Reason: adr.EvidenceNoRevision}, false},
-		{"duplicate carries its reason", adr.ApplicabilityUnknown, "duplicate-id", adr.PresenceResult{State: adr.PresenceUnverifiable, Reason: "duplicate-id"}, false},
-		{"committed path outside the history", adr.ApplicabilityUnknown, adr.EvidenceNotCommitted, committed("docs/adr/none.md"), false},
+		{"active head", applicabilityOutcome{adr.ApplicabilityActive, "", false}, committed(cur)},
+		{"superseded with lagging text", applicabilityOutcome{adr.ApplicabilitySuperseded, "superseded", true}, committed(old)},
+		{"proposed is inactive", applicabilityOutcome{adr.ApplicabilityInactive, "inactive", false}, committed(pro)},
+		{"rejected is inactive", applicabilityOutcome{adr.ApplicabilityInactive, "inactive", false}, committed(rej)},
+		{"index-only text is unknown", applicabilityOutcome{adr.ApplicabilityUnknown, adr.EvidenceNotCommitted, false}, adr.PresenceResult{State: adr.PresenceIndexOnly, Reason: "index-only", Path: cur}},
+		{"uncommitted edit is unknown", applicabilityOutcome{adr.ApplicabilityUnknown, adr.EvidenceNotCommitted, false}, adr.PresenceResult{State: adr.PresenceUncommittedEdit, Reason: "uncommitted-edit", Path: cur}},
+		{"absent is unknown", applicabilityOutcome{adr.ApplicabilityUnknown, adr.EvidenceNotCommitted, false}, adr.PresenceResult{State: adr.PresenceAbsent, Reason: "absent"}},
+		{"path mismatch is unknown", applicabilityOutcome{adr.ApplicabilityUnknown, adr.EvidenceNotCommitted, false}, adr.PresenceResult{State: adr.PresencePathMismatch, Reason: "path-mismatch"}},
+		{"not recognized is unknown", applicabilityOutcome{adr.ApplicabilityUnknown, adr.EvidenceNotCommitted, false}, adr.PresenceResult{State: adr.PresenceNotRecognized, Reason: "not-recognized"}},
+		{"unverifiable carries its reason", applicabilityOutcome{adr.ApplicabilityUnknown, adr.EvidenceNoRevision, false}, adr.PresenceResult{State: adr.PresenceUnverifiable, Reason: adr.EvidenceNoRevision}},
+		{"duplicate carries its reason", applicabilityOutcome{adr.ApplicabilityUnknown, "duplicate-id", false}, adr.PresenceResult{State: adr.PresenceUnverifiable, Reason: "duplicate-id"}},
+		{"committed path outside the history", applicabilityOutcome{adr.ApplicabilityUnknown, adr.EvidenceNotCommitted, false}, committed("docs/adr/none.md")},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			state, reason, lags := adr.EvaluateApplicability(&adr.Entry{}, tt.presence, h, nil)
-			if state != tt.state || reason != tt.reason || lags != tt.lags {
-				t.Fatalf("got (%s, %q, %v), want (%s, %q, %v)", state, reason, lags, tt.state, tt.reason, tt.lags)
+			got := applicabilityOutcome{state: state, reason: reason, lags: lags}
+
+			if got != tt.want {
+				t.Fatalf("got (%s, %q, %v), want (%s, %q, %v)", state, reason, lags, tt.want.state, tt.want.reason, tt.want.lags)
 			}
 		})
 	}

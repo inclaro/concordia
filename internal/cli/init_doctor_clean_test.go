@@ -3,55 +3,14 @@ package cli_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/inclaro/concordia/internal/cli"
 	"github.com/inclaro/concordia/internal/observation"
-	"github.com/inclaro/concordia/internal/testutil"
 	"github.com/inclaro/concordia/internal/workspace"
 )
-
-func readFile(t *testing.T, dir, rel string) string {
-	t.Helper()
-
-	return testutil.ReadFile(t, filepath.Join(dir, filepath.FromSlash(rel)))
-}
-
-func exists(dir, rel string) bool {
-	_, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel)))
-
-	return err == nil
-}
-
-func cbmVersion(version string) cli.Deps {
-	return cli.Deps{Cbm: &cli.CbmDeps{Find: func(context.Context) cli.CbmBuild { return cli.CbmBuild{Version: version} }}}
-}
-
-func initIn(t *testing.T, dir string, deps cli.Deps, args ...string) result {
-	t.Helper()
-
-	return runWith(t, &runConfig{Dir: dir, Deps: deps}, append([]string{"init"}, args...)...)
-}
-
-func fakeCbm(version string, projects ...string) *observation.FakeClient {
-	return observation.NewFakeClient(func(tool string, _ map[string]any) (any, error) {
-		if tool != "list_projects" {
-			return nil, errors.New("unexpected " + tool)
-		}
-
-		list := []map[string]any{}
-		for _, name := range projects {
-			list = append(list, map[string]any{"name": name})
-		}
-
-		return map[string]any{"projects": list}, nil
-	}, version)
-}
 
 func okProbe(_ context.Context, cmd string, _ []string) *cli.ProbeResult {
 	switch cmd {
@@ -112,9 +71,4 @@ func capabilities(t *testing.T, stdout string) map[string]capState {
 	}
 
 	return out
-}
-
-// containsEvery reports whether text contains every one of the parts.
-func containsEvery(text string, parts ...string) bool {
-	return !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(text, part) })
 }

@@ -75,7 +75,7 @@ func decisionPropertiesEvidence(t *testing.T) adr.DecisionEvidence {
 		"adr_id": "ADR-7", "title": "ADR-0007: Managed", "status": "accepted", "status_text": "Accepted", "date": "2026-03-02",
 	})
 	lone := testutil.ADRNode("3", "docs/adr/0009-lone.md", map[string]string{"adr_id": "ADR-9", "status": "proposed", "status_text": "Proposed"})
-	section := testutil.InfraNode("4", "Section", "docs.adr.0007-managed.Context", "docs/adr/0007-managed.md", nil)
+	section := testutil.InfraNode(&testutil.InfraNodeSpec{ID: "4", Label: "Section", QN: "docs.adr.0007-managed.Context", Path: "docs/adr/0007-managed.md"})
 	code := testutil.FileNode("5", "terraform/main.tf")
 
 	edges := []testutil.FakeEdge{

@@ -68,24 +68,36 @@ func releasing(items ...adr.Release) decisionOpt {
 	return func(d *adr.Decision) { d.Entry.Released = items }
 }
 
-func successor(id string, effective bool) decisionOpt {
+func successor(n adr.Neighbor) decisionOpt {
 	return func(d *adr.Decision) {
-		d.Successors = append(d.Successors, adr.Neighbor{Path: "docs/adr/" + id + ".md", ID: adr.CanonicalID(id), Effective: effective})
+		path := n.Path
+		if path == "" {
+			path = "docs/adr/" + n.ID + ".md"
+		}
+
+		d.Successors = append(d.Successors, adr.Neighbor{Path: path, ID: adr.CanonicalID(n.ID), Effective: n.Effective})
 	}
 }
 
 const coreRule = "CORE-DB-001@core/1.0.0"
 
+type planSpec struct {
+	rule      string
+	pack      string
+	severity  policy.RuleSeverity
+	onUnknown policy.UnknownDisposition
+}
+
 // plan makes a selected rule plan of a pack version.
-func plan(rule, pack string, severity policy.RuleSeverity, onUnknown policy.UnknownDisposition) policy.RulePlan {
+func plan(spec planSpec) policy.RulePlan {
 	return policy.RulePlan{
-		RuleID: rule, Name: rule, Severity: severity, Pack: policy.PackRef{ID: pack, Version: "1.0.0"},
-		EvidenceRequirements: policy.EvidenceRequirements{OnUnknown: onUnknown},
+		RuleID: spec.rule, Name: spec.rule, Severity: spec.severity, Pack: policy.PackRef{ID: spec.pack, Version: "1.0.0"},
+		EvidenceRequirements: policy.EvidenceRequirements{OnUnknown: spec.onUnknown},
 	}
 }
 
 func corePlans(severity policy.RuleSeverity, onUnknown policy.UnknownDisposition) adr.Classifier {
-	return adr.Classifier{Plans: []policy.RulePlan{plan("CORE-DB-001", "core", severity, onUnknown)}, FailOn: diag.SeverityError}
+	return adr.Classifier{Plans: []policy.RulePlan{plan(planSpec{rule: "CORE-DB-001", pack: "core", severity: severity, onUnknown: onUnknown})}, FailOn: diag.SeverityError}
 }
 
 func mandatoryCore() adr.Classifier { return corePlans(policy.SeverityError, policy.UnknownFail) }
@@ -107,7 +119,7 @@ func govPlans() []policy.RulePlan {
 	out := make([]policy.RulePlan, 0, len(table))
 
 	for _, row := range table {
-		p := plan(row.id, "adr-governance", row.severity, policy.UnknownFail)
+		p := plan(planSpec{rule: row.id, pack: "adr-governance", severity: row.severity, onUnknown: policy.UnknownFail})
 		p.Predicate = policy.Predicate{Family: policy.FamilyDecisionGovernance, Decisions: row.obligation}
 		out = append(out, p)
 	}
@@ -168,35 +180,52 @@ func newWorld(t *testing.T, tracked ...string) *world {
 
 	return &world{
 		t: t, nodes: map[string]observation.ObservedNode{}, plans: slices.Concat(govPlans(), []policy.RulePlan{
-			plan("CORE-DB-001", "core", policy.SeverityError, policy.UnknownFail),
+			plan(planSpec{rule: "CORE-DB-001", pack: "core", severity: policy.SeverityError, onUnknown: policy.UnknownFail}),
 		}),
 		git: &recordingGit{FakeGit: fakeGit(testRev, tracked)},
 	}
 }
 
-// addADR adds a decision node as CBM 0.12.1 reports it (the ID is `cbm:p:<id>`).
-func (w *world) addADR(id, path, adrID, title, status, statusText string) {
-	w.addADRIn("p", id, path, adrID, title, status, statusText)
+// testADR describes a decision node added to a test world as CBM 0.12.1 reports it.
+type testADR struct {
+	project    string
+	id         string
+	path       string
+	adrID      string
+	title      string
+	status     string
+	statusText string
 }
 
-// addADRIn adds a decision node of a CBM project. As the pipeline does, the path of a project other than the
-// primary one (`p`) carries the prefix `@<project>/`.
-func (w *world) addADRIn(project, id, path, adrID, title, status, statusText string) {
-	if project != "p" {
-		path = "@" + project + "/" + path
+// addADR adds a decision node of a CBM project (defaulting to the primary project `p`). As the pipeline does, the
+// path of a project other than `p` carries the prefix `@<project>/`.
+func (w *world) addADR(spec *testADR) {
+	project := spec.project
+	if project == "" {
+		project = "p"
 	}
 
-	observed := "cbm:" + project + ":" + id
-	w.nodes[observed] = observation.ObservedNode{
-		ObservedID: observed, Label: observation.LabelDecision, FilePath: path, StartLine: 1,
-		Properties: map[string]string{"adr_id": adrID, "title": title, "status": status, "status_text": statusText},
+	filePath := spec.path
+	if project != "p" {
+		filePath = "@" + project + "/" + filePath
 	}
+
+	observed := "cbm:" + project + ":" + spec.id
+	w.nodes[observed] = observation.ObservedNode{
+		ObservedID: observed, Label: observation.LabelDecision, FilePath: filePath, StartLine: 1,
+		Properties: map[string]string{"adr_id": spec.adrID, "title": spec.title, "status": spec.status, "status_text": spec.statusText},
+	}
+}
+
+type testSupersede struct {
+	newID string
+	oldID string
 }
 
 // supersede adds the edge `newID` supersedes `oldID`.
-func (w *world) supersede(newID, oldID string) {
+func (w *world) supersede(edge testSupersede) {
 	w.edges = append(w.edges, &observation.EvidenceEdge{
-		Kind: observation.KindSupersedes, From: "cbm:p:" + newID, To: "cbm:p:" + oldID, Properties: map[string]string{"line": "7"},
+		Kind: observation.KindSupersedes, From: "cbm:p:" + edge.newID, To: "cbm:p:" + edge.oldID, Properties: map[string]string{"line": "7"},
 	})
 }
 
@@ -297,9 +326,9 @@ func a12World(t *testing.T, register string) *world {
 	t.Helper()
 
 	w := newWorld(t, adr3Path, adr7Path)
-	w.addADR("1", adr3Path, "ADR-3", "ADR-0003: Orders own their database", "accepted", "Accepted")
-	w.addADR("2", adr7Path, "ADR-7", "ADR-0007: Managed database", "accepted", "Accepted")
-	w.supersede("2", "1")
+	w.addADR(&testADR{id: "1", path: adr3Path, adrID: "ADR-3", title: "ADR-0003: Orders own their database", status: "accepted", statusText: "Accepted"})
+	w.addADR(&testADR{id: "2", path: adr7Path, adrID: "ADR-7", title: "ADR-0007: Managed database", status: "accepted", statusText: "Accepted"})
+	w.supersede(testSupersede{newID: "2", oldID: "1"})
 	w.register = register
 
 	return w

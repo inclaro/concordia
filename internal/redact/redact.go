@@ -75,6 +75,21 @@ type Line struct {
 	Number int
 }
 
+type fileInput struct {
+	file    string
+	content string
+}
+
+type fileMeta struct {
+	base    string
+	content string
+}
+
+type valueInput struct {
+	name  string
+	value string
+}
+
 // Redact removes the secret values from the text of the file at path and gives the redacted
 // text with one Record for each value. file chooses the passes (by file name) and is only used
 // as the File of the records. It must be the whole file, or at least whole instructions: a
@@ -83,7 +98,7 @@ type Line struct {
 //
 // The same input gives the same output and the same records. Line endings are kept.
 func (r Rules) Redact(file, content string) (string, []Record) {
-	buf := r.run(file, content)
+	buf := r.run(fileInput{file: file, content: content})
 
 	return buf.text(), buf.records
 }
@@ -91,7 +106,7 @@ func (r Rules) Redact(file, content string) (string, []Record) {
 // RedactLines is Redact with numbered output lines: the result of the whole file, each line with
 // its number in the original text, so the caller can select a window of the original numbers.
 func (r Rules) RedactLines(file, content string) ([]Line, []Record) {
-	buf := r.run(file, content)
+	buf := r.run(fileInput{file: file, content: content})
 
 	return buf.numbered(), buf.records
 }
@@ -100,27 +115,40 @@ func (r Rules) RedactLines(file, content string) ([]Line, []Record) {
 // the name is a sensitive name (`password`, `API_TOKEN`), else the pattern pass looks for token
 // shapes and private keys in it. The property name stays.
 func (r Rules) RedactValue(name, value string) (string, []Record) {
-	if sensitiveName(name) && isRedactable(value) {
-		return Marker(ClassSecretData), []Record{{Property: name, Class: ClassSecretData}}
+	return redactPropertyValue(valueInput{name: name, value: value})
+}
+
+func redactPropertyValue(in valueInput) (string, []Record) {
+	if sensitiveName(in.name) && isRedactable(in.value) {
+		return Marker(ClassSecretData), []Record{{Property: in.name, Class: ClassSecretData}}
 	}
 
-	buf := newBuffer("", value)
+	buf := newBuffer("", in.value)
 	patternPass(buf)
-
-	for i := range buf.records {
-		buf.records[i].Property = name
-		buf.records[i].Line = 0
-	}
+	tagPropertyRecords(buf, in)
 
 	return buf.text(), buf.records
 }
 
-func (r Rules) run(file, content string) *buffer {
-	buf := newBuffer(file, content)
+func tagPropertyRecords(buf *buffer, in valueInput) {
+	for i := range buf.records {
+		buf.records[i].Property = in.name
+		buf.records[i].Line = 0
+	}
+}
 
-	base := strings.ToLower(path.Base(strings.ReplaceAll(file, `\`, "/")))
+func (r Rules) run(in fileInput) *buffer {
+	buf := newBuffer(in.file, in.content)
 
-	switch kindOf(base, content) {
+	applyKindPass(buf, kindOf(fileMetaOf(in)))
+	patternPass(buf)
+	stableSortRecords(buf.records)
+
+	return buf
+}
+
+func applyKindPass(buf *buffer, kind fileKind) {
+	switch kind {
 	case kindYAML:
 		yamlPass(buf)
 	case kindDockerfile:
@@ -131,12 +159,13 @@ func (r Rules) run(file, content string) *buffer {
 		shellPass(buf)
 	case kindOther:
 	}
+}
 
-	patternPass(buf)
-
-	stableSortRecords(buf.records)
-
-	return buf
+func fileMetaOf(in fileInput) fileMeta {
+	return fileMeta{
+		base:    strings.ToLower(path.Base(strings.ReplaceAll(in.file, `\`, "/"))),
+		content: in.content,
+	}
 }
 
 type fileKind int
@@ -149,31 +178,68 @@ const (
 	kindShell
 )
 
-func kindOf(base, content string) fileKind {
+func kindOf(meta fileMeta) fileKind {
 	switch {
-	case strings.HasSuffix(base, ".yaml"), strings.HasSuffix(base, ".yml"), strings.HasSuffix(base, ".json"):
+	case isYAMLFile(meta):
 		return kindYAML
-	case base == "dockerfile", strings.HasPrefix(base, "dockerfile."), strings.HasSuffix(base, ".dockerfile"),
-		base == "containerfile", strings.HasPrefix(base, "containerfile."), strings.HasSuffix(base, ".containerfile"):
+	case isDockerfile(meta):
 		return kindDockerfile
-	case strings.HasSuffix(base, ".tfvars"), strings.HasSuffix(base, ".tf"), strings.HasSuffix(base, ".hcl"),
-		strings.HasSuffix(base, ".toml"), strings.HasSuffix(base, ".ini"), strings.HasSuffix(base, ".properties"),
-		strings.HasSuffix(base, ".ps1"):
+	case isVariablesFile(meta):
 		return kindVariables
-	case strings.HasSuffix(base, ".sh"), strings.HasSuffix(base, ".bash"), strings.HasSuffix(base, ".zsh"), strings.HasSuffix(base, ".ksh"),
-		base == ".env", strings.HasPrefix(base, ".env."), strings.HasSuffix(base, ".env"), base == ".envrc",
-		base == ".bashrc", base == ".zshrc", base == ".profile", strings.HasPrefix(content, "#!") && isShellShebang(content):
+	case isShellFile(meta):
 		return kindShell
 	}
 
 	return kindOther
 }
 
-func isShellShebang(content string) bool {
-	first, _, _ := strings.Cut(content, "\n")
+func isYAMLFile(meta fileMeta) bool {
+	return hasAnySuffix(meta, ".yaml", ".yml", ".json")
+}
+
+func isDockerfile(meta fileMeta) bool {
+	return meta.base == "dockerfile" || strings.HasPrefix(meta.base, "dockerfile.") ||
+		strings.HasSuffix(meta.base, ".dockerfile") || meta.base == "containerfile" ||
+		strings.HasPrefix(meta.base, "containerfile.") || strings.HasSuffix(meta.base, ".containerfile")
+}
+
+func isVariablesFile(meta fileMeta) bool {
+	return hasAnySuffix(meta, ".tfvars", ".tf", ".hcl", ".toml", ".ini", ".properties", ".ps1")
+}
+
+func isShellFile(meta fileMeta) bool {
+	if hasAnySuffix(meta, ".sh", ".bash", ".zsh", ".ksh", ".env") {
+		return true
+	}
+
+	switch meta.base {
+	case ".env", ".envrc", ".bashrc", ".zshrc", ".profile":
+		return true
+	}
+
+	return strings.HasPrefix(meta.base, ".env.") || isShellShebang(meta)
+}
+
+func hasAnySuffix(meta fileMeta, suffixes ...string) bool {
+	for _, suffix := range suffixes {
+		if strings.HasSuffix(meta.base, suffix) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isShellShebang(meta fileMeta) bool {
+	if !strings.HasPrefix(meta.content, "#!") {
+		return false
+	}
+
+	first, _, _ := strings.Cut(meta.content, "\n")
+	trimmed := strings.TrimSpace(first)
 
 	for _, shell := range []string{"sh", "bash", "zsh", "ksh", "dash", "ash"} {
-		if strings.HasSuffix(strings.TrimSpace(first), "/"+shell) || strings.HasSuffix(strings.TrimSpace(first), " "+shell) {
+		if strings.HasSuffix(trimmed, "/"+shell) || strings.HasSuffix(trimmed, " "+shell) {
 			return true
 		}
 	}

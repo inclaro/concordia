@@ -22,13 +22,17 @@ func pair(p *views.Projection, from, to string) []views.ProjectionRelationship {
 	return out
 }
 
+type elementPair struct {
+	from, to string
+}
+
 // assertPairCount checks the number of relationships from one element to another, and gives them.
-func assertPairCount(t *testing.T, p *views.Projection, from, to string, want int) []views.ProjectionRelationship {
+func assertPairCount(t *testing.T, p *views.Projection, ends elementPair, want int) []views.ProjectionRelationship {
 	t.Helper()
 
-	rels := pair(p, from, to)
+	rels := pair(p, ends.from, ends.to)
 	if len(rels) != want {
-		t.Errorf("%s -> %s = %+v, want %d relationship(s)", from, to, rels, want)
+		t.Errorf("%s -> %s = %+v, want %d relationship(s)", ends.from, ends.to, rels, want)
 	}
 
 	return rels
@@ -58,15 +62,15 @@ func TestObservedProjectionRollsUpByBindingAndContainment(t *testing.T) {
 	requireEq(t, "contract", got.Contract, views.ProjectionContract)
 
 	// web -> orders (twice: web1 -> ord1 and web2 -> handler, which rolls up to its container) merge into one.
-	for _, r := range assertPairCount(t, got, "web-ui", "orders-service", 1) {
+	for _, r := range assertPairCount(t, got, elementPair{"web-ui", "orders-service"}, 1) {
 		assertEq(t, "kind", r.Kind, "calls")
 	}
 
 	// The handler component calls the database: the relationship is between the containers.
-	assertPairCount(t, got, "orders-service", "payments-db", 1)
+	assertPairCount(t, got, elementPair{"orders-service", "payments-db"}, 1)
 
 	// ord1 -> ord2 is inside one container: no self edge.
-	assertPairCount(t, got, "orders-service", "orders-service", 0)
+	assertPairCount(t, got, elementPair{"orders-service", "orders-service"}, 0)
 
 	// Protocol, interface and context are explicit nulls here.
 	assertExplicitNulls(t, got.Relationships)
@@ -80,7 +84,7 @@ func TestObservedProjectionKeepsSelfEdgesWhenAsked(t *testing.T) {
 	view.Projection = &views.ProjectionRules{SelfEdges: "keep"}
 	got := observed(t, &view, codeEvidence(t, fns, edges, projectionBindings()))
 
-	assertPairCount(t, got, "orders-service", "orders-service", 1)
+	assertPairCount(t, got, elementPair{"orders-service", "orders-service"}, 1)
 }
 
 func TestObservedProjectionSeparateParallelEdges(t *testing.T) {
@@ -105,7 +109,7 @@ func TestObservedProjectionSeparateParallelEdges(t *testing.T) {
 
 	// With the default `merge`, the two calls that roll up to the same pair are one relationship per kind.
 	merged := containerView("payments-container")
-	assertPairCount(t, observed(t, &merged, codeEvidence(t, fns, edges, projectionBindings())), "web-ui", "orders-service", 2)
+	assertPairCount(t, observed(t, &merged, codeEvidence(t, fns, edges, projectionBindings())), elementPair{"web-ui", "orders-service"}, 2)
 }
 
 func TestObservedProjectionTwoCandidateElements(t *testing.T) {
@@ -133,7 +137,7 @@ func TestObservedProjectionTwoCandidateElements(t *testing.T) {
 	assertSliceEq(t, "ambiguous candidates", a.Candidates, []string{"orders-service", "payments-db"})
 
 	// No relationship of the ambiguous entity: web-ui still reaches orders-service through ord1 only.
-	assertPairCount(t, got, "web-ui", "payments-db", 0)
+	assertPairCount(t, got, elementPair{"web-ui", "payments-db"}, 0)
 }
 
 // assertUnbound checks the class of the unbound coverage of a projection and the elements that it touches.
@@ -234,13 +238,13 @@ func TestObservedProjectionMinimumConfidenceFilters(t *testing.T) {
 	low := observed(t, &view, codeEvidence(t, fns, edges, projectionBindings()))
 
 	// A heuristic edge does not pass the default minimum confidence.
-	assertPairCount(t, low, "payments-db", "web-ui", 0)
+	assertPairCount(t, low, elementPair{"payments-db", "web-ui"}, 0)
 
 	view.Comparison = &views.Comparison{MinimumConfidence: "heuristic"}
 	got := observed(t, &view, codeEvidence(t, fns, edges, projectionBindings()))
 
 	// The heuristic edge passes at the minimum confidence heuristic.
-	assertPairCount(t, got, "payments-db", "web-ui", 1)
+	assertPairCount(t, got, elementPair{"payments-db", "web-ui"}, 1)
 }
 
 func TestObservedProjectionOutsideTheScopeIsLeftOut(t *testing.T) {
@@ -253,6 +257,6 @@ func TestObservedProjectionOutsideTheScopeIsLeftOut(t *testing.T) {
 	got := observed(t, &view, codeEvidence(t, fns, edges, projectionBindings()))
 
 	// A relationship between two elements outside the scope is not in the projection; one that crosses it is.
-	assertPairCount(t, got, "orders-service", "payments-db", 0)
-	assertPairCount(t, got, "web-ui", "orders-service", 1)
+	assertPairCount(t, got, elementPair{"orders-service", "payments-db"}, 0)
+	assertPairCount(t, got, elementPair{"web-ui", "orders-service"}, 1)
 }

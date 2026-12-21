@@ -107,7 +107,7 @@ func TestLifecycleKeepsTheOriginalStatus(t *testing.T) {
 	ev := adr.EvidenceDecision{Status: "unknown", StatusText: "Ratified"}
 
 	mapped, _ := lc.Classify(ev.Status, ev.StatusText)
-	if mapped != "accepted" || ev.Status != "unknown" || ev.StatusText != "Ratified" {
+	if [3]string{mapped, ev.Status, ev.StatusText} != [3]string{"accepted", "unknown", "Ratified"} {
 		t.Errorf("mapped %q; original %q/%q must stay", mapped, ev.Status, ev.StatusText)
 	}
 }

@@ -111,7 +111,11 @@ func (c *TrustContract) TrustsBuilder(id string) bool {
 	}
 
 	for _, builder := range c.Builders {
-		if id == builder || (!strings.Contains(builder, "@") && strings.HasPrefix(id, builder+"@")) {
+		if id == builder {
+			return true
+		}
+
+		if !strings.Contains(builder, "@") && strings.HasPrefix(id, builder+"@") {
 			return true
 		}
 	}

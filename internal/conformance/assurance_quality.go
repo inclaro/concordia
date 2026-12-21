@@ -453,16 +453,28 @@ func scenarioRule(
 // relatedOfScenario lists the assessments that decided a reviewed scenario and the decisions that its links name
 // but that are not active, so that the finding shows what to look at.
 func relatedOfScenario(out *qualityOutcome, links []quality.Link) []RelatedRef {
+	related := assessmentRelatedRefs(out.evidence)
+
+	return append(related, inactiveDecisionRefs(links, out.scenario.ID)...)
+}
+
+func assessmentRelatedRefs(items []QualityEvidence) []RelatedRef {
 	var related []RelatedRef
 
-	for _, ev := range out.evidence {
+	for _, ev := range items {
 		if ev.Kind == evidenceAssessment {
 			related = append(related, RelatedRef{Kind: evidenceAssessment, ID: ev.Ref})
 		}
 	}
 
+	return related
+}
+
+func inactiveDecisionRefs(links []quality.Link, scenarioID string) []RelatedRef {
+	var related []RelatedRef
+
 	for i := range links {
-		if isInactiveDecisionLinkOf(&links[i], out.scenario.ID) {
+		if isInactiveDecisionLinkOf(&links[i], scenarioID) {
 			related = append(related, RelatedRef{Kind: "decision", ID: links[i].Canonical})
 		}
 	}

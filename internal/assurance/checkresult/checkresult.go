@@ -59,7 +59,8 @@ func Parse(st *statement.Statement) (Result, error) {
 
 	result.Missing = fields.Missing(required)
 
-	if !fields.Has("time") && (!fields.Has("window.start") || !fields.Has("window.end")) {
+	hasWindow := fields.Has("window.start") && fields.Has("window.end")
+	if !fields.Has("time") && !hasWindow {
 		result.Missing = append(result.Missing, "time")
 	}
 

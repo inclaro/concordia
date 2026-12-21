@@ -35,8 +35,12 @@ func newExportCmd(host *Host) *cobra.Command {
 		}),
 	}
 	cmd.Flags().BoolVar(&opts.IncludeGraph, "include-graph", false, "add the observed nodes and edges of the run")
-	addChoiceFlag(cmd, false, &opts.Snippets, "include-source-snippets", "add source lines around live violations",
-		export.SnippetsNone, export.SnippetsViolations)
+	addChoiceFlag(cmd, choiceFlag{
+		target:  &opts.Snippets,
+		name:    "include-source-snippets",
+		usage:   "add source lines around live violations",
+		choices: []string{export.SnippetsNone, export.SnippetsViolations},
+	})
 	cmd.Flags().BoolVar(&opts.Sign, "sign", false, "sign the bundle with cosign")
 	cmd.Flags().StringVar(&opts.SignKey, "sign-key", "", "cosign key reference (default: keyless signing)")
 
@@ -77,7 +81,7 @@ func exportSign(ctx context.Context, job *exportJob, cosignExe, out string) erro
 		return nil
 	}
 
-	sig, err := cosign.SignBlob(ctx, cosignExe, out, job.opts.SignKey)
+	sig, err := cosign.SignBlob(ctx, &cosign.SignRequest{Cosign: cosignExe, Blob: out, Key: job.opts.SignKey})
 	if err != nil {
 		return err
 	}
@@ -307,8 +311,11 @@ const (
 
 // verifyBundleSignature verifies the sigstore bundle beside the exported bundle.
 func verifyBundleSignature(ctx context.Context, cosignExe, path string, opts *exportVerifyOptions) error {
-	err := cosign.VerifyBlob(ctx, cosignExe, path, cosign.BundlePath(path), cosign.VerifyOptions{
-		Key: opts.key, Identity: opts.identity, Issuer: opts.issuer, TrustedRoot: opts.trustedRoot,
+	err := cosign.VerifyBlob(ctx, &cosign.VerifyBlobRequest{
+		Cosign: cosignExe, Blob: path, Bundle: cosign.BundlePath(path),
+		Options: cosign.VerifyOptions{
+			Key: opts.key, Identity: opts.identity, Issuer: opts.issuer, TrustedRoot: opts.trustedRoot,
+		},
 	})
 
 	var failure *cosign.VerifyError

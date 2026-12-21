@@ -1,7 +1,6 @@
 package render_test
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/render"
-	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -20,10 +18,7 @@ func TestReleaseNameThatLooksLikeAFlagIsRefused(t *testing.T) {
 	bad := helmSource("production", "helm-shop/chart")
 	bad.Release = "--post-renderer=evil"
 
-	res, err := render.Render(context.Background(), fakeOptions(t, fixtures(t), bad, minimalManifest, forbidden(t)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := mustRender(t, fakeOptions(t, fakeRenderSpec{root: fixtures(t), src: bad, body: minimalManifest, run: forbidden(t)}))
 
 	if res.Coverage != assurance.CoverageFailed || !reflect.DeepEqual(gapKinds(res), []string{render.GapInvalidSource}) {
 		t.Errorf("coverage %s, gaps %v", res.Coverage, gapKinds(res))
@@ -43,11 +38,7 @@ func TestValuesSymlinkIsRefusedByRender(t *testing.T) {
 	}
 
 	src := &workspace.RenderSource{Environment: "production", Tool: "helm", Path: "chart", ValuesFiles: []string{"values.yaml"}}
-
-	res, err := render.Render(context.Background(), fakeOptions(t, root, src, minimalManifest, forbidden(t)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := mustRender(t, fakeOptions(t, fakeRenderSpec{root: root, src: src, body: minimalManifest, run: forbidden(t)}))
 
 	if res.Coverage != assurance.CoverageFailed || !reflect.DeepEqual(gapKinds(res), []string{render.GapSymlink}) {
 		t.Errorf("coverage %s, gaps %+v", res.Coverage, res.Gaps)
@@ -63,27 +54,25 @@ func TestValuesSymlinkIsRefusedByRender(t *testing.T) {
 func TestRealHelmReadsNothingOutsideTheChart(t *testing.T) {
 	t.Parallel()
 
-	exe := realTool(t, "helm")
-	if exe == "" {
-		t.Skip("helm is not installed")
-	}
-
-	id, err := renderer.Identify(context.Background(), nil, "helm", exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	exe, id := requireRealHelm(t)
 	run := &recorder{}
 
-	res, err := render.Render(context.Background(), &render.Options{
+	res := mustRender(t, &render.Options{
 		Root:   filepath.Join(fixtures(t), "helm-hostile"),
 		Source: workspace.RenderSource{Environment: "production", Tool: "helm", Path: "reader", Release: "reader"},
 		Pins:   render.Pins{"helm": {Version: id.Version, SHA256: id.SHA256}},
 		Locate: locator(map[string]string{"helm": exe}), Run: run.run,
 	})
-	if err != nil {
-		t.Fatal(err)
+
+	assertNoOutsideDataLeaked(t, res)
+
+	if len(run.renders()) != 1 {
+		t.Errorf("renders = %v", run.renders())
 	}
+}
+
+func assertNoOutsideDataLeaked(t *testing.T, res *render.Result) {
+	t.Helper()
 
 	data, err := os.ReadFile(filepath.Join(fixtures(t), "helm-hostile", "outside.txt"))
 	if err != nil {
@@ -91,8 +80,8 @@ func TestRealHelmReadsNothingOutsideTheChart(t *testing.T) {
 	}
 
 	canary := strings.TrimSpace(string(data))
-
 	serialized := string(mustJSON(t, res.Resources)) + string(mustJSON(t, res.Diagnostics))
+
 	if strings.Contains(serialized, canary) {
 		t.Errorf("data from outside the chart is in the result")
 	}
@@ -104,9 +93,5 @@ func TestRealHelmReadsNothingOutsideTheChart(t *testing.T) {
 
 	if res.Coverage == assurance.CoverageComplete && len(res.Gaps) > 0 {
 		t.Errorf("a gap with complete coverage: %+v", res.Gaps)
-	}
-
-	if len(run.renders()) != 1 {
-		t.Errorf("renders = %v", run.renders())
 	}
 }

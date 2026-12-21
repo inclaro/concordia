@@ -49,7 +49,7 @@ func newExplainCmd(host *Host) *cobra.Command {
 	cmd.Flags().StringVar(&opts.finding, "finding", "", "explain one finding (full fingerprint or unique hex prefix)")
 	cmd.Flags().BoolVar(&opts.source, "source", false, "show 2 lines of source before and after each location (read from the working tree)")
 	cmd.Flags().StringVar(&opts.results, "results", "", "results file (default: the JSON output of the workspace)")
-	addChoiceFlag(cmd, false, &opts.path, "path", "evidence paths to show", pathShortest, pathAll)
+	addChoiceFlag(cmd, choiceFlag{target: &opts.path, name: "path", usage: "evidence paths to show", choices: []string{pathShortest, pathAll}})
 
 	return cmd
 }

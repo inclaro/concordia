@@ -112,8 +112,15 @@ func wantDiag(t *testing.T, err error, code, part string) *diag.Error {
 	return failure
 }
 
+// textEdit describes a single substring replacement inside one file of a fixture tree.
+type textEdit struct {
+	file string
+	old  string
+	repl string
+}
+
 // edit replaces old with repl in one file of the tree and fails when old is not there.
-func edit(t *testing.T, files map[string]string, file, old, repl string) map[string]string {
+func edit(t *testing.T, files map[string]string, change textEdit) map[string]string {
 	t.Helper()
 
 	out := map[string]string{}
@@ -121,11 +128,11 @@ func edit(t *testing.T, files map[string]string, file, old, repl string) map[str
 		out[k] = v
 	}
 
-	if !strings.Contains(out[file], old) {
-		t.Fatalf("%s does not contain %q", file, old)
+	if !strings.Contains(out[change.file], change.old) {
+		t.Fatalf("%s does not contain %q", change.file, change.old)
 	}
 
-	out[file] = strings.Replace(out[file], old, repl, 1)
+	out[change.file] = strings.Replace(out[change.file], change.old, change.repl, 1)
 
 	return out
 }

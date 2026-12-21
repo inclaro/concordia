@@ -135,13 +135,28 @@ func ComputePredicateCoverage(input *PredicateInput) []PredicateCoverage {
 	return out
 }
 
+// predicateTarget identifies a predicate evaluated in a coverage scope.
+type predicateTarget struct {
+	name  string
+	scope CoverageScope
+}
+
+func (t predicateTarget) isEnvironmentOccurrence() bool {
+	return t.name == FamilyContainerOccurrenceVersions && t.scope.Environment != ""
+}
+
+type familyLookup struct {
+	state    FamilyState
+	declared bool
+}
+
 // recordsOf gives the records of one family: one for each project, and for an
 // environment predicate one for each environment.
 func (b *recordBuilder) recordsOf(name string) []PredicateCoverage {
 	out := make([]PredicateCoverage, 0, len(b.in.Projects)+len(b.in.Environments))
 
 	for _, p := range b.in.Projects {
-		out = append(out, b.record(name, CoverageScope{Project: p.Name}))
+		out = append(out, b.record(predicateTarget{name: name, scope: CoverageScope{Project: p.Name}}))
 	}
 
 	if !isEnvironmentPredicate(name) {
@@ -149,7 +164,7 @@ func (b *recordBuilder) recordsOf(name string) []PredicateCoverage {
 	}
 
 	for _, e := range b.in.Environments {
-		out = append(out, b.record(name, CoverageScope{Environment: e.ID}))
+		out = append(out, b.record(predicateTarget{name: name, scope: CoverageScope{Environment: e.ID}}))
 	}
 
 	return out
@@ -189,21 +204,21 @@ func (b *recordBuilder) gapsFor(scope CoverageScope) []CoverageGap {
 }
 
 // baseStatus gives the status that the family support gives, with its reasons.
-func baseStatus(state *FamilyState, declared bool) (status CoverageStatus, reasons []string) {
-	if len(state.MissingProperties) > 0 {
-		reasons = append(reasons, reasonPropertyMissing+strings.Join(state.MissingProperties, ", "))
+func (f *familyLookup) baseStatus() (status CoverageStatus, reasons []string) {
+	if len(f.state.MissingProperties) > 0 {
+		reasons = append(reasons, reasonPropertyMissing+strings.Join(f.state.MissingProperties, ", "))
 	}
 
-	if state.NotPresent {
+	if f.state.NotPresent {
 		reasons = append(reasons, ReasonNoNativeEdges)
 	}
 
 	switch {
-	case !declared:
+	case !f.declared:
 		return CoverageUnknown, append(reasons, ReasonFamilyNotDeclared)
-	case state.Level == SupportUnsupported:
+	case f.state.Level == SupportUnsupported:
 		return CoverageUnsupported, append(reasons, ReasonFamilyUnsupported)
-	case state.Level == SupportPartial:
+	case f.state.Level == SupportPartial:
 		return CoveragePartial, reasons
 	default:
 		return CoverageComplete, reasons
@@ -229,11 +244,6 @@ func groupGapsByLossMode(gaps []CoverageGap, predicate string, state *FamilyStat
 	return modes, unresolved
 }
 
-// isEnvironmentOccurrence says whether a record is the one of the occurrence predicate in an environment.
-func isEnvironmentOccurrence(predicate string, scope CoverageScope) bool {
-	return predicate == FamilyContainerOccurrenceVersions && scope.Environment != ""
-}
-
 // isCrossChecked says whether the manifest cross-check ran over the sources of an environment.
 func isCrossChecked(env *EnvironmentScope) bool {
 	return env != nil && env.CrossChecked
@@ -241,26 +251,26 @@ func isCrossChecked(env *EnvironmentScope) bool {
 
 // crossCheckClears says whether the cross-check proves the occurrence predicate complete for an environment:
 // every container of every workload that it read has an occurrence, and the sources are readable and indexed.
-func (b *recordBuilder) crossCheckClears(predicate string, scope CoverageScope, modes map[string][]CoverageGap) bool {
-	if !isEnvironmentOccurrence(predicate, scope) || len(modes) > 0 {
+func (b *recordBuilder) crossCheckClears(target predicateTarget, modes map[string][]CoverageGap) bool {
+	if !target.isEnvironmentOccurrence() || len(modes) > 0 {
 		return false
 	}
 
-	return isCrossChecked(b.envOf[scope.Environment])
+	return isCrossChecked(b.envOf[target.scope.Environment])
 }
 
 // lossModesOf gives the loss modes of a predicate in a scope: the gaps that apply, grouped by loss mode (each
 // group sorted and without duplicates), and the loss modes that the profile states for a partial family as a
 // whole (no gap). It also gives the number of gaps.
-func (b *recordBuilder) lossModesOf(predicate string, scope CoverageScope, state *FamilyState, declared bool) (modes map[string][]CoverageGap, unresolved int) {
-	modes, unresolved = groupGapsByLossMode(b.gapsFor(scope), predicate, state)
+func (b *recordBuilder) lossModesOf(target predicateTarget, family *familyLookup) (modes map[string][]CoverageGap, unresolved int) {
+	modes, unresolved = groupGapsByLossMode(b.gapsFor(target.scope), target.name, &family.state)
 
-	if b.crossCheckClears(predicate, scope, modes) {
+	if b.crossCheckClears(target, modes) {
 		return modes, 0
 	}
 
-	if declared && state.Level == SupportPartial {
-		for _, m := range state.LossModes {
+	if family.declared && family.state.Level == SupportPartial {
+		for _, m := range family.state.LossModes {
 			if _, ok := modes[m]; !ok {
 				modes[m] = nil
 			}
@@ -271,21 +281,21 @@ func (b *recordBuilder) lossModesOf(predicate string, scope CoverageScope, state
 }
 
 // renderedFor gives the rendered record of the environment of a scope when it can cure a loss mode of the predicate.
-func (b *recordBuilder) renderedFor(predicate string, scope CoverageScope) *RenderedRecord {
-	if scope.Environment == "" || len(renderingCures(predicate)) == 0 {
+func (b *recordBuilder) renderedFor(target predicateTarget) *RenderedRecord {
+	if target.scope.Environment == "" || len(renderingCures(target.name)) == 0 {
 		return nil
 	}
 
-	return b.renderedOf(scope.Environment)
+	return b.renderedOf(target.scope.Environment)
 }
 
-func (b *recordBuilder) record(predicate string, scope CoverageScope) PredicateCoverage {
-	rec := b.recordAt(predicate, scope, true)
+func (b *recordBuilder) record(target predicateTarget) PredicateCoverage {
+	rec := b.recordAt(target, true)
 
 	// Beside a rendered record, the record shows both levels: the provider alone, and the rendering. The predicate is
 	// complete if either is.
-	if rendered := b.renderedFor(predicate, scope); rendered != nil {
-		provider := b.recordAt(predicate, scope, false)
+	if rendered := b.renderedFor(target); rendered != nil {
+		provider := b.recordAt(target, false)
 		rec.Levels = []LevelRecord{{Level: LevelDeclared, Status: provider.Status}, {Level: LevelRenderedOrEvaluated, Status: rendered.Status}}
 	}
 
@@ -294,12 +304,12 @@ func (b *recordBuilder) record(predicate string, scope CoverageScope) PredicateC
 
 // lossModesCured says whether a partial family has no loss mode left in a scope: the cross-check cleared them in
 // an environment, or the rendered occurrences cured the only ones.
-func lossModesCured(predicate string, scope CoverageScope, modes map[string][]CoverageGap, resolved []LossMode) bool {
+func lossModesCured(target predicateTarget, modes map[string][]CoverageGap, resolved []LossMode) bool {
 	if len(modes) > 0 {
 		return false
 	}
 
-	return isEnvironmentOccurrence(predicate, scope) || len(resolved) > 0
+	return target.isEnvironmentOccurrence() || len(resolved) > 0
 }
 
 // recordDraft is a predicate coverage record under construction: it lowers its
@@ -366,26 +376,27 @@ func (d *recordDraft) finish(resolved []LossMode) PredicateCoverage {
 	return d.PredicateCoverage
 }
 
-func (b *recordBuilder) recordAt(predicate string, scope CoverageScope, useRendered bool) PredicateCoverage {
+func (b *recordBuilder) recordAt(target predicateTarget, useRendered bool) PredicateCoverage {
 	// A placement fact exists exactly when its workload manifest is read, so the record of `placed-in` in an
 	// environment is the record of the workload set, when the profile declares both.
-	if b.followsWorkloadSet(predicate, scope) {
-		rec := b.record(FamilyDeploymentWorkloadSet, scope)
-		rec.Predicate = predicate
+	if b.followsWorkloadSet(target) {
+		rec := b.record(predicateTarget{name: FamilyDeploymentWorkloadSet, scope: target.scope})
+		rec.Predicate = target.name
 
 		return rec
 	}
 
-	state, declared := b.families[predicate]
-	status, baseReasons := baseStatus(&state, declared)
-	modes, unresolved := b.lossModesOf(predicate, scope, &state, declared)
+	state, declared := b.families[target.name]
+	family := familyLookup{state: state, declared: declared}
+	status, baseReasons := family.baseStatus()
+	modes, unresolved := b.lossModesOf(target, &family)
 
 	var resolved []LossMode
-	if useRendered && scope.Environment != "" {
-		resolved, unresolved = b.resolveByRendering(predicate, scope.Environment, modes)
+	if useRendered && target.scope.Environment != "" {
+		resolved, unresolved = b.resolveByRendering(target.name, target.scope.Environment, modes)
 	}
 
-	draft := newRecordDraft(predicate, scope, status, unresolved)
+	draft := newRecordDraft(target.name, target.scope, status, unresolved)
 
 	for _, r := range baseReasons {
 		draft.reason(r)
@@ -393,12 +404,12 @@ func (b *recordBuilder) recordAt(predicate string, scope CoverageScope, useRende
 
 	// A partial family whose loss modes the cross-check cleared in this scope, or whose only loss modes the
 	// rendered occurrences cured, is complete.
-	if status == CoveragePartial && lossModesCured(predicate, scope, modes, resolved) {
+	if status == CoveragePartial && lossModesCured(target, modes, resolved) {
 		draft.Status = CoverageComplete
 	}
 
-	draft.setLossModes(modes, &state)
-	b.applyScopeState(draft, scope, &state)
+	draft.setLossModes(modes, &family.state)
+	b.applyScopeState(draft, target.scope, &family.state)
 
 	return draft.finish(resolved)
 }
@@ -413,12 +424,12 @@ func (b *recordBuilder) applyScopeState(draft *recordDraft, scope CoverageScope,
 	}
 
 	if scope.Environment != "" {
-		b.applyEnvironmentState(draft, scope.Environment, projects, state)
+		b.applyEnvironmentState(draft, projects, state)
 
 		return
 	}
 
-	b.applyProjectState(draft, scope.Project)
+	b.applyProjectState(draft)
 }
 
 // lowerForFailures lowers the status to `failed` for each project whose query failed.
@@ -436,12 +447,12 @@ func hasCrossCheckLossMode(state *FamilyState) bool {
 }
 
 // applyEnvironmentState lowers the status of an environment record for an unavailable index result and a cross-check that did not run.
-func (b *recordBuilder) applyEnvironmentState(draft *recordDraft, environment string, projects []string, state *FamilyState) {
+func (b *recordBuilder) applyEnvironmentState(draft *recordDraft, projects []string, state *FamilyState) {
 	if slices.ContainsFunc(projects, func(p string) bool { return b.indexOf[p] == nil }) {
 		draft.lowerWith(CoverageUnknown, ReasonIndexUnavailable)
 	}
 
-	env := b.envOf[environment]
+	env := b.envOf[draft.Scope.Environment]
 	if draft.Predicate == FamilyDeploymentWorkloadSet {
 		b.workloadSetState(env, draft)
 
@@ -456,22 +467,22 @@ func (b *recordBuilder) applyEnvironmentState(draft *recordDraft, environment st
 }
 
 // applyProjectState lowers the status of a project record for an unavailable index result and unindexed Dockerfiles.
-func (b *recordBuilder) applyProjectState(draft *recordDraft, project string) {
+func (b *recordBuilder) applyProjectState(draft *recordDraft) {
 	switch draft.Predicate {
 	case FamilyIndexResult:
-		if b.indexOf[project] == nil {
+		if b.indexOf[draft.Scope.Project] == nil {
 			draft.lowerWith(CoverageUnknown, ReasonIndexUnavailable)
 		}
 	case FamilyDockerfileSet:
-		b.dockerfileSetState(project, draft)
+		b.dockerfileSetState(draft)
 	}
 }
 
 // followsWorkloadSet says whether the record of a predicate in a scope is the one of the workload set: the
 // predicate is `placed-in` in an environment, and the profile declares `placed-in` and `deployment-workload-set`
 // as supported families.
-func (b *recordBuilder) followsWorkloadSet(predicate string, scope CoverageScope) bool {
-	if predicate != string(KindPlacedIn) || scope.Environment == "" {
+func (b *recordBuilder) followsWorkloadSet(target predicateTarget) bool {
+	if target.name != string(KindPlacedIn) || target.scope.Environment == "" {
 		return false
 	}
 
@@ -491,7 +502,7 @@ func documentExplained(doc *WorkloadDocument, explained []CoverageGap) bool {
 		return true
 	}
 
-	return slices.ContainsFunc(explained, func(g CoverageGap) bool { return explainsDocument(&g, doc.Path) })
+	return slices.ContainsFunc(explained, func(g CoverageGap) bool { return explainsDocument(&g, doc) })
 }
 
 // workloadSetState lowers the workload set of an environment to `unknown` for the reasons that say that
@@ -519,13 +530,13 @@ func (b *recordBuilder) workloadSetState(env *EnvironmentScope, draft *recordDra
 	}
 }
 
-// explainsDocument says whether a gap is the reason that the provider has no node for the manifest at path.
-func explainsDocument(gap *CoverageGap, file string) bool {
+// explainsDocument says whether a gap is the reason that the provider has no node for the manifest doc.
+func explainsDocument(gap *CoverageGap, doc *WorkloadDocument) bool {
 	switch gap.Reason {
 	case LossDefaultExcludedDirectory:
-		return strings.HasSuffix(gap.Path, "/") && strings.HasPrefix(file, gap.Path)
+		return strings.HasSuffix(gap.Path, "/") && strings.HasPrefix(doc.Path, gap.Path)
 	case LossParsePartial:
-		return gap.Path == file
+		return gap.Path == doc.Path
 	default:
 		return false
 	}
@@ -533,7 +544,8 @@ func explainsDocument(gap *CoverageGap, file string) bool {
 
 // dockerfileSetState lowers the Dockerfile set of a project to `unknown` for an unavailable index result and for a
 // Dockerfile that the graph does not have.
-func (b *recordBuilder) dockerfileSetState(project string, draft *recordDraft) {
+func (b *recordBuilder) dockerfileSetState(draft *recordDraft) {
+	project := draft.Scope.Project
 	if b.indexOf[project] == nil {
 		draft.lowerWith(CoverageUnknown, ReasonIndexUnavailable)
 	}

@@ -89,52 +89,124 @@ func OutputPath(statementDigest string) string {
 	return "assurance/statements/" + strings.TrimPrefix(statementDigest, digest.Prefix) + ".json"
 }
 
+type jsonPath string
+
+func (p jsonPath) join(key string) jsonPath {
+	if p == "" {
+		return jsonPath(key)
+	}
+
+	return p + "." + jsonPath(key)
+}
+
+func (p jsonPath) index(i int) jsonPath {
+	return p + "[" + jsonPath(strconv.Itoa(i)) + "]"
+}
+
+func (p jsonPath) lastKey() string {
+	path := string(p)
+	if i := strings.LastIndex(path, "."); i >= 0 {
+		path = path[i+1:]
+	}
+
+	if i := strings.Index(path, "["); i >= 0 {
+		path = path[:i]
+	}
+
+	return path
+}
+
+type fieldTarget struct {
+	name string
+	path jsonPath
+}
+
+type persister struct {
+	output     string
+	rules      redact.Rules
+	redactions []redact.Record
+}
+
+func (p *persister) record(rec redact.Record) {
+	rec.Output = p.output
+	p.redactions = append(p.redactions, rec)
+}
+
 // Persist filters the statement to the declared fields of its predicate type and redacts the strings that remain.
 // A predicate type that has no contract keeps no predicate field and records the removal of the whole predicate.
 func Persist(loaded *Loaded, rules redact.Rules) (Persisted, error) {
-	output := OutputPath(loaded.Digest)
+	runner := persister{
+		output:     OutputPath(loaded.Digest),
+		rules:      rules,
+		redactions: []redact.Record{},
+	}
+
 	persisted := Persisted{
 		Digest:        loaded.Digest,
 		PredicateType: loaded.Statement.PredicateType,
-		Redactions:    []redact.Record{},
-	}
-
-	record := func(rec redact.Record) {
-		rec.Output = output
-		persisted.Redactions = append(persisted.Redactions, rec)
-	}
-
-	for i, subject := range loaded.Statement.Subject {
-		clean := Subject{Digest: map[string]string{}}
-		clean.Name = redactText(rules, "subject.name", subject.Name, subjectPath(i, "name"), record)
-
-		for alg, value := range subject.Digest {
-			clean.Digest[alg] = redactText(rules, fieldDigest, value, subjectPath(i, "digest."+alg), record)
-		}
-
-		persisted.Subject = append(persisted.Subject, clean)
+		Subject:       runner.redactSubjects(loaded.Statement.Subject),
 	}
 
 	wanted, known := persistedShapes[loaded.Statement.PredicateType]
 	if !known {
-		if len(loaded.Statement.Predicate) > 0 {
-			record(redact.Record{Property: "predicate", Class: redact.ClassOutsideContract})
-		}
+		runner.recordUnknownPredicate(loaded.Statement.Predicate)
+		persisted.Redactions = runner.redactions
 
 		return persisted, nil
 	}
 
-	var predicate any
-	if err := json.Unmarshal(loaded.Statement.Predicate, &predicate); err != nil {
-		return Persisted{}, fmt.Errorf("persist %s: %w", loaded.Path, err)
+	filtered, err := runner.filterPredicate(loaded, wanted)
+	if err != nil {
+		return Persisted{}, err
 	}
 
-	filtered, _ := filter(predicate, wanted, "", rules, record).(map[string]any)
 	persisted.Predicate = filtered
 
-	sortRecords(persisted.Redactions)
+	sortRecords(runner.redactions)
+	persisted.Redactions = runner.redactions
 
 	return persisted, nil
+}
+
+func (p *persister) recordUnknownPredicate(raw json.RawMessage) {
+	if len(raw) > 0 {
+		p.record(redact.Record{Property: "predicate", Class: redact.ClassOutsideContract})
+	}
+}
+
+func (p *persister) filterPredicate(loaded *Loaded, wanted shape) (map[string]any, error) {
+	var predicate any
+	if err := json.Unmarshal(loaded.Statement.Predicate, &predicate); err != nil {
+		return nil, fmt.Errorf("persist %s: %w", loaded.Path, err)
+	}
+
+	filtered, _ := p.filter(predicate, wanted, "").(map[string]any)
+
+	return filtered, nil
+}
+
+func (p *persister) redactSubjects(subjects []Subject) []Subject {
+	out := make([]Subject, 0, len(subjects))
+
+	for i, subject := range subjects {
+		out = append(out, p.redactSubject(i, subject))
+	}
+
+	return out
+}
+
+func (p *persister) redactSubject(index int, subject Subject) Subject {
+	clean := Subject{
+		Name:   p.redactText(fieldTarget{name: "subject.name", path: subjectPath(index, "name")}, subject.Name),
+		Digest: make(map[string]string, len(subject.Digest)),
+	}
+
+	for alg, value := range subject.Digest {
+		target := fieldTarget{name: fieldDigest, path: subjectPath(index, "digest."+alg)}
+		clean.Digest[alg] = p.redactText(target, value)
+	}
+
+	return clean
 }
 
 // JSON gives the canonical JSON text of the persisted statement.
@@ -147,72 +219,80 @@ func (persisted *Persisted) JSON() ([]byte, error) {
 	return data, nil
 }
 
-func subjectPath(index int, field string) string {
-	return "subject[" + strconv.Itoa(index) + "]." + field
+func subjectPath(index int, field string) jsonPath {
+	return jsonPath("subject[" + strconv.Itoa(index) + "]." + field)
 }
 
 // filter keeps the fields of value that the shape declares. A removed field is recorded at its path.
-func filter(value any, wanted shape, path string, rules redact.Rules, record func(redact.Record)) any {
+func (p *persister) filter(value any, wanted shape, path jsonPath) any {
 	switch typed := value.(type) {
 	case map[string]any:
-		if wanted.keep {
-			return redactTree(typed, path, rules, record)
-		}
-
-		out := make(map[string]any, len(typed))
-
-		for _, key := range sortedKeys(typed) {
-			sub, ok := wanted.fields[key]
-			child := joinPath(path, key)
-
-			if !ok {
-				record(redact.Record{Property: child, Class: redact.ClassOutsideContract})
-
-				continue
-			}
-
-			out[key] = filter(typed[key], sub, child, rules, record)
-		}
-
-		return out
+		return p.filterObject(typed, wanted, path)
 	case []any:
-		out := make([]any, len(typed))
-		for i, element := range typed {
-			out[i] = filter(element, wanted, path+"["+strconv.Itoa(i)+"]", rules, record)
-		}
-
-		return out
+		return p.filterSlice(typed, wanted, path)
 	case string:
-		return redactText(rules, lastKey(path), typed, path, record)
+		return p.redactText(fieldTarget{name: path.lastKey(), path: path}, typed)
 	}
 
 	return value
 }
 
-// redactTree redacts the strings of a kept subtree.
-func redactTree(tree map[string]any, path string, rules redact.Rules, record func(redact.Record)) map[string]any {
-	out := make(map[string]any, len(tree))
+func (p *persister) filterObject(obj map[string]any, wanted shape, path jsonPath) map[string]any {
+	if wanted.keep {
+		return p.redactTree(obj, path)
+	}
 
-	for _, key := range sortedKeys(tree) {
-		out[key] = redactValue(tree[key], key, joinPath(path, key), rules, record)
+	out := make(map[string]any, len(obj))
+
+	for _, key := range sortedKeys(obj) {
+		sub, ok := wanted.fields[key]
+		child := path.join(key)
+
+		if !ok {
+			p.record(redact.Record{Property: string(child), Class: redact.ClassOutsideContract})
+
+			continue
+		}
+
+		out[key] = p.filter(obj[key], sub, child)
 	}
 
 	return out
 }
 
-func redactValue(value any, name, path string, rules redact.Rules, record func(redact.Record)) any {
+func (p *persister) filterSlice(items []any, wanted shape, path jsonPath) []any {
+	out := make([]any, len(items))
+	for i, element := range items {
+		out[i] = p.filter(element, wanted, path.index(i))
+	}
+
+	return out
+}
+
+// redactTree redacts the strings of a kept subtree.
+func (p *persister) redactTree(tree map[string]any, path jsonPath) map[string]any {
+	out := make(map[string]any, len(tree))
+
+	for _, key := range sortedKeys(tree) {
+		out[key] = p.redactValue(tree[key], fieldTarget{name: key, path: path.join(key)})
+	}
+
+	return out
+}
+
+func (p *persister) redactValue(value any, target fieldTarget) any {
 	switch typed := value.(type) {
 	case map[string]any:
-		return redactTree(typed, path, rules, record)
+		return p.redactTree(typed, target.path)
 	case []any:
 		out := make([]any, len(typed))
 		for i, element := range typed {
-			out[i] = redactValue(element, name, path+"["+strconv.Itoa(i)+"]", rules, record)
+			out[i] = p.redactValue(element, fieldTarget{name: target.name, path: target.path.index(i)})
 		}
 
 		return out
 	case string:
-		return redactText(rules, name, typed, path, record)
+		return p.redactText(target, typed)
 	}
 
 	return value
@@ -220,34 +300,14 @@ func redactValue(value any, name, path string, rules redact.Rules, record func(r
 
 // redactText redacts one string. The record names the path in the statement, not the property name that the rule
 // matched on.
-func redactText(rules redact.Rules, name, text, path string, record func(redact.Record)) string {
-	cleaned, records := rules.RedactValue(name, text)
+func (p *persister) redactText(target fieldTarget, text string) string {
+	cleaned, records := p.rules.RedactValue(target.name, text)
 	for _, rec := range records {
-		rec.Property = path
-		record(rec)
+		rec.Property = string(target.path)
+		p.record(rec)
 	}
 
 	return cleaned
-}
-
-func joinPath(path, key string) string {
-	if path == "" {
-		return key
-	}
-
-	return path + "." + key
-}
-
-func lastKey(path string) string {
-	if i := strings.LastIndex(path, "."); i >= 0 {
-		path = path[i+1:]
-	}
-
-	if i := strings.Index(path, "["); i >= 0 {
-		path = path[:i]
-	}
-
-	return path
 }
 
 func sortedKeys(m map[string]any) []string {

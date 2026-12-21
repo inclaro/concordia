@@ -439,13 +439,18 @@ func (e *evaluator) recordIDsOf(id string, version int) map[string]bool {
 		}
 	}
 
+	e.addMatchingRevocationIDs(ids)
+
+	return ids
+}
+
+// addMatchingRevocationIDs records the ids of revocations whose target approval is in ids.
+func (e *evaluator) addMatchingRevocationIDs(ids map[string]bool) {
 	for _, rv := range e.set.Revocations {
 		if ids[rv.Approval.ID] {
 			ids[rv.ID] = true
 		}
 	}
-
-	return ids
 }
 
 // unjudgedResult reports whether a verification result is one that could not be judged.

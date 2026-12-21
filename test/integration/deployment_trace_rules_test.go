@@ -179,6 +179,16 @@ func trcVerifyLines(stdout string) map[string]string {
 	return lines
 }
 
+func assertTrcLineParts(t *testing.T, id, line string, parts []string) {
+	t.Helper()
+
+	for _, part := range parts {
+		if !strings.Contains(line, part) {
+			t.Errorf("%s line lacks %q: %s", id, part, line)
+		}
+	}
+}
+
 func assertTrcDeclaredLines(t *testing.T, lines map[string]string, stdout string) {
 	t.Helper()
 
@@ -190,11 +200,7 @@ func assertTrcDeclaredLines(t *testing.T, lines map[string]string, stdout string
 			continue
 		}
 
-		for _, part := range parts {
-			if !strings.Contains(line, part) {
-				t.Errorf("%s line lacks %q: %s", id, part, line)
-			}
-		}
+		assertTrcLineParts(t, id, line, parts)
 	}
 }
 

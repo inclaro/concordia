@@ -1,6 +1,7 @@
 package workspace_test
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -8,6 +9,17 @@ import (
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/workspace"
 )
+
+func failure(t *testing.T, err error) *diag.Error {
+	t.Helper()
+
+	var de *diag.Error
+	if !errors.As(err, &de) {
+		t.Fatalf("expected a *diag.Error, got %v", err)
+	}
+
+	return de
+}
 
 // mustLoadWorkspace loads workspace text under profile and fails the test when the load fails.
 func mustLoadWorkspace(t *testing.T, yaml, profile string) *workspace.Workspace {
@@ -72,4 +84,28 @@ func expectSourceLine(t *testing.T, d *diag.Diagnostic) {
 	if d.Source == nil || d.Source.Line == 0 {
 		t.Errorf("no source line in %+v", *d)
 	}
+}
+
+// expectObservationDefaults checks the observation defaults that the base workspace leaves to the loader.
+func expectObservationDefaults(t *testing.T, o *workspace.Observation) {
+	t.Helper()
+
+	expectEqual(t, "index mode", o.IndexMode, workspace.IndexModeFast)
+	expectEqual(t, "executable", o.Executable, "codebase-memory-mcp")
+	expectEqual(t, "retries", o.Retries, 1)
+	expectEqual(t, "timeout seconds", o.TimeoutSeconds, 300)
+	expectEqual(t, "index timeout seconds", o.IndexTimeoutSeconds, 1800)
+	expectEqual(t, "provider", o.Provider, "codebase-memory-mcp")
+}
+
+// expectDefaultedFiles checks the default file locations of bindings, policies, exceptions and projection.
+func expectDefaultedFiles(t *testing.T, w *workspace.Workspace) {
+	t.Helper()
+
+	expectEqual(t, "bindings file", w.Bindings.Files[0], "bindings/concordia.bindings.yaml")
+	expectEqual(t, "policies file", w.Policies.Files[0], "policies/**/*.policy.yaml")
+	expectEqual(t, "exceptions baseline", w.Exceptions.Baseline, "exceptions/concordia.baseline.json")
+	expectEqual(t, "exceptions waivers", w.Exceptions.Waivers, "exceptions/waivers.yaml")
+	expectEqual(t, "projection output", w.Projection.Output, "build/concordia/structurizr")
+	expectEqual(t, "projection provider", w.Projection.Provider, "structurizr")
 }

@@ -100,24 +100,42 @@ var recorders = []recorder{
 	{name: "review", record: recordReview},
 }
 
+type runPlan struct {
+	root     string
+	selected []string
+}
+
 func run(ctx context.Context, selected []string) error {
 	root, err := moduleRoot()
 	if err != nil {
 		return err
 	}
 
-	for _, name := range selected {
+	plan := runPlan{root: root, selected: selected}
+	if err := plan.validate(); err != nil {
+		return err
+	}
+
+	return plan.execute(ctx)
+}
+
+func (p runPlan) validate() error {
+	for _, name := range p.selected {
 		if !slices.ContainsFunc(recorders, func(r recorder) bool { return r.name == name }) {
 			return fmt.Errorf("unknown fixture %q: use commerce, infra, views, adr or review", name)
 		}
 	}
 
-	for _, r := range recorders {
-		if len(selected) > 0 && !slices.Contains(selected, r.name) {
+	return nil
+}
+
+func (p runPlan) execute(ctx context.Context) error {
+	for _, entry := range recorders {
+		if len(p.selected) > 0 && !slices.Contains(p.selected, entry.name) {
 			continue
 		}
 
-		if err := r.record(ctx, root); err != nil {
+		if err := entry.record(ctx, p.root); err != nil {
 			return err
 		}
 	}
@@ -238,6 +256,11 @@ func moduleRoot() (string, error) {
 	}
 }
 
+type fixtureRepo struct {
+	spec *fixtureSpec
+	dir  string
+}
+
 // prepareRepo copies the fixture to repoDir (a fresh directory), writes the
 // extra files (path relative to repoDir, content) and commits everything.
 func prepareRepo(ctx context.Context, root, repoDir string, spec *fixtureSpec) error {
@@ -246,24 +269,46 @@ func prepareRepo(ctx context.Context, root, repoDir string, spec *fixtureSpec) e
 		return fmt.Errorf("copy the fixture: %w", err)
 	}
 
-	for name, content := range spec.extra {
-		if err := os.WriteFile(filepath.Join(repoDir, filepath.FromSlash(name)), []byte(content), extraFileMode); err != nil {
+	repo := fixtureRepo{dir: repoDir, spec: spec}
+
+	if err := repo.writeExtra(); err != nil {
+		return err
+	}
+
+	if err := repo.removeFiles(); err != nil {
+		return err
+	}
+
+	return repo.commit(ctx)
+}
+
+func (r fixtureRepo) writeExtra() error {
+	for name, content := range r.spec.extra {
+		if err := os.WriteFile(filepath.Join(r.dir, filepath.FromSlash(name)), []byte(content), extraFileMode); err != nil {
 			return fmt.Errorf("write %s: %w", name, err)
 		}
 	}
 
-	for _, name := range spec.remove {
-		if err := os.Remove(filepath.Join(repoDir, filepath.FromSlash(name))); err != nil {
+	return nil
+}
+
+func (r fixtureRepo) removeFiles() error {
+	for _, name := range r.spec.remove {
+		if err := os.Remove(filepath.Join(r.dir, filepath.FromSlash(name))); err != nil {
 			return fmt.Errorf("remove %s: %w", name, err)
 		}
 	}
 
+	return nil
+}
+
+func (r fixtureRepo) commit(ctx context.Context) error {
 	for _, args := range [][]string{
 		{"init", flagQuiet, "--initial-branch=main"},
 		{"add", "-A"},
-		{"-c", "commit.gpgsign=false", "commit", flagQuiet, "-m", spec.message},
+		{"-c", "commit.gpgsign=false", "commit", flagQuiet, "-m", r.spec.message},
 	} {
-		if err := git(ctx, repoDir, args...); err != nil {
+		if err := git(ctx, r.dir, args...); err != nil {
 			return err
 		}
 	}
@@ -339,7 +384,11 @@ func record(ctx context.Context, repoDir string, client observation.Client) erro
 			Cwd:    repoDir,
 		}
 
-		code := cli.Run(ctx, slices.Concat(global, entry.args), &stdio, deps, cli.BuildInfo{Version: "record-cbm"})
+		code := cli.Run(ctx, slices.Concat(global, entry.args), &cli.RunOptions{
+			IO:    &stdio,
+			Deps:  deps,
+			Build: cli.BuildInfo{Version: "record-cbm"},
+		})
 		if !slices.Contains(entry.ok, code) {
 			return fmt.Errorf("concordia %s exited with code %d", entry.name, code)
 		}

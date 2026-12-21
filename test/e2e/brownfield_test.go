@@ -223,6 +223,8 @@ func (b *brownfieldRun) addWaivers(t *testing.T) {
 	}
 }
 
+var brownfieldWaiverIDRe = regexp.MustCompile(`^WV-\d+$`)
+
 // requireExpiredDocument checks the results.json of a run after the waivers ran out.
 func (b *brownfieldRun) requireExpiredDocument(t *testing.T, env []string) {
 	t.Helper()
@@ -240,6 +242,12 @@ func (b *brownfieldRun) requireExpiredDocument(t *testing.T, env []string) {
 	for _, f := range ours {
 		requireExpiredWaiverFinding(t, f)
 	}
+
+	b.requireExpiredWaiverState(t, expired)
+}
+
+func (b *brownfieldRun) requireExpiredWaiverState(t *testing.T, expired *checkDoc) {
+	t.Helper()
 
 	for _, w := range expired.Exceptions.Waivers {
 		if w.State != "expired" {
@@ -261,17 +269,21 @@ func (b *brownfieldRun) requireExpiredDocument(t *testing.T, env []string) {
 	}
 }
 
+func isExpiredWaiverFinding(f *checkFinding) bool {
+	if f.Disposition != "expired-waiver" || f.DispositionRef == nil {
+		return false
+	}
+
+	return brownfieldWaiverIDRe.MatchString(*f.DispositionRef)
+}
+
 // requireExpiredWaiverFinding checks a finding names its expired waiver.
 func requireExpiredWaiverFinding(t *testing.T, f *checkFinding) {
 	t.Helper()
 
-	waiverID := regexp.MustCompile(`^WV-\d+$`)
-
-	if f.Disposition == "expired-waiver" && f.DispositionRef != nil && waiverID.MatchString(*f.DispositionRef) {
-		return
+	if !isExpiredWaiverFinding(f) {
+		t.Errorf("finding %s: disposition %q ref %v", f.Fingerprint, f.Disposition, f.DispositionRef)
 	}
-
-	t.Errorf("finding %s: disposition %q ref %v", f.Fingerprint, f.Disposition, f.DispositionRef)
 }
 
 // requireExpiredCLI checks the pretty output and `waiver validate` after the waivers ran out.

@@ -128,7 +128,7 @@ func download(ctx context.Context, req *Request, dst io.Writer) error {
 	sum := sha256.New()
 	limits := fetch.Limits{MaxBytes: maxArchiveBytes, Timeout: downloadTimeout}
 
-	if err := fetch.Stream(ctx, client, req.URL, io.MultiWriter(dst, sum), limits); err != nil {
+	if err := limits.Stream(ctx, client, req.URL, io.MultiWriter(dst, sum)); err != nil {
 		return fmt.Errorf("download failed: %w", err)
 	}
 

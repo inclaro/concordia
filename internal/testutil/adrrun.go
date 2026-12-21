@@ -35,68 +35,20 @@ type adrRuleSpec struct {
 	findings             int
 }
 
+type adrRunBuilder struct {
+	violating bool
+}
+
 // ADRRun is a check run with a decision register, built by hand. With violating it is the A12 run: ADR-0003 is
 // accepted but superseded by ADR-0007 (which the register does not list, so it gets no scope), and the mandatory
 // rule CORE-DB-001 is justified only by ADR-0003. GOV-ADR-002 and GOV-ADR-003 each have one finding. Without it,
 // the register has one active, committed, enforced decision and every governance rule passes.
 func ADRRun(violating bool) *conformance.Run {
+	builder := adrRunBuilder{violating: violating}
 	run := SampleRun()
-
-	passing := make([]conformance.RuleResult, 0, 1)
-
-	for i := range run.Rules {
-		if run.Rules[i].Verdict == conformance.VerdictPass {
-			passing = append(passing, run.Rules[i])
-		}
-	}
-
-	verdict := func(failing conformance.RuleVerdict) conformance.RuleVerdict {
-		if violating {
-			return failing
-		}
-
-		return conformance.VerdictPass
-	}
-
-	specs := []adrRuleSpec{
-		{"GOV-ADR-001", "Required decisions are committed in the evaluated revision", "presence", conformance.VerdictPass, 0},
-		{"GOV-ADR-002", "A registered decision is active for the architecture it governs", "applicability", verdict(conformance.VerdictViolation), 1},
-		{"GOV-ADR-003", "A mandatory rule is justified by an active decision", "justification", verdict(conformance.VerdictViolation), 1},
-		{"GOV-ADR-004", "A decision that requires enforcement links a mandatory rule", "enforcement", conformance.VerdictPass, 0},
-		{"GOV-ADR-005", "The supersession history of decisions is consistent", "history", conformance.VerdictPass, 0},
-		{"GOV-ADR-006", "An architecturally significant change has a decision", "scope", conformance.VerdictNotApplicable, 0},
-	}
-
-	rules := slices.Clone(passing)
-
-	for _, spec := range specs {
-		count := 0
-		if violating {
-			count = spec.findings
-		}
-
-		plan := samplePlan(spec.id, spec.name, &policy.Predicate{Family: policy.FamilyDecisionGovernance, Decisions: spec.obligation}, adrPack,
-			func(p *policy.RulePlan) { p.Subjects = []string{} })
-
-		rules = append(rules, sampleRule(&plan, spec.verdict, count, func(r *conformance.RuleResult) {
-			if spec.verdict == conformance.VerdictNotApplicable {
-				r.Reasons = []conformance.Reason{{Code: "CO-ADR-009", Message: "no trigger is configured"}}
-			}
-		}))
-	}
-
-	slices.SortFunc(rules, func(a, b conformance.RuleResult) int { return canonjson.CompareUTF16(a.RuleID, b.RuleID) })
-
-	var findings []conformance.Finding
-
-	summary := adrSummary(violating)
-
-	if violating {
-		findings = adrFindings()
-		for i := range findings {
-			summary.Findings = append(summary.Findings, findings[i].Fingerprint)
-		}
-	}
+	rules := builder.rules(passingRules(run.Rules))
+	summary := builder.summary()
+	findings := builder.findings(summary)
 
 	run.Rules, run.Findings = rules, findings
 	run.Exceptions.Waivers = []conformance.AppliedWaiver{}
@@ -110,6 +62,75 @@ func ADRRun(violating bool) *conformance.Run {
 	run.SettleAreas()
 
 	return run
+}
+
+func passingRules(rules []conformance.RuleResult) []conformance.RuleResult {
+	passing := make([]conformance.RuleResult, 0, 1)
+
+	for i := range rules {
+		if rules[i].Verdict == conformance.VerdictPass {
+			passing = append(passing, rules[i])
+		}
+	}
+
+	return passing
+}
+
+func (b adrRunBuilder) verdict(failing conformance.RuleVerdict) conformance.RuleVerdict {
+	if b.violating {
+		return failing
+	}
+
+	return conformance.VerdictPass
+}
+
+func (b adrRunBuilder) rules(passing []conformance.RuleResult) []conformance.RuleResult {
+	specs := []adrRuleSpec{
+		{"GOV-ADR-001", "Required decisions are committed in the evaluated revision", "presence", conformance.VerdictPass, 0},
+		{"GOV-ADR-002", "A registered decision is active for the architecture it governs", "applicability", b.verdict(conformance.VerdictViolation), 1},
+		{"GOV-ADR-003", "A mandatory rule is justified by an active decision", "justification", b.verdict(conformance.VerdictViolation), 1},
+		{"GOV-ADR-004", "A decision that requires enforcement links a mandatory rule", "enforcement", conformance.VerdictPass, 0},
+		{"GOV-ADR-005", "The supersession history of decisions is consistent", "history", conformance.VerdictPass, 0},
+		{"GOV-ADR-006", "An architecturally significant change has a decision", "scope", conformance.VerdictNotApplicable, 0},
+	}
+
+	rules := slices.Clone(passing)
+	for i := range specs {
+		rules = append(rules, b.ruleResult(&specs[i]))
+	}
+
+	slices.SortFunc(rules, func(a, b conformance.RuleResult) int { return canonjson.CompareUTF16(a.RuleID, b.RuleID) })
+
+	return rules
+}
+
+func (b adrRunBuilder) ruleResult(spec *adrRuleSpec) conformance.RuleResult {
+	count := 0
+	if b.violating {
+		count = spec.findings
+	}
+
+	plan := samplePlan(spec.id, spec.name, &policy.Predicate{Family: policy.FamilyDecisionGovernance, Decisions: spec.obligation}, adrPack,
+		func(p *policy.RulePlan) { p.Subjects = []string{} })
+
+	return sampleRule(&plan, spec.verdict, count, func(r *conformance.RuleResult) {
+		if spec.verdict == conformance.VerdictNotApplicable {
+			r.Reasons = []conformance.Reason{{Code: "CO-ADR-009", Message: "no trigger is configured"}}
+		}
+	})
+}
+
+func (b adrRunBuilder) findings(summary *conformance.DecisionSummary) []conformance.Finding {
+	if !b.violating {
+		return nil
+	}
+
+	findings := adrFindings()
+	for i := range findings {
+		summary.Findings = append(summary.Findings, findings[i].Fingerprint)
+	}
+
+	return findings
 }
 
 func adrFindings() []conformance.Finding {
@@ -149,7 +170,7 @@ func adrFindings() []conformance.Finding {
 	return findings
 }
 
-func adrSummary(violating bool) *conformance.DecisionSummary {
+func (b adrRunBuilder) summary() *conformance.DecisionSummary {
 	entry := conformance.DecisionEntry{
 		ID: "ADR-3", Title: "Use PostgreSQL for orders", Path: ADRPath, Line: ADRStatusLine, Status: "accepted", StatusText: "Accepted",
 		Expect: "active", Categories: []string{"system-boundaries"},
@@ -169,7 +190,7 @@ func adrSummary(violating bool) *conformance.DecisionSummary {
 		Findings:   []string{},
 	}
 
-	if violating {
+	if b.violating {
 		entry.Applicability = conformance.DecisionApplicability{State: "superseded", Reason: "superseded-by ADR-7", StatusLags: true}
 		entry.Successors = []string{"ADR-7"}
 		summary.History.Links = []conformance.HistoryLink{{

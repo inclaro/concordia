@@ -1,14 +1,12 @@
 package render_test
 
 import (
-	"context"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/render"
-	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -25,15 +23,17 @@ func synthetic(digest string, cov assurance.Coverage, docs ...string) *render.Re
 	return res
 }
 
+type compareRenderCase struct {
+	a, b         *render.Result
+	name         string
+	wantContains []string
+	wantWarning  bool
+}
+
 func TestCompareRenders(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		a, b         *render.Result
-		name         string
-		wantContains []string
-		wantWarning  bool
-	}{
+	tests := []compareRenderCase{
 		{name: "equal", a: synthetic("aaaa", assurance.CoverageComplete, "x=1"), b: synthetic("aaaa", assurance.CoverageComplete, "x=1")},
 		{name: "both failed", a: synthetic("", assurance.CoverageFailed), b: synthetic("", assurance.CoverageFailed)},
 		{name: "nil", a: nil, b: synthetic("aaaa", assurance.CoverageComplete)},
@@ -54,26 +54,44 @@ func TestCompareRenders(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
-			got := render.CompareRenders(tc.a, tc.b)
-			if !tc.wantWarning {
-				if len(got) != 0 {
-					t.Errorf("diagnostics = %+v", got)
-				}
-
-				return
-			}
-
-			if len(got) != 1 || got[0].Code != diag.PRV014 || got[0].Severity != diag.SeverityWarning {
-				t.Fatalf("diagnostics = %+v, want one CO-PRV-014 warning", got)
-			}
-
-			for _, w := range tc.wantContains {
-				if !strings.Contains(got[0].Message, w) {
-					t.Errorf("message %q does not contain %q", got[0].Message, w)
-				}
-			}
+			assertCompareRenderCase(t, &tc)
 		})
+	}
+}
+
+func assertCompareRenderCase(t *testing.T, tc *compareRenderCase) {
+	t.Helper()
+
+	got := render.CompareRenders(tc.a, tc.b)
+	if !tc.wantWarning {
+		expectLen(t, "diagnostics", got, 0)
+
+		return
+	}
+
+	assertSinglePRV014Warning(t, got)
+	assertMessageContains(t, got[0].Message, tc.wantContains)
+}
+
+func assertMessageContains(t *testing.T, message string, want []string) {
+	t.Helper()
+
+	for _, w := range want {
+		if !strings.Contains(message, w) {
+			t.Errorf("message %q does not contain %q", message, w)
+		}
+	}
+}
+
+func assertSinglePRV014Warning(t *testing.T, got []diag.Diagnostic) {
+	t.Helper()
+
+	if len(got) != 1 {
+		t.Fatalf("diagnostics = %+v, want one CO-PRV-014 warning", got)
+	}
+
+	if got[0].Code != diag.PRV014 || got[0].Severity != diag.SeverityWarning {
+		t.Fatalf("diagnostics = %+v, want one CO-PRV-014 warning", got)
 	}
 }
 
@@ -82,18 +100,13 @@ func TestCompareRenders(t *testing.T) {
 func TestRandomTemplateIsNotDeterministic(t *testing.T) {
 	t.Parallel()
 
-	opts := fakeOptions(t, fixtures(t), helmSource("production", "helm-random/chart"),
-		`printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: random-%s\n  namespace: default\n' "$$"`, nil)
+	opts := fakeOptions(t, fakeRenderSpec{
+		root: fixtures(t),
+		src:  helmSource("production", "helm-random/chart"),
+		body: `printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: random-%s\n  namespace: default\n' "$$"`,
+	})
 
-	first, err := render.Render(context.Background(), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	second, err := render.Render(context.Background(), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
+	first, second := renderTwice(t, opts)
 
 	if first.InputDigest != second.InputDigest {
 		t.Error("the inputs are the same, so the input digests must be")
@@ -108,15 +121,7 @@ func TestRandomTemplateIsNotDeterministic(t *testing.T) {
 func TestRealRandomTemplate(t *testing.T) {
 	t.Parallel()
 
-	exe := realTool(t, "helm")
-	if exe == "" {
-		t.Skip("helm is not installed")
-	}
-
-	id, err := renderer.Identify(context.Background(), nil, "helm", exe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe, id := requireRealHelm(t)
 
 	opts := &render.Options{
 		Root:   filepath.Join(fixtures(t), "helm-random"),
@@ -124,16 +129,7 @@ func TestRealRandomTemplate(t *testing.T) {
 		Pins:   render.Pins{"helm": {Version: id.Version, SHA256: id.SHA256}}, Locate: locator(map[string]string{"helm": exe}),
 	}
 
-	first, err := render.Render(context.Background(), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	second, err := render.Render(context.Background(), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	first, second := renderTwice(t, opts)
 	if first.Coverage != assurance.CoverageComplete || second.Coverage != assurance.CoverageComplete {
 		t.Fatalf("coverage %s, %s: %+v", first.Coverage, second.Coverage, first.Gaps)
 	}

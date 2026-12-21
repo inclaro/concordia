@@ -146,9 +146,20 @@ func TestCompareUTF16(t *testing.T) {
 
 	for _, c := range cases {
 		got := canonjson.CompareUTF16(c.a, c.b)
-		if (got < 0 && c.sign >= 0) || (got > 0 && c.sign <= 0) || (got == 0 && c.sign != 0) {
+		if signOf(got) != c.sign {
 			t.Errorf("CompareUTF16(%q, %q) = %d, want sign %d", c.a, c.b, got, c.sign)
 		}
+	}
+}
+
+func signOf(n int) int {
+	switch {
+	case n < 0:
+		return -1
+	case n > 0:
+		return 1
+	default:
+		return 0
 	}
 }
 

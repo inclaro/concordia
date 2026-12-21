@@ -42,40 +42,56 @@ func LoadExclusions(path string) (Exclusions, error) {
 		return Exclusions{}, fmt.Errorf("parse %s: %w", path, err)
 	}
 
+	if err := loaded.validateReleases(); err != nil {
+		return Exclusions{}, fmt.Errorf("%s: %w", path, err)
+	}
+
+	if err := loaded.validateRuns(); err != nil {
+		return Exclusions{}, fmt.Errorf("%s: %w", path, err)
+	}
+
+	return loaded, nil
+}
+
+func (e *Exclusions) validateReleases() error {
 	releases := map[string]bool{}
 
-	for _, release := range loaded.ExcludedReleases {
+	for _, release := range e.ExcludedReleases {
 		if release.Reason == "" {
-			return Exclusions{}, fmt.Errorf("%s: release %q has no reason", path, release.Release)
+			return fmt.Errorf("release %q has no reason", release.Release)
 		}
 
 		if releases[release.Release] {
-			return Exclusions{}, fmt.Errorf("%s: duplicate release %q", path, release.Release)
+			return fmt.Errorf("duplicate release %q", release.Release)
 		}
 
 		releases[release.Release] = true
 	}
 
+	return nil
+}
+
+func (e *Exclusions) validateRuns() error {
 	runs := map[[2]string]bool{}
 
-	for _, excluded := range loaded.Runs {
+	for _, excluded := range e.Runs {
 		if excluded.Reason == "" {
-			return Exclusions{}, fmt.Errorf("%s: run %s/%s has no reason", path, excluded.Case, excluded.Run)
+			return fmt.Errorf("run %s/%s has no reason", excluded.Case, excluded.Run)
 		}
 
 		if !slices.Contains(exclusionKinds, excluded.Kind) {
-			return Exclusions{}, fmt.Errorf("%s: run %s/%s has unknown kind %q", path, excluded.Case, excluded.Run, excluded.Kind)
+			return fmt.Errorf("run %s/%s has unknown kind %q", excluded.Case, excluded.Run, excluded.Kind)
 		}
 
 		key := [2]string{excluded.Case, excluded.Run}
 		if runs[key] {
-			return Exclusions{}, fmt.Errorf("%s: duplicate run %s/%s", path, excluded.Case, excluded.Run)
+			return fmt.Errorf("duplicate run %s/%s", excluded.Case, excluded.Run)
 		}
 
 		runs[key] = true
 	}
 
-	return loaded, nil
+	return nil
 }
 
 // Run gives the exclusion of a run, if there is one.

@@ -320,15 +320,18 @@ func (t *Trace) Configured() bool { return t.Status == StatusConfigured }
 // Subject finds the trace of a subject in an environment.
 func (t *Trace) Subject(architectureID, environment string) *SubjectTrace {
 	for i := range t.Environments {
-		env := &t.Environments[i]
-		if env.Name != environment {
-			continue
+		if env := &t.Environments[i]; env.Name == environment {
+			return env.subject(architectureID)
 		}
+	}
 
-		for j := range env.Subjects {
-			if env.Subjects[j].ArchitectureID == architectureID {
-				return &env.Subjects[j]
-			}
+	return nil
+}
+
+func (e *EnvironmentTrace) subject(architectureID string) *SubjectTrace {
+	for i := range e.Subjects {
+		if e.Subjects[i].ArchitectureID == architectureID {
+			return &e.Subjects[i]
 		}
 	}
 

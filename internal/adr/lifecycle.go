@@ -37,13 +37,33 @@ func NewLifecycle(active []string, statusMap map[string]string) (*Lifecycle, err
 		active = []string{StatusAccepted}
 	}
 
+	if err := validateActiveStatuses(active); err != nil {
+		return nil, err
+	}
+
+	mapped, err := buildStatusMap(statusMap)
+	if err != nil {
+		return nil, err
+	}
+
+	sorted := slices.Clone(active)
+	slices.Sort(sorted)
+
+	return &Lifecycle{statusMap: mapped, active: slices.Compact(sorted)}, nil
+}
+
+func validateActiveStatuses(active []string) error {
 	for _, status := range active {
 		if !slices.Contains(allowedActive, status) {
-			return nil, diag.Fail(diag.ADR005, diag.Detail(fmt.Sprintf(
+			return diag.Fail(diag.ADR005, diag.Detail(fmt.Sprintf(
 				"adr.lifecycle.active lists %q; only %s may be active", status, strings.Join(allowedActive, " and "))))
 		}
 	}
 
+	return nil
+}
+
+func buildStatusMap(statusMap map[string]string) (map[string]string, error) {
 	mapped := make(map[string]string, len(statusMap))
 
 	for _, text := range slices.Sorted(maps.Keys(statusMap)) {
@@ -62,10 +82,7 @@ func NewLifecycle(active []string, statusMap map[string]string) (*Lifecycle, err
 		mapped[key] = status
 	}
 
-	sorted := slices.Clone(active)
-	slices.Sort(sorted)
-
-	return &Lifecycle{statusMap: mapped, active: slices.Compact(sorted)}, nil
+	return mapped, nil
 }
 
 // Active gives the active statuses of the profile, sorted.

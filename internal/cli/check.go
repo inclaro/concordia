@@ -119,8 +119,12 @@ func newCheckCmd(host *Host) *cobra.Command {
 	flags.StringVar(&opts.useBaseline, "use-baseline", "", "baseline file (default: exceptions.baseline)")
 	flags.StringVar(&opts.waivers, "waivers", "", "waiver register (default: exceptions.waivers)")
 	flags.Var(ratioValue{target: &opts.minimumCoverage}, "minimum-coverage", "required file coverage, 0..1")
-	addChoiceFlag(cmd, false, &opts.unknown, "unknown", "what an unknown rule verdict does",
-		string(policy.UnknownFail), string(policy.UnknownWarn), string(policy.UnknownIgnore))
+	addChoiceFlag(cmd, choiceFlag{
+		target:  &opts.unknown,
+		name:    "unknown",
+		usage:   "what an unknown rule verdict does",
+		choices: []string{string(policy.UnknownFail), string(policy.UnknownWarn), string(policy.UnknownIgnore)},
+	})
 	flags.StringVar(&opts.evidenceDir, "evidence-dir", "", "write one evidence file for each finding")
 	flags.StringVar(&opts.changed, "changed", "",
 		"limit reporting to findings that touch files changed since the merge base of <git-ref> and HEAD (default: working-tree changes)")

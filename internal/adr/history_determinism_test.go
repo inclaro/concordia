@@ -116,12 +116,12 @@ func TestHistoryDeterminismUnderShuffle(t *testing.T) {
 }
 
 func TestPresenceDeterminismUnderShuffle(t *testing.T) {
-	entries := []adr.Entry{testEntry("ADR-1", "", ""), testEntry("ADR-2", "x/0002.md", ""), testEntry("ADR-3", "", ""), testEntry("ADR-4", "", "")}
+	entries := []adr.Entry{testEntry(entrySpec{id: "ADR-1"}), testEntry(entrySpec{id: "ADR-2", path: "x/0002.md"}), testEntry(entrySpec{id: "ADR-3"}), testEntry(entrySpec{id: "ADR-4"})}
 	decs := []adr.EvidenceDecision{
 		decisionAt("x/0001.md", "ADR-1", "accepted"), decisionAt("x/0002.md", "ADR-2", "accepted"),
 		decisionAt("x/0003.md", "ADR-3", "accepted"), decisionAt("y/0003.md", "ADR-3", "accepted"),
 	}
-	git := factsFrom(t, nil, "", "", fakeGit(testRev, []string{"x/0001.md", "x/0002.md", "x/0003.md", "y/0003.md"}, "x/0002.md"))
+	git := factsFrom(t, fakeGit(testRev, []string{"x/0001.md", "x/0002.md", "x/0003.md", "y/0003.md"}, "x/0002.md"))
 
 	run := func(d []adr.EvidenceDecision, e []adr.Entry) string {
 		ev := supportedEvidence(d...)

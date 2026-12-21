@@ -151,6 +151,64 @@ func (g gen) world() netpol.Input {
 	return in
 }
 
+type monotonicityCheck struct {
+	before    *netpol.Evaluator
+	after     *netpol.Evaluator
+	pol       *netpol.NetworkPolicy
+	workloads []netpol.Workload
+	iteration int
+}
+
+func (c *monotonicityCheck) run(t *testing.T) int {
+	t.Helper()
+
+	opened := 0
+
+	for i := range c.workloads {
+		for j := range c.workloads {
+			opened += c.checkEndpoints(t, &c.workloads[i], &c.workloads[j])
+		}
+	}
+
+	return opened
+}
+
+func (c *monotonicityCheck) checkEndpoints(t *testing.T, from, to *netpol.Workload) int {
+	t.Helper()
+
+	opened := 0
+
+	for _, port := range []int{80, 81, 82, 443} {
+		query := q(wl(from.Namespace, from.Name), wl(to.Namespace, to.Name), port)
+		b, a := c.before.Evaluate(query), c.after.Evaluate(query)
+
+		if rank(a.Verdict) < rank(b.Verdict) {
+			t.Fatalf("iteration %d: %s/%s -> %s/%s:%d went from %s to %s after adding a rule to %s\npolicy: %+v",
+				c.iteration, from.Namespace, from.Name, to.Namespace, to.Name, port, b.Verdict, a.Verdict,
+				c.pol.Metadata.Name, *c.pol)
+		}
+
+		if rank(a.Verdict) > rank(b.Verdict) {
+			opened++
+		}
+	}
+
+	return opened
+}
+
+func checkAllowAllPreservesAllowed(t *testing.T, workloads []netpol.Workload, evBefore, evAfter *netpol.Evaluator) {
+	t.Helper()
+
+	for _, from := range workloads {
+		for _, to := range workloads {
+			query := q(wl(from.Namespace, from.Name), wl(to.Namespace, to.Name), 80)
+			if b, a := evBefore.Evaluate(query), evAfter.Evaluate(query); b.Verdict == netpol.Allowed && a.Verdict == netpol.Denied {
+				t.Fatalf("%s -> %s: allowed became denied", from.Name, to.Name)
+			}
+		}
+	}
+}
+
 // TestAddingAnAllowRuleNeverRestrictsTraffic checks the monotonicity of the evaluator: when a rule is added to a
 // policy, no query gets a more restrictive verdict (allowed -> denied or unknown, unknown -> denied). A policy that
 // is added can restrict (it selects pods that were open before); a rule cannot.
@@ -173,26 +231,14 @@ func TestAddingAnAllowRuleNeverRestrictsTraffic(t *testing.T) {
 		pol.Spec.Egress = append(append([]netpol.EgressRule(nil), pol.Spec.Egress...), out)
 		after.Policies[idx] = pol
 
-		evBefore, evAfter := newEval(before), newEval(after)
-
-		for _, from := range before.Workloads {
-			for _, to := range before.Workloads {
-				for _, port := range []int{80, 81, 82, 443} {
-					query := q(wl(from.Namespace, from.Name), wl(to.Namespace, to.Name), port)
-					b, a := evBefore.Evaluate(query), evAfter.Evaluate(query)
-
-					if rank(a.Verdict) < rank(b.Verdict) {
-						t.Fatalf("iteration %d: %s/%s -> %s/%s:%d went from %s to %s after adding a rule to %s\npolicy: %+v",
-							iteration, from.Namespace, from.Name, to.Namespace, to.Name, port, b.Verdict, a.Verdict,
-							pol.Metadata.Name, pol)
-					}
-
-					if rank(a.Verdict) > rank(b.Verdict) {
-						opened++
-					}
-				}
-			}
+		check := monotonicityCheck{
+			before:    newEval(before),
+			after:     newEval(after),
+			workloads: before.Workloads,
+			pol:       &pol,
+			iteration: iteration,
 		}
+		opened += check.run(t)
 	}
 
 	if opened == 0 {
@@ -220,15 +266,6 @@ func TestAllowAllPolicyKeepsAllowedResults(t *testing.T) {
 			},
 		})
 
-		evBefore, evAfter := newEval(before), newEval(after)
-
-		for _, from := range before.Workloads {
-			for _, to := range before.Workloads {
-				query := q(wl(from.Namespace, from.Name), wl(to.Namespace, to.Name), 80)
-				if b, a := evBefore.Evaluate(query), evAfter.Evaluate(query); b.Verdict == netpol.Allowed && a.Verdict == netpol.Denied {
-					t.Fatalf("%s -> %s: allowed became denied", from.Name, to.Name)
-				}
-			}
-		}
+		checkAllowAllPreservesAllowed(t, before.Workloads, newEval(before), newEval(after))
 	}
 }

@@ -232,7 +232,11 @@ func TestIndexWritesTheIndexResultRecord(t *testing.T) {
 		t.Errorf("record = %+v", rec)
 	}
 
-	if len(rec.NotIndexedFiles) != 1 || len(rec.ParsePartial) != 1 || rec.ParsePartial[0].ErrorRanges != "1-4" {
+	if len(rec.NotIndexedFiles) != 1 {
+		t.Errorf("record = %+v", rec)
+	}
+
+	if len(rec.ParsePartial) != 1 || rec.ParsePartial[0].ErrorRanges != "1-4" {
 		t.Errorf("record = %+v", rec)
 	}
 }
@@ -479,6 +483,19 @@ func indexCrossRepoTargets(log *indexCallLog) []string {
 	return targets
 }
 
+func assertMultiProjectSummaries(t *testing.T, stdout string) {
+	t.Helper()
+
+	var summaries []map[string]any
+	if err := json.Unmarshal([]byte(stdout), &summaries); err != nil || len(summaries) != 2 {
+		t.Fatalf("summaries = %v, %v (%q)", summaries, err, stdout)
+	}
+
+	if summaries[0]["coverageFile"] != "build/concordia/coverage.json" || summaries[1]["coverageFile"] != "build/concordia/coverage-pay.json" {
+		t.Errorf("summaries = %v", summaries)
+	}
+}
+
 func TestIndexProjectsIndexesEachProjectAndMatchesAcrossProjects(t *testing.T) {
 	t.Parallel()
 
@@ -489,14 +506,7 @@ func TestIndexProjectsIndexesEachProjectAndMatchesAcrossProjects(t *testing.T) {
 		t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
 
-	var summaries []map[string]any
-	if err := json.Unmarshal([]byte(res.Stdout), &summaries); err != nil || len(summaries) != 2 {
-		t.Fatalf("summaries = %v, %v (%q)", summaries, err, res.Stdout)
-	}
-
-	if summaries[0]["coverageFile"] != "build/concordia/coverage.json" || summaries[1]["coverageFile"] != "build/concordia/coverage-pay.json" {
-		t.Errorf("summaries = %v", summaries)
-	}
+	assertMultiProjectSummaries(t, res.Stdout)
 
 	if cross := indexCrossRepoTargets(log); !slices.Equal(cross, []string{"pay", "demo"}) {
 		t.Errorf("cross calls = %v", cross)

@@ -52,9 +52,12 @@ func TestWatchCLIPrintsThenStopsOnCancellation(t *testing.T) {
 
 	var errs bytes.Buffer
 
-	code := cli.Run(ctx, []string{"watch", "--debounce", "200"}, &cli.IO{
-		Cwd: setup.dir, Env: setup.cfg.Env, Stdout: out, Stderr: &errs,
-	}, setup.cfg.Deps, cli.BuildInfo{})
+	code := cli.Run(ctx, []string{"watch", "--debounce", "200"}, &cli.RunOptions{
+		IO: &cli.IO{
+			Cwd: setup.dir, Env: setup.cfg.Env, Stdout: out, Stderr: &errs,
+		},
+		Deps: setup.cfg.Deps,
+	})
 	if code != diag.Interrupted || !strings.Contains(out.String(), "SUMMARY") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 	}

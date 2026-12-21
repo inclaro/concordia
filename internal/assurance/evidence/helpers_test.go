@@ -71,13 +71,20 @@ func writeFile(t *testing.T, root, rel string, data []byte) {
 	}
 }
 
+// statementSpec describes an unsigned in-toto statement built by bareStatement.
+type statementSpec struct {
+	predicateType string
+	predicate     any
+	subjectDigest string
+}
+
 // bareStatement is an unsigned in-toto statement.
-func bareStatement(t *testing.T, predicateType string, predicate any, subjectDigest string) []byte {
+func bareStatement(t *testing.T, spec statementSpec) []byte {
 	t.Helper()
 
 	data, err := json.Marshal(map[string]any{
-		"_type": statement.StatementType, "predicateType": predicateType, "predicate": predicate,
-		"subject": []map[string]any{{"name": "subject", "digest": map[string]string{"sha256": subjectDigest}}},
+		"_type": statement.StatementType, "predicateType": spec.predicateType, "predicate": spec.predicate,
+		"subject": []map[string]any{{"name": "subject", "digest": map[string]string{"sha256": spec.subjectDigest}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -106,18 +113,31 @@ func bundle(t *testing.T, payload []byte) []byte {
 	return data
 }
 
+// checkSpec describes a check-result predicate built by checkResult.
+type checkSpec struct {
+	check       string
+	outcome     string
+	environment string
+}
+
 // checkResult is the predicate of a check result.
-func checkResult(check, outcome, environment string) map[string]any {
+func checkResult(spec checkSpec) map[string]any {
 	return map[string]any{
-		"check": check, "outcome": outcome, "revision": revision, "environment": environment,
+		"check": spec.check, "outcome": spec.outcome, "revision": revision, "environment": spec.environment,
 		"evaluator": map[string]string{"name": "go-test", "version": "1.0.0"},
 		"time":      now.Add(-time.Hour).Format(time.RFC3339), "covers": []string{"shop"},
 	}
 }
 
+// fakeCosignTool holds the path and call log of a fake cosign script.
+type fakeCosignTool struct {
+	exe     string
+	logPath string
+}
+
 // fakeCosign writes a cosign stand-in. Every call is appended to the log. `version` answers like cosign 3; a call
 // whose arguments contain `refuse` is refused with exit 1; any other call verifies.
-func fakeCosign(t *testing.T) (exe, logPath string) {
+func fakeCosign(t *testing.T) fakeCosignTool {
 	t.Helper()
 
 	if runtime.GOOS == "windows" {
@@ -125,8 +145,8 @@ func fakeCosign(t *testing.T) (exe, logPath string) {
 	}
 
 	dir := t.TempDir()
-	logPath = filepath.Join(dir, "calls.log")
-	exe = filepath.Join(dir, "cosign")
+	logPath := filepath.Join(dir, "calls.log")
+	exe := filepath.Join(dir, "cosign")
 
 	script := "#!/bin/sh\n" +
 		"echo \"$@\" >> " + logPath + "\n" +
@@ -138,14 +158,14 @@ func fakeCosign(t *testing.T) (exe, logPath string) {
 		t.Fatal(err)
 	}
 
-	return exe, logPath
+	return fakeCosignTool{exe: exe, logPath: logPath}
 }
 
 // calls reads the log of the fake cosign; "" when it never ran.
-func calls(t *testing.T, logPath string) string {
+func (f fakeCosignTool) calls(t *testing.T) string {
 	t.Helper()
 
-	data, err := os.ReadFile(logPath)
+	data, err := os.ReadFile(f.logPath)
 	if os.IsNotExist(err) {
 		return ""
 	}
@@ -157,22 +177,35 @@ func calls(t *testing.T, logPath string) string {
 	return string(data)
 }
 
+// producerSpec describes a keyless producer trusted for the claim kinds.
+type producerSpec struct {
+	id     string
+	claims []string
+}
+
 // producer is a keyless producer trusted for the claim kinds.
-func producer(id string, kinds ...string) workspace.Producer {
+func producer(spec producerSpec) workspace.Producer {
 	return workspace.Producer{
-		ID: id, Claims: kinds,
+		ID: spec.id, Claims: spec.claims,
 		Authentication: workspace.ProducerAuthentication{Method: workspace.AuthCosignKeyless, Issuer: "https://issuer.example", Identity: "ci@example"},
 	}
 }
 
+// optionsSpec configures the test evidence.Options.
+type optionsSpec struct {
+	root      string
+	cfg       *workspace.Assurance
+	cosignExe string
+}
+
 // options builds Options for a root and a configuration. Cosign comes from the fake, the clock is fixed.
-func options(root string, cfg *workspace.Assurance, cosignExe string) *evidence.Options {
+func options(spec optionsSpec) *evidence.Options {
 	return &evidence.Options{
-		Root: root, Assurance: cfg, Environments: map[string]string{"production": "prod-cluster", "staging": ""},
+		Root: spec.root, Assurance: spec.cfg, Environments: map[string]string{"production": "prod-cluster", "staging": ""},
 		Context: assurance.Context{Now: now, Revision: revision},
 		Getenv: func(name string) string {
 			if name == "COSIGN" {
-				return cosignExe
+				return spec.cosignExe
 			}
 
 			return ""
@@ -200,9 +233,12 @@ func (c *countingRun) run(ctx context.Context, name string, args []string, opts 
 	return procexec.Run(ctx, name, args, opts)
 }
 
+// renderScript is the shell body of a fake renderer script.
+type renderScript string
+
 // fakeRenderer writes a renderer script. It answers `version` with v4.3.0 and prints body for any other call, and gives
 // the Options pin of the script and the locator that finds it as `helm`.
-func fakeRenderer(t *testing.T, body string) (renderer.Locator, render.Pins) {
+func fakeRenderer(t *testing.T, body renderScript) (renderer.Locator, render.Pins) {
 	t.Helper()
 
 	if runtime.GOOS == "windows" {
@@ -214,7 +250,7 @@ func fakeRenderer(t *testing.T, body string) (renderer.Locator, render.Pins) {
 	}
 
 	path := filepath.Join(t.TempDir(), "helm")
-	script := "#!/bin/sh\nif [ \"$1\" = version ]; then echo v4.3.0; exit 0; fi\n" + body + "\n"
+	script := "#!/bin/sh\nif [ \"$1\" = version ]; then echo v4.3.0; exit 0; fi\n" + string(body) + "\n"
 
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -234,9 +270,9 @@ func fakeRenderer(t *testing.T, body string) (renderer.Locator, render.Pins) {
 }
 
 const (
-	stableManifest = `printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: shop\n'`
+	stableManifest renderScript = `printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: shop\n'`
 	// randomManifest names the resource after the process id, so two renders differ.
-	randomManifest = `printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x-%s\n  namespace: shop\n' "$$"`
+	randomManifest renderScript = `printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x-%s\n  namespace: shop\n' "$$"`
 )
 
 func plainSource(environment, path string) workspace.RenderSource {

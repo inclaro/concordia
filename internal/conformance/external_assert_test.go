@@ -35,12 +35,12 @@ func extWantText(t *testing.T, what, got string) {
 	}
 }
 
-// extWantContains reports a text that lacks the part.
-func extWantContains(t *testing.T, what, got, part string) {
+// extWantObservedContains reports a finding whose observed text lacks the part.
+func extWantObservedContains(t *testing.T, finding *conformance.Finding, part string) {
 	t.Helper()
 
-	if !strings.Contains(got, part) {
-		t.Errorf("%s %q lacks %s", what, got, part)
+	if !strings.Contains(finding.Observed, part) {
+		t.Errorf("observed %q lacks %s", finding.Observed, part)
 	}
 }
 
@@ -73,10 +73,10 @@ func extLocationPath(location *conformance.Location) string {
 }
 
 // extOwner gives the owner of a finding, or empty without one.
-func extOwner(owner *string) string {
-	if owner == nil {
+func extOwner(finding *conformance.Finding) string {
+	if finding.Owner == nil {
 		return ""
 	}
 
-	return *owner
+	return *finding.Owner
 }

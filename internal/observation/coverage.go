@@ -30,10 +30,13 @@ type FileCoverageInput struct {
 
 const noExtension = "(none)"
 
+// posixPath is a workspace-relative "/" path used for coverage classification.
+type posixPath string
+
 // extname gives the extension of a "/" path as Node.js path.extname does: a
 // dot at the start of the base name is not an extension.
-func extname(p string) string {
-	base := path.Base(p)
+func (p posixPath) extname() string {
+	base := path.Base(string(p))
 	if base == ".." {
 		return ""
 	}
@@ -46,9 +49,9 @@ func extname(p string) string {
 	return base[i:]
 }
 
-// languageOf gives the language key of a file: its lower-case extension, or noExtension.
-func languageOf(file string) string {
-	if ext := strings.ToLower(extname(file)); ext != "" {
+// language gives the language key of a file: its lower-case extension, or noExtension.
+func (p posixPath) language() string {
+	if ext := strings.ToLower(p.extname()); ext != "" {
 		return ext
 	}
 
@@ -67,25 +70,31 @@ func checkedLanguages(cov *FileCoverage, cbmFiles []string) map[string]struct{} 
 	checked := make(map[string]struct{})
 
 	for _, f := range cbmFiles {
-		checked[languageOf(fsutil.ToPosix(f))] = struct{}{}
+		checked[posixPath(fsutil.ToPosix(f)).language()] = struct{}{}
 	}
 
 	for _, f := range slices.Concat(cov.Excluded, cov.Stale) {
-		checked[languageOf(f)] = struct{}{}
+		checked[posixPath(f).language()] = struct{}{}
 	}
 
 	return checked
 }
 
-// languageGapOf gives the gap of one language, and whether its ratio is below required.
-func languageGapOf(lang string, stats LanguageCoverage, required float64) (LanguageGap, bool) {
-	if stats.Total == 0 {
+type languageGapCheck struct {
+	lang     string
+	stats    LanguageCoverage
+	required float64
+}
+
+// evaluate gives the gap of one language, and whether its ratio is below required.
+func (g languageGapCheck) evaluate() (LanguageGap, bool) {
+	if g.stats.Total == 0 {
 		return LanguageGap{}, false
 	}
 
-	ratio := float64(stats.Covered) / float64(stats.Total)
+	ratio := float64(g.stats.Covered) / float64(g.stats.Total)
 
-	return LanguageGap{Language: lang, Ratio: ratio}, ratio < required
+	return LanguageGap{Language: g.lang, Ratio: ratio}, ratio < g.required
 }
 
 // LanguageGaps gives the languages of cov with Covered/Total below required, sorted by language.
@@ -96,11 +105,12 @@ func LanguageGaps(cov *FileCoverage, cbmFiles []string, required float64) []Lang
 	gaps := []LanguageGap{}
 
 	for _, lang := range sortedKeys(cov.Languages) {
-		if !hasKey(checked, lang) {
+		if _, ok := checked[lang]; !ok {
 			continue
 		}
 
-		if gap, below := languageGapOf(lang, cov.Languages[lang], required); below {
+		check := languageGapCheck{lang: lang, stats: cov.Languages[lang], required: required}
+		if gap, below := check.evaluate(); below {
 			gaps = append(gaps, gap)
 		}
 	}
@@ -119,6 +129,11 @@ type coverageClassifier struct {
 	cbm          map[string]struct{}
 	cbmLanguages map[string]struct{}
 	dirty        map[string]struct{}
+}
+
+type scopedFile struct {
+	path posixPath
+	size int64
 }
 
 func newCoverageClassifier(input *FileCoverageInput) *coverageClassifier {
@@ -140,7 +155,7 @@ func newCoverageClassifier(input *FileCoverageInput) *coverageClassifier {
 	for _, f := range input.CbmFiles {
 		posix := fsutil.ToPosix(f)
 		classifier.cbm[posix] = struct{}{}
-		classifier.cbmLanguages[languageOf(posix)] = struct{}{}
+		classifier.cbmLanguages[posixPath(posix).language()] = struct{}{}
 	}
 
 	for _, f := range input.DirtyFiles {
@@ -151,50 +166,59 @@ func newCoverageClassifier(input *FileCoverageInput) *coverageClassifier {
 }
 
 // inScope says whether a file matches the Include and ScopeGlobs filters.
-func (c *coverageClassifier) inScope(file string) bool {
-	if c.matchInclude != nil && !c.matchInclude(file) {
+func (c *coverageClassifier) inScope(file posixPath) bool {
+	raw := string(file)
+	if c.matchInclude != nil && !c.matchInclude(raw) {
 		return false
 	}
 
-	return c.matchScope == nil || c.matchScope(file)
+	return c.matchScope == nil || c.matchScope(raw)
 }
 
 // count adds one file in scope to the coverage.
-func (c *coverageClassifier) count(cov *FileCoverage, file string, size int64) {
+func (c *coverageClassifier) count(cov *FileCoverage, entry scopedFile) {
+	file := string(entry.path)
 	cov.Total++
-	cov.Bytes.Total += size
+	cov.Bytes.Total += entry.size
 
-	ext := languageOf(file)
+	ext := entry.path.language()
 
 	lang := cov.Languages[ext]
 	lang.Total++
 
 	excluded := c.matchExclude(file)
+	_, isDirty := c.dirty[file]
+	_, isIndexed := c.cbm[file]
 
 	switch {
 	case excluded:
 		cov.Excluded = append(cov.Excluded, file)
-	case hasKey(c.dirty, file):
+	case isDirty:
 		cov.Stale = append(cov.Stale, file)
-	case !hasKey(c.cbm, file):
+	case !isIndexed:
 		cov.Unindexed = append(cov.Unindexed, file)
 	default:
 		cov.Covered++
-		cov.Bytes.Covered += size
+		cov.Bytes.Covered += entry.size
 		lang.Covered++
 	}
 
-	if !excluded && !hasKey(c.cbmLanguages, ext) {
+	if _, supported := c.cbmLanguages[ext]; !excluded && !supported {
 		cov.Unsupported = append(cov.Unsupported, file)
 	}
 
 	cov.Languages[ext] = lang
 }
 
-// coverageRatio gives covered/total, or 1 for an empty total.
-func coverageRatio(covered, total float64) float64 {
-	if total > 0 {
-		return covered / total
+type coverageFraction struct {
+	covered float64
+	total   float64
+}
+
+// ratio gives covered/total, or 1 for an empty total.
+func (f coverageFraction) ratio() float64 {
+	if f.total > 0 {
+		return f.covered / f.total
 	}
 
 	return 1
@@ -216,13 +240,14 @@ func ComputeFileCoverage(input *FileCoverageInput) FileCoverage {
 	}
 
 	for _, file := range uniqueSortedPosix(input.WorkspaceFiles) {
-		if classifier.inScope(file) {
-			classifier.count(&cov, file, input.Sizes[file])
+		p := posixPath(file)
+		if classifier.inScope(p) {
+			classifier.count(&cov, scopedFile{path: p, size: input.Sizes[file]})
 		}
 	}
 
-	cov.Ratio = coverageRatio(float64(cov.Covered), float64(cov.Total))
-	cov.Bytes.Ratio = coverageRatio(float64(cov.Bytes.Covered), float64(cov.Bytes.Total))
+	cov.Ratio = coverageFraction{covered: float64(cov.Covered), total: float64(cov.Total)}.ratio()
+	cov.Bytes.Ratio = coverageFraction{covered: float64(cov.Bytes.Covered), total: float64(cov.Bytes.Total)}.ratio()
 	cov.EmptyScope = cov.Total == 0
 
 	return cov
@@ -245,12 +270,6 @@ func FileSizes(root string, files []string) map[string]int64 {
 	}
 
 	return sizes
-}
-
-func hasKey(set map[string]struct{}, key string) bool {
-	_, ok := set[key]
-
-	return ok
 }
 
 func uniqueSortedPosix(files []string) []string {

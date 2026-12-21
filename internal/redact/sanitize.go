@@ -7,53 +7,69 @@ import (
 	"unicode/utf8"
 )
 
+type sanitizeMode struct {
+	oneLine bool
+}
+
 // Sanitize makes text from repository content, provider output, or node names safe to print to a
 // terminal, or to write to SARIF or JUnit. It replaces each ANSI escape character and other
 // control character, DEL, C1 control, invalid UTF-8 byte, and invisible or bidirectional
 // formatting character with a visible escape such as `\x1b` or `\u202e`. Newline and tab stay.
 // Text without such characters is returned unchanged.
-func Sanitize(text string) string { return sanitize(text, false) }
+func Sanitize(text string) string { return (sanitizeMode{}).apply(text) }
 
 // SanitizeLine is Sanitize for text that must stay on one line (a node name, a message in a
 // list): a newline is escaped too, as `\n`. Tab stays.
-func SanitizeLine(text string) string { return sanitize(text, true) }
+func SanitizeLine(text string) string { return (sanitizeMode{oneLine: true}).apply(text) }
 
-func sanitize(text string, oneLine bool) string {
-	if !needsEscape(text, oneLine) {
+func (m sanitizeMode) apply(text string) string {
+	if !m.needsEscape(text) {
 		return text
 	}
 
 	var out strings.Builder
 
 	for i := 0; i < len(text); {
-		char, size := utf8.DecodeRuneInString(text[i:])
-
-		switch {
-		case char == utf8.RuneError && size <= 1:
-			fmt.Fprintf(&out, `\x%02x`, text[i])
-		case char == '\n' && oneLine:
-			out.WriteString(`\n`)
-		case char == '\r':
-			out.WriteString(`\r`)
-		case isUnsafe(char):
-			out.WriteString(escapeRune(char))
-		default:
-			out.WriteRune(char)
-		}
-
-		i += size
+		i += m.writeNext(&out, text[i:])
 	}
 
 	return out.String()
 }
 
-func needsEscape(text string, oneLine bool) bool {
+func (m sanitizeMode) writeNext(out *strings.Builder, rest string) int {
+	char, size := utf8.DecodeRuneInString(rest)
+
+	switch {
+	case char == utf8.RuneError && size <= 1:
+		fmt.Fprintf(out, `\x%02x`, rest[0])
+	case char == '\n' && m.oneLine:
+		out.WriteString(`\n`)
+	case char == '\r':
+		out.WriteString(`\r`)
+	case isUnsafe(char):
+		out.WriteString(escapeRune(char))
+	default:
+		out.WriteRune(char)
+	}
+
+	return size
+}
+
+func (m sanitizeMode) shouldEscape(char rune) bool {
+	if m.oneLine && char == '\n' {
+		return true
+	}
+
+	return isUnsafe(char)
+}
+
+func (m sanitizeMode) needsEscape(text string) bool {
 	if !utf8.ValidString(text) {
 		return true
 	}
 
 	for _, r := range text {
-		if isUnsafe(r) || oneLine && r == '\n' {
+		if m.shouldEscape(r) {
 			return true
 		}
 	}

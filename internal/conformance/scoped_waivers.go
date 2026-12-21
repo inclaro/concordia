@@ -107,31 +107,47 @@ func verifyScopedWaivers(ctx context.Context, input scopedWaiversIn) (scopedWaiv
 		return scopedWaiversOut{}, nil, nil
 	}
 
-	state := &scopedState{verifications: make(map[string]exceptions.Verification, len(results)), evidence: map[string][]exceptions.EvidenceResult{}}
+	verifications, diagnostics := collectScopedVerifications(results)
+	evidence, warnings := resolveScopedEvidence(input.options.Workspace.Root, input.waivers)
+	diagnostics = append(diagnostics, warnings...)
+
+	return scopedWaiversOut{scoped: &scopedState{verifications: verifications, evidence: evidence}}, diagnostics, nil
+}
+
+func collectScopedVerifications(results []exceptions.Verification) (map[string]exceptions.Verification, []diag.Diagnostic) {
+	verifications := make(map[string]exceptions.Verification, len(results))
 
 	var diagnostics []diag.Diagnostic
 
 	for i := range results {
-		state.verifications[results[i].WaiverID] = results[i]
+		verifications[results[i].WaiverID] = results[i]
 
 		if d := results[i].Diagnostic; d != nil {
 			diagnostics = append(diagnostics, *d)
 		}
 	}
 
-	for i := range input.waivers {
-		entry := &input.waivers[i]
+	return verifications, diagnostics
+}
+
+func resolveScopedEvidence(root string, waivers []exceptions.Waiver) (map[string][]exceptions.EvidenceResult, []diag.Diagnostic) {
+	evidence := map[string][]exceptions.EvidenceResult{}
+
+	var diagnostics []diag.Diagnostic
+
+	for i := range waivers {
+		entry := &waivers[i]
 		if !entry.IsScoped() {
 			continue
 		}
 
-		found, warnings := exceptions.ResolveEvidence(input.options.Workspace.Root, entry)
-		state.evidence[entry.ID] = found
+		found, warnings := exceptions.ResolveEvidence(root, entry)
+		evidence[entry.ID] = found
 
 		diagnostics = append(diagnostics, warnings...)
 	}
 
-	return scopedWaiversOut{scoped: state}, diagnostics, nil
+	return evidence, diagnostics
 }
 
 // applicable gives the waivers that may be applied: every finding waiver, and the scoped waivers whose approver
@@ -161,14 +177,7 @@ func (s *scopedState) records(waivers []exceptions.Waiver, findings []Finding, w
 		return nil
 	}
 
-	covered := map[string][]string{}
-
-	for i := range findings {
-		if ref := findings[i].DispositionRef; ref != nil {
-			covered[*ref] = append(covered[*ref], findings[i].Fingerprint)
-		}
-	}
-
+	covered := coveredFindingsByWaiver(findings)
 	out := []ScopedWaiver{}
 
 	for i := range waivers {
@@ -177,34 +186,50 @@ func (s *scopedState) records(waivers []exceptions.Waiver, findings []Finding, w
 			continue
 		}
 
-		sum, err := entry.Digest()
-		if err != nil {
-			sum = ""
-		}
-
-		state := waiverStateExpired
-		if exceptions.IsWaiverActive(entry, when) {
-			state = waiverStateActive
-		}
-
-		fingerprints := slices.Clone(covered[entry.ID])
-		slices.SortFunc(fingerprints, canonjson.CompareUTF16)
-
-		verification := s.verifications[entry.ID]
-		verification.Detail, _ = redact.Default().RedactValue("detail", verification.Detail)
-
-		owner, _ := redact.Default().RedactValue("owner", entry.Owner)
-
-		out = append(out, ScopedWaiver{
-			ID: entry.ID, Rule: entry.Rule, Scope: *entry.Scope, Owner: owner, Expires: entry.Expires, State: state, Digest: sum,
-			Approver: *entry.Approver, Verification: verification,
-			CompensatingEvidence: nonNilEvidence(s.evidence[entry.ID]), CoveredFindings: nonNilStrings(fingerprints),
-		})
+		out = append(out, s.buildRecord(entry, covered[entry.ID], when))
 	}
 
 	slices.SortFunc(out, func(a, b ScopedWaiver) int { return canonjson.CompareUTF16(a.ID, b.ID) })
 
 	return out
+}
+
+func coveredFindingsByWaiver(findings []Finding) map[string][]string {
+	covered := map[string][]string{}
+
+	for i := range findings {
+		if ref := findings[i].DispositionRef; ref != nil {
+			covered[*ref] = append(covered[*ref], findings[i].Fingerprint)
+		}
+	}
+
+	return covered
+}
+
+func (s *scopedState) buildRecord(entry *exceptions.Waiver, covered []string, when time.Time) ScopedWaiver {
+	sum, err := entry.Digest()
+	if err != nil {
+		sum = ""
+	}
+
+	state := waiverStateExpired
+	if exceptions.IsWaiverActive(entry, when) {
+		state = waiverStateActive
+	}
+
+	fingerprints := slices.Clone(covered)
+	slices.SortFunc(fingerprints, canonjson.CompareUTF16)
+
+	verification := s.verifications[entry.ID]
+	verification.Detail, _ = redact.Default().RedactValue("detail", verification.Detail)
+
+	owner, _ := redact.Default().RedactValue("owner", entry.Owner)
+
+	return ScopedWaiver{
+		ID: entry.ID, Rule: entry.Rule, Scope: *entry.Scope, Owner: owner, Expires: entry.Expires, State: state, Digest: sum,
+		Approver: *entry.Approver, Verification: verification,
+		CompensatingEvidence: nonNilEvidence(s.evidence[entry.ID]), CoveredFindings: nonNilStrings(fingerprints),
+	}
 }
 
 func nonNilEvidence(list []exceptions.EvidenceResult) []exceptions.EvidenceResult {

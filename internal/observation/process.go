@@ -271,7 +271,7 @@ func (c *ProcessClient) callOnce(ctx context.Context, tool string, args map[stri
 		return nil, c.failSession(callCtx, info, err)
 	}
 
-	return resultBody(tool, args, res)
+	return toolCall{tool: tool, args: args}.resultBody(res)
 }
 
 // withTimeout limits ctx to timeout. A timeout of 0 or less means no limit.
@@ -310,7 +310,7 @@ func (c *ProcessClient) ensureSession(callCtx context.Context, info callInfo) (*
 func (c *ProcessClient) failSession(callCtx context.Context, info callInfo, cause error) error {
 	stderr := c.stopSession()
 
-	return failureOf(callCtx, info, c.opts.Executable, cause, stderr)
+	return failureOf(callCtx, &callFailure{info: info, executable: c.opts.Executable, cause: cause, stderr: processOutput(stderr)})
 }
 
 // stopSession ends the process of the session and gives its stderr text.

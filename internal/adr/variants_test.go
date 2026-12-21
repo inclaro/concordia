@@ -225,6 +225,13 @@ func wantEdgesNameDecisions(t *testing.T, edges []adr.SupersedesEdge, byPath map
 func (v *variant) wantExpectNamesDecisions(t *testing.T, byPath map[string]adr.EvidenceDecision) {
 	t.Helper()
 
+	v.wantApplicabilityNamesDecisions(t, byPath)
+	v.wantLinksNameDecisions(t, byPath)
+}
+
+func (v *variant) wantApplicabilityNamesDecisions(t *testing.T, byPath map[string]adr.EvidenceDecision) {
+	t.Helper()
+
 	for path := range v.Expect.Applicability {
 		if _, ok := byPath[path]; !ok {
 			t.Fatalf("expected applicability of %s, which the variant does not list", path)
@@ -234,6 +241,10 @@ func (v *variant) wantExpectNamesDecisions(t *testing.T, byPath map[string]adr.E
 	if len(v.Expect.Applicability) != len(v.Decisions) {
 		t.Fatalf("applicability lists %d decisions, the variant has %d", len(v.Expect.Applicability), len(v.Decisions))
 	}
+}
+
+func (v *variant) wantLinksNameDecisions(t *testing.T, byPath map[string]adr.EvidenceDecision) {
+	t.Helper()
 
 	for _, l := range v.Expect.Links {
 		if _, ok := byPath[l.Successor]; !ok {

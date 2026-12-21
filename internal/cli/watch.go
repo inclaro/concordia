@@ -69,7 +69,7 @@ func newWatchCmd(host *Host) *cobra.Command {
 		}),
 	}
 
-	addChoiceFlag(cmd, false, &opts.rules, "rules", "rules to report: changed|all", watchRulesAll, watchRulesChanged)
+	addChoiceFlag(cmd, choiceFlag{target: &opts.rules, name: "rules", usage: "rules to report: changed|all", choices: []string{watchRulesAll, watchRulesChanged}})
 	cmd.Flags().IntVar(&opts.debounce, "debounce", defaultDebounceMs, "milliseconds between source polls (at least 200)")
 	cmd.Flags().BoolVar(&opts.render, "render", false, "write the Structurizr DSL after each cycle")
 

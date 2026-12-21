@@ -84,8 +84,12 @@ func TestResolveOfflineWithoutEntryGivesINT012(t *testing.T) {
 	r := newResolver(t, srv, true)
 
 	p, code, detail := r.Resolve(context.Background(), srv.URL+"/req.json")
-	if p != "" || code != diag.INT012 || !strings.Contains(detail, "--offline") {
+	if p != "" || code != diag.INT012 {
 		t.Errorf("%q %s %s", p, code, detail)
+	}
+
+	if !strings.Contains(detail, "--offline") {
+		t.Errorf("detail %q does not mention --offline", detail)
 	}
 }
 
@@ -151,8 +155,16 @@ func TestResolveRejectsUserinfo(t *testing.T) {
 	r := &remote.Resolver{Root: t.TempDir(), Offline: false}
 
 	p, code, detail := r.Resolve(context.Background(), "https://user:pw@example.com/a.json")
-	if p != "" || code != diag.INT012 || !strings.Contains(detail, "userinfo in URLs is not supported") || strings.Contains(detail, "pw") {
-		t.Errorf("%q %s %s", p, code, detail)
+	if p != "" || code != diag.INT012 {
+		t.Fatalf("%q %s %s", p, code, detail)
+	}
+
+	if !strings.Contains(detail, "userinfo in URLs is not supported") {
+		t.Errorf("unexpected detail %q", detail)
+	}
+
+	if strings.Contains(detail, "pw") {
+		t.Errorf("credentials leaked in detail %q", detail)
 	}
 }
 

@@ -560,7 +560,7 @@ func (b *budget) read(archive *tar.Reader, hdr *tar.Header) ([]byte, error) {
 		return nil, err
 	}
 
-	return content, b.bytes(len(content))
+	return content, b.addContent(content)
 }
 
 func (b *budget) entry() error {
@@ -572,8 +572,8 @@ func (b *budget) entry() error {
 	return nil
 }
 
-func (b *budget) bytes(n int) error {
-	b.total += int64(n)
+func (b *budget) addContent(content []byte) error {
+	b.total += int64(len(content))
 	if b.total > maxTotalSize {
 		return invalid(fmt.Sprintf("the archive content is larger than %d bytes", int64(maxTotalSize)))
 	}
@@ -643,7 +643,7 @@ func (x *extraction) read(archive *tar.Reader) error {
 			return err
 		}
 
-		if err := x.accept(hdr.Name, content); err != nil {
+		if err := x.accept(Entry{Path: hdr.Name, Data: content}); err != nil {
 			return err
 		}
 	}
@@ -657,23 +657,23 @@ func (x *extraction) read(archive *tar.Reader) error {
 
 // accept checks the next file of the archive. The first one must be the manifest, the others
 // must be listed in it.
-func (x *extraction) accept(name string, content []byte) error {
+func (x *extraction) accept(entry Entry) error {
 	if x.manifest == nil {
-		return x.acceptManifest(name, content)
+		return x.acceptManifest(entry)
 	}
 
-	return x.acceptListed(name, content)
+	return x.acceptListed(entry)
 }
 
 // acceptManifest reads the first entry of the archive, which must be the manifest,
 // extracts it and keeps the manifest with its file list by path.
-func (x *extraction) acceptManifest(name string, content []byte) error {
-	if name != ManifestPath {
+func (x *extraction) acceptManifest(entry Entry) error {
+	if entry.Path != ManifestPath {
 		return invalid("the first entry is not " + ManifestPath)
 	}
 
 	manifest := &Manifest{}
-	if err := json.Unmarshal(content, manifest); err != nil {
+	if err := json.Unmarshal(entry.Data, manifest); err != nil {
 		return invalid("manifest.json: " + err.Error())
 	}
 
@@ -686,40 +686,40 @@ func (x *extraction) acceptManifest(name string, content []byte) error {
 		listed[f.Path] = f
 	}
 
-	if err := x.extract(ManifestPath, content); err != nil {
+	if err := x.extract(Entry{Path: ManifestPath, Data: entry.Data}); err != nil {
 		return err
 	}
 
 	x.manifest = manifest
 	x.listed = listed
-	x.text = content
+	x.text = entry.Data
 
 	return nil
 }
 
 // acceptListed checks an entry after the manifest against the manifest (listed, once, size, digest),
 // then extracts it.
-func (x *extraction) acceptListed(name string, content []byte) error {
-	want, ok := x.listed[name]
+func (x *extraction) acceptListed(entry Entry) error {
+	want, ok := x.listed[entry.Path]
 	if !ok {
-		return invalid(fmt.Sprintf("file %s is not in the manifest", name))
+		return invalid(fmt.Sprintf("file %s is not in the manifest", entry.Path))
 	}
 
-	if _, dup := x.seen[name]; dup {
-		return invalid(fmt.Sprintf("file %s appears two times", name))
+	if _, dup := x.seen[entry.Path]; dup {
+		return invalid(fmt.Sprintf("file %s appears two times", entry.Path))
 	}
 
-	x.seen[name] = struct{}{}
+	x.seen[entry.Path] = struct{}{}
 
-	if int64(len(content)) != want.Size {
-		return invalid(fmt.Sprintf("file %s has size %d, the manifest says %d", name, len(content), want.Size))
+	if int64(len(entry.Data)) != want.Size {
+		return invalid(fmt.Sprintf("file %s has size %d, the manifest says %d", entry.Path, len(entry.Data), want.Size))
 	}
 
-	if digest.OfBytes(content) != want.SHA256 {
-		return invalid(fmt.Sprintf("file %s does not match the digest in the manifest", name))
+	if digest.OfBytes(entry.Data) != want.SHA256 {
+		return invalid(fmt.Sprintf("file %s does not match the digest in the manifest", entry.Path))
 	}
 
-	return x.extract(name, content)
+	return x.extract(entry)
 }
 
 // finish checks that the archive had a manifest and every file that it lists.
@@ -731,14 +731,14 @@ func (x *extraction) finish() error {
 	return allSeen(x.manifest, x.seen)
 }
 
-func (x *extraction) extract(name string, content []byte) error {
+func (x *extraction) extract(entry Entry) error {
 	if x.dir == "" {
 		return nil
 	}
 
-	target := filepath.Join(x.dir, filepath.FromSlash(name))
-	if err := fsutil.WriteFileAtomic(target, content); err != nil {
-		return fmt.Errorf("extract %s: %w", name, err)
+	target := filepath.Join(x.dir, filepath.FromSlash(entry.Path))
+	if err := fsutil.WriteFileAtomic(target, entry.Data); err != nil {
+		return fmt.Errorf("extract %s: %w", entry.Path, err)
 	}
 
 	x.written = append(x.written, target)

@@ -54,7 +54,11 @@ func TestSuggestDefaultsMissingProductionDeploymentView(t *testing.T) {
 	}
 
 	d := got[0]
-	if d.Code != diag.DGM005 || d.Severity != diag.SeverityInfo || !strings.Contains(d.Message, "deployment view for the production environment 'prod'") {
+	if d.Code != diag.DGM005 || d.Severity != diag.SeverityInfo {
+		t.Errorf("got %s %s: %s", d.Code, d.Severity, d.Message)
+	}
+
+	if !strings.Contains(d.Message, "deployment view for the production environment 'prod'") {
 		t.Errorf("got %s %s: %s", d.Code, d.Severity, d.Message)
 	}
 

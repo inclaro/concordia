@@ -120,27 +120,11 @@ func (r *approverRun) anchored(content []byte, waiverID string, missing *bool) (
 
 // verifyApprover verifies one scoped waiver.
 func (r *approverRun) verifyApprover(ctx context.Context, entry *Waiver) (Verification, error) {
-	register := r.register
-
-	canonical, err := entry.CanonicalJSON()
-	if err != nil {
-		return Verification{}, err
-	}
-
-	sum, err := entry.Digest()
-	if err != nil {
-		return Verification{}, err
-	}
-
 	missing := false
-	rec := assessment.Record{
-		Kind: RecordKind, ID: entry.ID, Path: register, Digest: sum, Canonical: canonical,
-		Reviewer: assessment.Reviewer{Identity: entry.Approver.Identity, Authority: entry.Approver.Authority},
-		Role:     RoleOf(entry),
-		Bundle:   path.Join(path.Dir(register), signaturesDir, entry.ID+signatureSuffix),
-		ParseAt: func(content []byte) (assessment.Anchored, error) {
-			return r.anchored(content, entry.ID, &missing)
-		},
+
+	rec, err := r.buildRecord(entry, &missing)
+	if err != nil {
+		return Verification{}, err
 	}
 
 	res, err := r.verifier.Verify(ctx, rec)
@@ -148,6 +132,32 @@ func (r *approverRun) verifyApprover(ctx context.Context, entry *Waiver) (Verifi
 		return Verification{}, fmt.Errorf("verify the approver of waiver %s: %w", entry.ID, err)
 	}
 
+	return r.buildVerification(entry, &res, missing), nil
+}
+
+func (r *approverRun) buildRecord(entry *Waiver, missing *bool) (assessment.Record, error) {
+	canonical, err := entry.CanonicalJSON()
+	if err != nil {
+		return assessment.Record{}, err
+	}
+
+	sum, err := entry.Digest()
+	if err != nil {
+		return assessment.Record{}, err
+	}
+
+	return assessment.Record{
+		Kind: RecordKind, ID: entry.ID, Path: r.register, Digest: sum, Canonical: canonical,
+		Reviewer: assessment.Reviewer{Identity: entry.Approver.Identity, Authority: entry.Approver.Authority},
+		Role:     RoleOf(entry),
+		Bundle:   path.Join(path.Dir(r.register), signaturesDir, entry.ID+signatureSuffix),
+		ParseAt: func(content []byte) (assessment.Anchored, error) {
+			return r.anchored(content, entry.ID, missing)
+		},
+	}, nil
+}
+
+func (r *approverRun) buildVerification(entry *Waiver, res *assessment.VerifyResult, missing bool) Verification {
 	one := Verification{
 		WaiverID: entry.ID, Verified: res.Applied, Mechanism: res.Mechanism, Authority: res.Authority,
 		Signer: res.Signer, Reason: res.Reason, Detail: res.Detail,
@@ -155,12 +165,12 @@ func (r *approverRun) verifyApprover(ctx context.Context, entry *Waiver) (Verifi
 
 	switch {
 	case res.Applied:
-		return one, nil
+		return one
 	case res.Unknown != nil:
 		one.Reason, one.Detail = res.Unknown.Reason, res.Unknown.Detail
 	case missing && res.Reason == assessment.DigestMismatch:
 		one.Reason = assessment.NotOnAnchor
-		one.Detail = fmt.Sprintf("waiver '%s' is not in %s at the trust anchor; merge it into the anchor first", entry.ID, register)
+		one.Detail = fmt.Sprintf("waiver '%s' is not in %s at the trust anchor; merge it into the anchor first", entry.ID, r.register)
 	}
 
 	if one.Authority == "" {
@@ -169,10 +179,10 @@ func (r *approverRun) verifyApprover(ctx context.Context, entry *Waiver) (Verifi
 
 	d := diag.New(diag.EXC009, diag.Detail(fmt.Sprintf("%s: approver '%s' (authority '%s') is not verified: %s: %s",
 		entry.ID, entry.Approver.Identity, entry.Approver.Authority, one.Reason, one.Detail)),
-		diag.WithSource(diag.Source{URI: register}))
+		diag.WithSource(diag.Source{URI: r.register}))
 	one.Diagnostic = &d
 
-	return one, nil
+	return one
 }
 
 // RoleOf gives the authority role that the approver of the waiver needs: `governance` for a waiver of the

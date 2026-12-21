@@ -1,7 +1,6 @@
 package workspace_test
 
 import (
-	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -57,17 +56,6 @@ func writeWorkspace(t *testing.T, yaml string) string {
 	return filepath.Join(dir, workspaceFile)
 }
 
-func failure(t *testing.T, err error) *diag.Error {
-	t.Helper()
-
-	var de *diag.Error
-	if !errors.As(err, &de) {
-		t.Fatalf("expected a *diag.Error, got %v", err)
-	}
-
-	return de
-}
-
 func TestLoadAppliesDefaults(t *testing.T) {
 	t.Parallel()
 
@@ -92,30 +80,6 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	expectEqual(t, "architecture source", w.Architecture.Source, "architecture/a.calm.json")
 	expectEqual(t, "architecture patterns", len(w.Architecture.Patterns), 0)
 	expectDefaultedFiles(t, w)
-}
-
-// expectObservationDefaults checks the observation defaults that the base workspace leaves to the loader.
-func expectObservationDefaults(t *testing.T, o *workspace.Observation) {
-	t.Helper()
-
-	expectEqual(t, "index mode", o.IndexMode, workspace.IndexModeFast)
-	expectEqual(t, "executable", o.Executable, "codebase-memory-mcp")
-	expectEqual(t, "retries", o.Retries, 1)
-	expectEqual(t, "timeout seconds", o.TimeoutSeconds, 300)
-	expectEqual(t, "index timeout seconds", o.IndexTimeoutSeconds, 1800)
-	expectEqual(t, "provider", o.Provider, "codebase-memory-mcp")
-}
-
-// expectDefaultedFiles checks the default file locations of bindings, policies, exceptions and projection.
-func expectDefaultedFiles(t *testing.T, w *workspace.Workspace) {
-	t.Helper()
-
-	expectEqual(t, "bindings file", w.Bindings.Files[0], "bindings/concordia.bindings.yaml")
-	expectEqual(t, "policies file", w.Policies.Files[0], "policies/**/*.policy.yaml")
-	expectEqual(t, "exceptions baseline", w.Exceptions.Baseline, "exceptions/concordia.baseline.json")
-	expectEqual(t, "exceptions waivers", w.Exceptions.Waivers, "exceptions/waivers.yaml")
-	expectEqual(t, "projection output", w.Projection.Output, "build/concordia/structurizr")
-	expectEqual(t, "projection provider", w.Projection.Provider, "structurizr")
 }
 
 func TestLoadDefaultCheckValues(t *testing.T) {
@@ -426,11 +390,18 @@ func TestLoadNamesTheViewOfAMissingKey(t *testing.T) {
 	}
 }
 
+func isMissingOwnerCause(c *diag.Diagnostic) bool {
+	if c.Code != diag.DGM001 {
+		return false
+	}
+
+	return strings.Contains(c.Message, "payments-container") && strings.Contains(c.Message, "owner")
+}
+
 // hasViewOfMissingOwner is true when a CO-DGM-001 cause names the payments-container view and the owner key.
 func hasViewOfMissingOwner(causes []diag.Diagnostic) bool {
 	for i := range causes {
-		c := &causes[i]
-		if c.Code == diag.DGM001 && strings.Contains(c.Message, "payments-container") && strings.Contains(c.Message, "owner") {
+		if isMissingOwnerCause(&causes[i]) {
 			return true
 		}
 	}

@@ -524,8 +524,10 @@ func patternCheckUniqueIDs(results *findings, root match) {
 
 	seen := valueSet{}
 
-	detectDuplicates(results, rulePatternUniqueIDs, diag.INT014, nodeIDs, seen)
-	detectDuplicates(results, rulePatternUniqueIDs, diag.INT014, relationshipIDs, seen)
+	patternDup := duplicateRule{rule: rulePatternUniqueIDs, code: diag.INT014}
+
+	results.detectDuplicates(patternDup, nodeIDs, seen)
+	results.detectDuplicates(patternDup, relationshipIDs, seen)
 
 	for _, group := range patternGroupMatches(interfaceIDs, patternExclusiveGroup) {
 		patternCheckExclusiveGroup(results, group, seen)
@@ -550,10 +552,12 @@ func patternInterfaceIDMatches(root match) []match {
 func patternCheckExclusiveGroup(results *findings, group []match, seen valueSet) {
 	choices, fixed := patternSplitAlternatives(group)
 
-	detectDuplicates(results, rulePatternUniqueIDs, diag.INT014, fixed, seen)
+	patternDup := duplicateRule{rule: rulePatternUniqueIDs, code: diag.INT014}
+
+	results.detectDuplicates(patternDup, fixed, seen)
 
 	for _, choice := range patternGroupMatches(choices, patternContainingDeclaration) {
-		detectDuplicates(results, rulePatternUniqueIDs, diag.INT014, choice, maps.Clone(seen))
+		results.detectDuplicates(patternDup, choice, maps.Clone(seen))
 	}
 
 	for _, m := range choices {

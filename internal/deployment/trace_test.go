@@ -430,9 +430,9 @@ func TestTraceSummaryCountsEverySubject(t *testing.T) {
 		ids = append(ids, id)
 
 		if i < 7 {
-			workload := w.workload("w"+id, "production", fmt.Sprintf("k8s/prod/%s.yaml", id), "apps/Deployment/shop/"+id)
-			w.bind(workload, id, "bind-"+id)
-			w.uses(workload, w.image("i"+id, "registry.example/shop/"+id), "app", "registry.example/shop/"+id+"@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+			workload := w.workload(worldNode("w"+id), "production", testPath(fmt.Sprintf("k8s/prod/%s.yaml", id)), testLabel("apps/Deployment/shop/"+id))
+			w.bind(workload, testService(id), testLabel("bind-"+id))
+			w.uses(workload, w.image(worldNode("i"+id), testImage("registry.example/shop/"+id)), "app", testImage("registry.example/shop/"+id+"@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))
 		}
 	}
 

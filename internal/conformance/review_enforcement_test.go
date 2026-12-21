@@ -121,11 +121,20 @@ func TestMandatoryReviewRuleWithoutAuthorityOrAnchorGivesASM004(t *testing.T) {
 			t.Parallel()
 
 			failure := asDiagError(t, cfg.ValidateEnforcement(rules, reviewGuarantees(declared, tc.authorities, tc.anchor)), diag.ASM004)
-			if !strings.Contains(failure.Diagnostic.Message, "REV-APR-001") || !strings.Contains(failure.Diagnostic.Message, "production") ||
-				!strings.Contains(strings.Join(messagesOf(failure), "\n"), tc.want) {
-				t.Errorf("messages = %v", messagesOf(failure))
-			}
+			assertASM004Message(t, failure, tc.want)
 		})
+	}
+}
+
+func assertASM004Message(t *testing.T, failure *diag.Error, want string) {
+	t.Helper()
+
+	if !strings.Contains(failure.Diagnostic.Message, "REV-APR-001") || !strings.Contains(failure.Diagnostic.Message, "production") {
+		t.Errorf("messages = %v", messagesOf(failure))
+	}
+
+	if !strings.Contains(strings.Join(messagesOf(failure), "\n"), want) {
+		t.Errorf("messages = %v", messagesOf(failure))
 	}
 }
 

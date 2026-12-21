@@ -120,10 +120,7 @@ func Parse(path string, data []byte) (Loaded, error) {
 
 	loaded := Loaded{Path: path, Digest: digest.OfBytes(data), Form: form}
 	if err == nil {
-		err = decodeMembers(fields, map[string]any{
-			"_type": &loaded.Statement.Type, "subject": &loaded.Statement.Subject,
-			"predicateType": &loaded.Statement.PredicateType, predicateKey: &loaded.Statement.Predicate,
-		})
+		err = decodeStatementFields(fields, &loaded.Statement)
 	}
 
 	if err == nil {
@@ -135,6 +132,13 @@ func Parse(path string, data []byte) (Loaded, error) {
 	}
 
 	return loaded, nil
+}
+
+func decodeStatementFields(fields map[string]json.RawMessage, stmt *Statement) error {
+	return decodeMembers(fields, map[string]any{
+		"_type": &stmt.Type, "subject": &stmt.Subject,
+		"predicateType": &stmt.PredicateType, predicateKey: &stmt.Predicate,
+	})
 }
 
 // envelopePayload checks the payload type of an envelope and decodes its payload.
@@ -163,15 +167,31 @@ func (s *Statement) validate() error {
 		return errors.New("the statement has no subject")
 	}
 
-	for i, subject := range s.Subject {
-		if len(subject.Digest) == 0 {
-			return fmt.Errorf("subject %d has no digest", i)
-		}
+	return validateSubjects(s.Subject)
+}
 
-		for alg, value := range subject.Digest {
-			if value == "" {
-				return fmt.Errorf("subject %d has an empty %s digest", i, alg)
-			}
+func validateSubjects(subjects []Subject) error {
+	for i := range subjects {
+		if err := validateSubject(&subjects[i]); err != nil {
+			return fmt.Errorf("subject %d %w", i, err)
+		}
+	}
+
+	return nil
+}
+
+func validateSubject(subject *Subject) error {
+	if len(subject.Digest) == 0 {
+		return errors.New("has no digest")
+	}
+
+	return validateDigestMap(subject.Digest)
+}
+
+func validateDigestMap(digests map[string]string) error {
+	for alg, value := range digests {
+		if value == "" {
+			return fmt.Errorf("has an empty %s digest", alg)
 		}
 	}
 
@@ -188,6 +208,11 @@ func jsonProblem(err error) error {
 	return err
 }
 
+type statementSource struct {
+	read func(path string) ([]byte, error)
+	path string
+}
+
 // LoadAll reads each path with read and parses it. A file that cannot be read or is not a valid statement gives one
 // CO-PRV-009 warning and does not stop the others. The statements come sorted by path.
 func LoadAll(paths []string, read func(path string) ([]byte, error)) ([]Loaded, []diag.Diagnostic) {
@@ -202,19 +227,9 @@ func LoadAll(paths []string, read func(path string) ([]byte, error)) ([]Loaded, 
 	)
 
 	for _, path := range sorted {
-		data, err := read(path)
-		if err != nil {
-			bad := &MalformedError{Path: path, Reason: "cannot be read: " + err.Error()}
-			diags = append(diags, bad.Diagnostic())
-
-			continue
-		}
-
-		one, err := Parse(path, data)
-
-		var bad *MalformedError
-		if errors.As(err, &bad) {
-			diags = append(diags, bad.Diagnostic())
+		one, warn := loadStatementSource(statementSource{path: path, read: read})
+		if warn != nil {
+			diags = append(diags, *warn)
 
 			continue
 		}
@@ -223,6 +238,27 @@ func LoadAll(paths []string, read func(path string) ([]byte, error)) ([]Loaded, 
 	}
 
 	return loaded, diags
+}
+
+func loadStatementSource(src statementSource) (Loaded, *diag.Diagnostic) {
+	data, err := src.read(src.path)
+	if err != nil {
+		bad := &MalformedError{Path: src.path, Reason: "cannot be read: " + err.Error()}
+		warn := bad.Diagnostic()
+
+		return Loaded{}, &warn
+	}
+
+	one, err := Parse(src.path, data)
+
+	var bad *MalformedError
+	if errors.As(err, &bad) {
+		warn := bad.Diagnostic()
+
+		return Loaded{}, &warn
+	}
+
+	return one, nil
 }
 
 // Digest is a subject digest to compare: an algorithm and a value.
@@ -234,11 +270,20 @@ type Digest struct {
 // ParseDigest reads `sha256:<hex>` (or any `<algorithm>:<value>`).
 func ParseDigest(text string) (Digest, bool) {
 	alg, value, ok := strings.Cut(text, ":")
-	if !ok || alg == "" || value == "" {
+	if !ok {
 		return Digest{}, false
 	}
 
-	return Digest{Algorithm: alg, Value: value}, true
+	parsed := Digest{Algorithm: alg, Value: value}
+	if !hasDigestParts(parsed) {
+		return Digest{}, false
+	}
+
+	return parsed, true
+}
+
+func hasDigestParts(d Digest) bool {
+	return d.Algorithm != "" && d.Value != ""
 }
 
 // String gives `<algorithm>:<value>`.
@@ -246,13 +291,19 @@ func (d Digest) String() string { return d.Algorithm + ":" + d.Value }
 
 // Names says whether one subject of the statement has the digest. Hex digests compare without case.
 func (s *Statement) Names(d Digest) bool {
-	for _, subject := range s.Subject {
-		if value, ok := subject.Digest[d.Algorithm]; ok && strings.EqualFold(value, d.Value) {
+	for i := range s.Subject {
+		if subjectHasDigest(&s.Subject[i], d) {
 			return true
 		}
 	}
 
 	return false
+}
+
+func subjectHasDigest(subject *Subject, d Digest) bool {
+	value, ok := subject.Digest[d.Algorithm]
+
+	return ok && strings.EqualFold(value, d.Value)
 }
 
 // Contradicts says whether the statement names no subject with the digest that its predicate states: the predicate
@@ -299,6 +350,10 @@ func (f Fields) Has(path string) bool {
 		}
 	}
 
+	return isFieldPresent(current)
+}
+
+func isFieldPresent(current any) bool {
 	switch value := current.(type) {
 	case nil:
 		return false
@@ -330,17 +385,26 @@ func DecodePredicate(stmt *Statement, want string, out any) (Fields, error) {
 		return nil, fmt.Errorf("the predicate type is %q, want %q", stmt.PredicateType, want)
 	}
 
-	if err := strictjson.Check(stmt.Predicate); err != nil {
-		return nil, fmt.Errorf("the predicate is not valid: %w", err)
-	}
-
-	var fields Fields
-	if err := json.Unmarshal(stmt.Predicate, &fields); err != nil || fields == nil {
-		return nil, errors.New("the predicate is not a JSON object")
+	fields, err := decodePredicateFields(stmt.Predicate)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := json.Unmarshal(stmt.Predicate, out); err != nil {
 		return nil, fmt.Errorf("the predicate does not match %s: %w", want, jsonProblem(err))
+	}
+
+	return fields, nil
+}
+
+func decodePredicateFields(raw json.RawMessage) (Fields, error) {
+	if err := strictjson.Check(raw); err != nil {
+		return nil, fmt.Errorf("the predicate is not valid: %w", err)
+	}
+
+	var fields Fields
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return nil, errors.New("the predicate is not a JSON object")
 	}
 
 	return fields, nil

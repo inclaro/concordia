@@ -31,25 +31,34 @@ func TestVersionDigestIgnoresCommentsFormattingStateAndKeyOrder(t *testing.T) {
 	}{
 		{
 			// Scenario: comment-only edit keeps the digest.
-			name:  "comment only",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "# Edge exposure review.", "# Reviewed again on Friday.\n# More words."),
+			name: "comment only",
+			files: edit(t, edgeFiles(), textEdit{
+				file: "assessments/ASM-EDGE/v1.yaml", old: "# Edge exposure review.", repl: "# Reviewed again on Friday.\n# More words.",
+			}),
 		},
 		{
-			name:  "authored state",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "state: ready-for-review", "state: draft"),
+			name: "authored state",
+			files: edit(t, edgeFiles(), textEdit{
+				file: "assessments/ASM-EDGE/v1.yaml", old: "state: ready-for-review", repl: "state: draft",
+			}),
 		},
 		{
-			name:  "no authored state",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "state: ready-for-review\n", ""),
+			name: "no authored state",
+			files: edit(t, edgeFiles(), textEdit{
+				file: "assessments/ASM-EDGE/v1.yaml", old: "state: ready-for-review\n", repl: "",
+			}),
 		},
 		{
-			name:  "flow style and quoting",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "environment: production", "environment: \"production\""),
+			name: "flow style and quoting",
+			files: edit(t, edgeFiles(), textEdit{
+				file: "assessments/ASM-EDGE/v1.yaml", old: "environment: production", repl: "environment: \"production\"",
+			}),
 		},
 		{
 			name: "key order",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "id: ASM-EDGE\nversion: 1\n",
-				"version: 1\nid: ASM-EDGE\n"),
+			files: edit(t, edgeFiles(), textEdit{
+				file: "assessments/ASM-EDGE/v1.yaml", old: "id: ASM-EDGE\nversion: 1\n", repl: "version: 1\nid: ASM-EDGE\n",
+			}),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,10 +77,10 @@ func TestVersionDigestChangesWithContent(t *testing.T) {
 	base := versionDigest(t, edgeFiles())
 
 	for name, files := range map[string]map[string]string{
-		"outcome":     edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "outcome: satisfactory", "outcome: unsatisfactory"),
-		"scope":       edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "calmNodes: [api-gateway]\nenvironment", "calmNodes: [api-gateway, billing]\nenvironment"),
-		"environment": edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "environment: production", "environment: staging"),
-		"evidence":    edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "edge-review.md", "other.md"),
+		"outcome":     edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "outcome: satisfactory", repl: "outcome: unsatisfactory"}),
+		"scope":       edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "calmNodes: [api-gateway]\nenvironment", repl: "calmNodes: [api-gateway, billing]\nenvironment"}),
+		"environment": edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "environment: production", repl: "environment: staging"}),
+		"evidence":    edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "edge-review.md", repl: "other.md"}),
 	} {
 		if got := versionDigest(t, files); got == base {
 			t.Errorf("%s: digest did not change", name)
@@ -135,7 +144,7 @@ func TestEditOfAnApprovedVersionFailsNamingBothDigests(t *testing.T) {
 		t.Fatalf("the unedited approved version must load: %v", err)
 	}
 
-	edited := edit(t, files, "assessments/ASM-EDGE/v1.yaml", "outcome: satisfactory", "outcome: unsatisfactory")
+	edited := edit(t, files, textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "outcome: satisfactory", repl: "outcome: unsatisfactory"})
 	_, err = loadEdge(t, edited)
 	failure := wantDiag(t, err, diag.ASM002, "ASM-EDGE@v1")
 
@@ -153,7 +162,7 @@ func TestEditOfAnApprovedVersionFailsNamingBothDigests(t *testing.T) {
 	}
 
 	// A comment-only edit of the approved version is not an edit.
-	commented := edit(t, files, "assessments/ASM-EDGE/v1.yaml", "# Edge exposure review.", "# New comment.")
+	commented := edit(t, files, textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "# Edge exposure review.", repl: "# New comment."})
 	if _, err := loadEdge(t, commented); err != nil {
 		t.Errorf("comment-only edit of an approved version failed: %v", err)
 	}
@@ -178,7 +187,7 @@ func TestEditOfARejectedVersionFails(t *testing.T) {
 
 	files := edgeFiles()
 	files["assessments/approvals/ASM-EDGE-v1-1.yaml"] = string(text)
-	files = edit(t, files, "assessments/ASM-EDGE/v1.yaml", "evidence:\n  - id: EV-1", "evidence:\n  - id: EV-2")
+	files = edit(t, files, textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "evidence:\n  - id: EV-1", repl: "evidence:\n  - id: EV-2"})
 
 	_, err = loadEdge(t, files)
 	_ = wantDiag(t, err, diag.ASM002, "rejected")
@@ -205,9 +214,7 @@ func TestANewVersionLoadsBesideTheApprovedOne(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 
-	if len(both.Assessments) != 2 || both.Assessments[0].Version != 1 || both.Assessments[1].Version != 2 {
-		t.Fatalf("assessments = %+v", both.Assessments)
-	}
+	checkAssessmentVersions(t, both.Assessments, []int{1, 2})
 
 	if got := both.ApprovalsFor("ASM-EDGE", 1); len(got) != 1 {
 		t.Errorf("v1 approvals = %d, want 1", len(got))
@@ -219,6 +226,20 @@ func TestANewVersionLoadsBesideTheApprovedOne(t *testing.T) {
 
 	if versions := both.Versions("ASM-EDGE"); len(versions) != 2 {
 		t.Errorf("Versions = %d", len(versions))
+	}
+}
+
+func checkAssessmentVersions(t *testing.T, list []*assessment.Assessment, want []int) {
+	t.Helper()
+
+	if len(list) != len(want) {
+		t.Fatalf("assessments = %+v", list)
+	}
+
+	for i, ver := range want {
+		if list[i].Version != ver {
+			t.Fatalf("assessments = %+v", list)
+		}
 	}
 }
 
@@ -240,7 +261,11 @@ func TestCheckApprovedVersionEditedWithRecordsFromElsewhere(t *testing.T) {
 	rec.Assessment.Digest = digestA
 
 	failure := assessment.CheckApprovedVersionEdited(set, []*assessment.Approval{rec})
-	if failure == nil || failure.Diagnostic.Code != diag.ASM002 || failure.ExitCode != diag.InvalidInput {
+	if failure == nil {
+		t.Fatal("mismatch: expected error, got nil")
+	}
+
+	if failure.Diagnostic.Code != diag.ASM002 || failure.ExitCode != diag.InvalidInput {
 		t.Fatalf("mismatch: %v", failure)
 	}
 

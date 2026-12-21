@@ -25,19 +25,13 @@ func reviewNativeKinds() []string {
 	return kinds
 }
 
-// LoadReviewFacts builds the impact.FactSource of the workspace without a full check: it runs the stages of
-// RunCheck that produce the facts (freeze the graph, load the model and the bindings, fetch the evidence kinds that
-// review dependencies read, resolve the bindings, compute the predicate coverage) and none of the rule evaluation,
-// the views, the decisions, or the reports. It writes nothing.
-//
-// The options are those of a check run (`Env.WorkspacePath`, `Deps`, `Projects`, `Environments`). It gives a
-// *diag.Error for input, adapter, toolchain, and lock problems, like RunCheck.
-//
-//nolint:ireturn // the fact source is the interface that the review code reads.
-func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource, error) {
-	env := newRunEnv(opts)
-	defer env.closeClient()
+type reviewFrozenState struct {
+	wspace       *workspace.Workspace
+	state        *frozen
+	environments RunEnvironments
+}
 
+func prepareReviewState(ctx context.Context, opts *CheckOptions, env *runEnv) (*reviewFrozenState, error) {
 	if err := validateFlags(opts); err != nil {
 		return nil, err
 	}
@@ -66,6 +60,28 @@ func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource
 		return nil, err
 	}
 
+	return &reviewFrozenState{wspace: wspace, state: state, environments: environments}, nil
+}
+
+// LoadReviewFacts builds the impact.FactSource of the workspace without a full check: it runs the stages of
+// RunCheck that produce the facts (freeze the graph, load the model and the bindings, fetch the evidence kinds that
+// review dependencies read, resolve the bindings, compute the predicate coverage) and none of the rule evaluation,
+// the views, the decisions, or the reports. It writes nothing.
+//
+// The options are those of a check run (`Env.WorkspacePath`, `Deps`, `Projects`, `Environments`). It gives a
+// *diag.Error for input, adapter, toolchain, and lock problems, like RunCheck.
+//
+//nolint:ireturn // the fact source is the interface that the review code reads.
+func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource, error) {
+	env := newRunEnv(opts)
+	defer env.closeClient()
+
+	prepared, err := prepareReviewState(ctx, opts, env)
+	if err != nil {
+		return nil, err
+	}
+
+	wspace, state := prepared.wspace, prepared.state
 	caps := &policy.ProviderCaps{SupportedCanonicalKinds: state.caps.SupportedCanonicalKinds, Profile: state.caps.Profile, Families: state.caps.Families}
 
 	loaded, _, err := loadRunInputs(ctx, env, loadInputsIn{workspace: wspace, state: state, caps: caps})
@@ -89,7 +105,7 @@ func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource
 
 	coverage, _ := buildScope(&coverageInput{
 		wspace: wspace, state: state, evidence: evidence, bindings: &inp.bindings,
-		workspaceFiles: workspaceFiles, selected: environments.Selected,
+		workspaceFiles: workspaceFiles, selected: prepared.environments.Selected,
 	})
 
 	// The same helpers as `check`: the profile ID and the item digests go into approvals and the cache key.

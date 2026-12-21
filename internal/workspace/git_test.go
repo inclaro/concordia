@@ -125,6 +125,28 @@ func assertPlainDirectory(t *testing.T, g *workspace.CliGit, wantFiles []string)
 	equalList(t, dirty, []string{})
 }
 
+func expectDirtyFiles(t *testing.T, g *workspace.CliGit, want []string) {
+	t.Helper()
+
+	dirty, err := g.DirtyFiles(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	equalList(t, dirty, want)
+}
+
+func expectListFiles(t *testing.T, g *workspace.CliGit, want []string) {
+	t.Helper()
+
+	files, err := g.ListFiles(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	equalList(t, files, want)
+}
+
 func TestCliGitInRepositoryAlsoInSubdirectory(t *testing.T) {
 	t.Parallel()
 
@@ -143,49 +165,22 @@ func TestCliGitInRepositoryAlsoInSubdirectory(t *testing.T) {
 		t.Fatalf("revision %q, err %v", rev, err)
 	}
 
-	dirty, err := g.DirtyFiles(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	equalList(t, dirty, []string{})
+	expectDirtyFiles(t, g, []string{})
 
 	write(t, filepath.Join(dir, "ws", "src", "a.ts"), "2")
 	write(t, filepath.Join(dir, "ws", "src", "new.ts"), "n")
 	write(t, filepath.Join(dir, "ws", "ignored.txt"), "i")
 	write(t, filepath.Join(dir, "other.txt"), "changed outside the workspace")
 
-	dirty, err = g.DirtyFiles(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	equalList(t, dirty, []string{srcA, srcNew})
-
-	files, err := g.ListFiles(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	equalList(t, files, []string{workspaceFile, srcA, srcNew})
+	expectDirtyFiles(t, g, []string{srcA, srcNew})
+	expectListFiles(t, g, []string{workspaceFile, srcA, srcNew})
 
 	if err := os.Remove(filepath.Join(dir, "ws", "src", "a.ts")); err != nil {
 		t.Fatal(err)
 	}
 
-	files, err = g.ListFiles(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	equalList(t, files, []string{workspaceFile, srcNew})
-
-	dirty, err = g.DirtyFiles(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	equalList(t, dirty, []string{srcA, srcNew})
+	expectListFiles(t, g, []string{workspaceFile, srcNew})
+	expectDirtyFiles(t, g, []string{srcA, srcNew})
 }
 
 func TestCliGitChangedFilesSinceMergeBase(t *testing.T) {

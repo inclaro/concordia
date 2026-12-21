@@ -16,9 +16,15 @@ var (
 )
 
 func main() {
-	os.Exit(cli.Main(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr, cli.BuildInfo{
-		Version:  version,
-		Revision: revision,
-		Date:     date,
+	os.Exit(cli.Main(context.Background(), &cli.MainInput{
+		Args:   os.Args[1:],
+		Stdin:  os.Stdin,
+		Stdout: os.Stdout,
+		Stderr: os.Stderr,
+		Build: cli.BuildInfo{
+			Version:  version,
+			Revision: revision,
+			Date:     date,
+		},
 	}))
 }

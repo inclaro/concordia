@@ -35,13 +35,22 @@ func (v *choiceValue) Set(value string) error {
 
 func (v *choiceValue) Type() string { return strings.Join(v.allowed, "|") }
 
+// choiceFlag describes a string flag that accepts only a fixed set of choices.
+type choiceFlag struct {
+	target     *string
+	name       string
+	usage      string
+	choices    []string
+	persistent bool
+}
+
 // addChoiceFlag adds a string flag that accepts only the given choices to the
-// local flags of cmd (or to its persistent flags when persistent is true).
-func addChoiceFlag(cmd *cobra.Command, persistent bool, target *string, name, usage string, choices ...string) {
+// local flags of cmd (or to its persistent flags when spec.persistent is true).
+func addChoiceFlag(cmd *cobra.Command, spec choiceFlag) {
 	flags := cmd.Flags()
-	if persistent {
+	if spec.persistent {
 		flags = cmd.PersistentFlags()
 	}
 
-	flags.Var(&choiceValue{target: target, allowed: choices}, name, usage)
+	flags.Var(&choiceValue{target: spec.target, allowed: spec.choices}, spec.name, spec.usage)
 }

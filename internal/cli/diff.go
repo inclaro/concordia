@@ -93,8 +93,12 @@ func newDiffCmd(host *Host) *cobra.Command {
 	cmd.Flags().StringVar(&opts.from, "from", opts.from, "worktree, a git ref, a results file or a bundle (.tar.gz)")
 	cmd.Flags().StringVar(&opts.to, "to", opts.to, "worktree, a git ref, a results file or a bundle (.tar.gz)")
 	cmd.Flags().BoolVar(&opts.witnesses, "witnesses", false, "emit semantic behavioral & governance weakening witnesses")
-	addChoiceFlag(cmd, false, &opts.kind, "kind", "what to compare",
-		diffKindAll, diffKindIntent, diffKindObserved, diffKindBindings, diffKindFindings)
+	addChoiceFlag(cmd, choiceFlag{
+		target:  &opts.kind,
+		name:    "kind",
+		usage:   "what to compare",
+		choices: []string{diffKindAll, diffKindIntent, diffKindObserved, diffKindBindings, diffKindFindings},
+	})
 
 	return cmd
 }

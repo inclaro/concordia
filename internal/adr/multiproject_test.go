@@ -21,8 +21,8 @@ func twoProjects(t *testing.T, register string, billingTracked []string, billing
 	t.Helper()
 
 	w := newWorld(t)
-	w.addADRIn("p", "1", primaryPath, "ADR-1", "ADR-0001: Primary database", "accepted", "Accepted")
-	w.addADRIn("billing", "5", billingPath, "ADR-1", "ADR-0001: Billing database", "accepted", "Accepted")
+	w.addADR(&testADR{project: "p", id: "1", path: primaryPath, adrID: "ADR-1", title: "ADR-0001: Primary database", status: "accepted", statusText: "Accepted"})
+	w.addADR(&testADR{project: "billing", id: "5", path: billingPath, adrID: "ADR-1", title: "ADR-0001: Billing database", status: "accepted", statusText: "Accepted"})
 	w.register = register
 
 	primary := &recordingGit{FakeGit: fakeGit(testRev, []string{primaryPath, billingPath})} // same relative path: another project's file

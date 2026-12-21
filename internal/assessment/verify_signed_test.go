@@ -16,9 +16,12 @@ import (
 func TestSignedPropagatesCancellationAndCleansTemporaryFiles(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
-	c := newSignedCase(t, "        - { publicKey: keys/review.pub }\n", true,
-		map[string]string{"keys/review.pub": "trusted-key"})
-	v := c.verifier(t, fakeCosign(t, "", "wrong-key"), false)
+	c := newSignedCase(t, signedCaseSpec{
+		signers:    "        - { publicKey: keys/review.pub }\n",
+		withBundle: true,
+		extra:      map[string]string{"keys/review.pub": "trusted-key"},
+	})
+	v := c.verifier(t, signedRun{cosign: fakeCosign(t, cosignMock{keyContent: "wrong-key"})})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -44,8 +47,11 @@ func (g canceledKeyGit) ShowFile(ctx context.Context, _, _ string) (content []by
 func TestSignedPropagatesAnchorKeyCancellation(t *testing.T) {
 	t.Parallel()
 
-	c := newSignedCase(t, "        - { publicKey: keys/review.pub }\n", true, nil)
-	v := c.verifier(t, fakeCosign(t, "", ""), false)
+	c := newSignedCase(t, signedCaseSpec{
+		signers:    "        - { publicKey: keys/review.pub }\n",
+		withBundle: true,
+	})
+	v := c.verifier(t, signedRun{cosign: fakeCosign(t, cosignMock{})})
 	v.Git = canceledKeyGit{GitPort: v.Git}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -57,7 +63,7 @@ func TestSignedPropagatesAnchorKeyCancellation(t *testing.T) {
 }
 
 // signedCheckCosignArguments checks the arguments that the fake cosign recorded for a keyless verification.
-func signedCheckCosignArguments(t *testing.T, cosign, root string) {
+func signedCheckCosignArguments(t *testing.T, cosign string, c *signedCase) {
 	t.Helper()
 
 	args, err := os.ReadFile(filepath.Join(filepath.Dir(cosign), "args.txt"))
@@ -66,7 +72,7 @@ func signedCheckCosignArguments(t *testing.T, cosign, root string) {
 	}
 
 	// The confined bundle path may resolve a symlink in the temp directory's ancestors.
-	bundle, err := filepath.EvalSymlinks(verifyBundlePath(root))
+	bundle, err := filepath.EvalSymlinks(c.bundlePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,24 +91,24 @@ func signedCheckCosignArguments(t *testing.T, cosign, root string) {
 func TestSignedVerifiesAMatchingSigner(t *testing.T) {
 	t.Parallel()
 
-	c := newSignedCase(t, keylessSigner, true, nil)
-	cosign := fakeCosign(t, "alice@example.com", "")
+	c := newSignedCase(t, signedCaseSpec{signers: keylessSigner, withBundle: true})
+	cosign := fakeCosign(t, cosignMock{identity: "alice@example.com"})
 
-	res := c.verify(t, cosign)
-	if !verifyIsApplied(&res, assessment.MechanismSigned, "security-review") || res.Signer != "alice@example.com" {
+	res := c.verify(t, signedRun{cosign: cosign})
+	if !verifyIsApplied(&res, appliedCheck{mechanism: assessment.MechanismSigned, authority: "security-review"}) || res.Signer != "alice@example.com" {
 		t.Fatalf("result = %+v, want applied with signed", res)
 	}
 
-	signedCheckCosignArguments(t, cosign, c.root)
+	signedCheckCosignArguments(t, cosign, c)
 }
 
 // Scenario: Signer not in the configured authority.
 func TestSignedDoesNotApplyAWrongSigner(t *testing.T) {
 	t.Parallel()
 
-	c := newSignedCase(t, keylessSigner, true, nil)
+	c := newSignedCase(t, signedCaseSpec{signers: keylessSigner, withBundle: true})
 
-	res := c.verify(t, fakeCosign(t, "someone-else@example.com", ""))
+	res := c.verify(t, signedRun{cosign: fakeCosign(t, cosignMock{identity: "someone-else@example.com"})})
 	wantNotApplied(t, &res, assessment.SignerNotListed)
 
 	if !strings.Contains(res.Detail, "alice@example.com") {
@@ -113,9 +119,9 @@ func TestSignedDoesNotApplyAWrongSigner(t *testing.T) {
 func TestSignedNeedsTheBundle(t *testing.T) {
 	t.Parallel()
 
-	c := newSignedCase(t, keylessSigner, false, nil)
+	c := newSignedCase(t, signedCaseSpec{signers: keylessSigner})
 
-	res := c.verify(t, fakeCosign(t, "alice@example.com", ""))
+	res := c.verify(t, signedRun{cosign: fakeCosign(t, cosignMock{identity: "alice@example.com"})})
 	wantNotApplied(t, &res, assessment.NotSigned)
 
 	if !strings.Contains(res.Detail, "no signature bundle ") || !strings.Contains(res.Detail, "concordia assessment approve --sign") {
@@ -127,9 +133,9 @@ func TestSignedReviewerMustBeTheKeylessSigner(t *testing.T) {
 	t.Parallel()
 
 	signer := "        - { identity: bot@example.com, issuer: \"https://accounts.example.com\" }\n"
-	c := newSignedCase(t, signer, true, nil)
+	c := newSignedCase(t, signedCaseSpec{signers: signer, withBundle: true})
 
-	res := c.verify(t, fakeCosign(t, "bot@example.com", ""))
+	res := c.verify(t, signedRun{cosign: fakeCosign(t, cosignMock{identity: "bot@example.com"})})
 	wantNotApplied(t, &res, assessment.SignerNotListed)
 }
 
@@ -137,8 +143,12 @@ func TestSignedReviewerMustMatchPublicKeySignerIdentity(t *testing.T) {
 	t.Parallel()
 
 	signers := "        - { publicKey: keys/review.pub }\n"
-	c := newSignedCase(t, signers, true, map[string]string{"keys/review.pub": "trusted-key"})
-	v := c.verifier(t, fakeCosign(t, "", "trusted-key"), false)
+	c := newSignedCase(t, signedCaseSpec{
+		signers:    signers,
+		withBundle: true,
+		extra:      map[string]string{"keys/review.pub": "trusted-key"},
+	})
+	v := c.verifier(t, signedRun{cosign: fakeCosign(t, cosignMock{keyContent: "trusted-key"})})
 	v.Anchor.Config.Authorities[0].Signers[0].Identity = "bot@example.com"
 
 	res := verifyOne(t, v, c.rec)
@@ -148,11 +158,11 @@ func TestSignedReviewerMustMatchPublicKeySignerIdentity(t *testing.T) {
 func TestSignedRefusesBundleSymlinkOutsideWorkspace(t *testing.T) {
 	t.Parallel()
 
-	c := newSignedCase(t, keylessSigner, false, nil)
+	c := newSignedCase(t, signedCaseSpec{signers: keylessSigner})
 	outside := filepath.Join(t.TempDir(), "bundle.json")
-	verifyWriteFile(t, outside, "{}")
+	verifyWriteFile(t, fileWrite{path: outside, text: "{}"})
 
-	bundle := verifyBundlePath(c.root)
+	bundle := c.bundlePath()
 
 	if err := os.MkdirAll(filepath.Dir(bundle), 0o755); err != nil {
 		t.Fatal(err)
@@ -162,7 +172,7 @@ func TestSignedRefusesBundleSymlinkOutsideWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := c.verify(t, fakeCosign(t, "alice@example.com", ""))
+	res := c.verify(t, signedRun{cosign: fakeCosign(t, cosignMock{identity: "alice@example.com"})})
 	wantNotApplied(t, &res, assessment.NotSigned)
 }
 
@@ -170,9 +180,9 @@ func TestSignedRefusesBundleSymlinkOutsideWorkspace(t *testing.T) {
 func TestSignedWithoutCosignStopsWithExit5(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 
-	c := newSignedCase(t, keylessSigner, true, nil)
+	c := newSignedCase(t, signedCaseSpec{signers: keylessSigner, withBundle: true})
 
-	_, err := c.verifier(t, "", false).Verify(context.Background(), c.rec)
+	_, err := c.verifier(t, signedRun{}).Verify(context.Background(), c.rec)
 	if !verifyIsToolchainFailure(err) {
 		t.Fatalf("err = %v, want CO-WRK-014 with exit 5", err)
 	}
@@ -192,10 +202,14 @@ func TestSignedVerificationOfflineIsUnknown(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			c := newSignedCase(t, signers, true, map[string]string{"keys/review.pub": "trusted-key"})
+			c := newSignedCase(t, signedCaseSpec{
+				signers:    signers,
+				withBundle: true,
+				extra:      map[string]string{"keys/review.pub": "trusted-key"},
+			})
 
 			// cosign is not even needed: the answer does not depend on it.
-			res, err := c.verifier(t, "/nonexistent/cosign", true).Verify(context.Background(), c.rec)
+			res, err := c.verifier(t, signedRun{cosign: "/nonexistent/cosign", offline: true}).Verify(context.Background(), c.rec)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -215,21 +229,25 @@ func TestSignedKeyIsReadFromTheAnchorNotTheWorkingTree(t *testing.T) {
 	t.Parallel()
 
 	signers := "        - { publicKey: keys/review.pub }\n"
-	c := newSignedCase(t, signers, true, map[string]string{"keys/review.pub": "trusted-key"})
-	cosign := fakeCosign(t, "", "trusted-key")
+	c := newSignedCase(t, signedCaseSpec{
+		signers:    signers,
+		withBundle: true,
+		extra:      map[string]string{"keys/review.pub": "trusted-key"},
+	})
+	cosign := fakeCosign(t, cosignMock{keyContent: "trusted-key"})
 
 	// The working tree has another key under the same name: it is not used.
-	verifyWriteFile(t, filepath.Join(c.root, "keys", "review.pub"), "attacker-key")
+	verifyWriteFile(t, fileWrite{path: filepath.Join(c.root, "keys", "review.pub"), text: "attacker-key"})
 
-	res := c.verify(t, cosign)
+	res := c.verify(t, signedRun{cosign: cosign})
 	if !res.Applied || res.Signer != "keys/review.pub" {
 		t.Fatalf("result = %+v, want applied by the anchor key", res)
 	}
 
 	// A key that the anchor does not have gives no verified signer.
-	c = newSignedCase(t, signers, true, nil)
+	c = newSignedCase(t, signedCaseSpec{signers: signers, withBundle: true})
 
-	res = c.verify(t, cosign)
+	res = c.verify(t, signedRun{cosign: cosign})
 	wantNotApplied(t, &res, assessment.SignerNotListed)
 }
 
@@ -254,7 +272,7 @@ func TestAuthoritiesPicksTheMechanismFromTheAnchor(t *testing.T) {
 	anchor := readAnchor(t, git, "origin/main")
 
 	root := t.TempDir()
-	verifyWriteFile(t, verifyBundlePath(root), "{}")
+	verifyWriteFile(t, fileWrite{path: filepath.Join(root, filepath.FromSlash(approvalAt)+".sigstore.json"), text: "{}"})
 
 	auth := assessment.NewAuthorities(&assessment.AuthorityOptions{Git: git, Anchor: anchor, Root: root, Offline: true})
 
@@ -262,7 +280,7 @@ func TestAuthoritiesPicksTheMechanismFromTheAnchor(t *testing.T) {
 	approval := parseApprovalText(t, approvalAt, approvalYAML)
 
 	res := verifyOne(t, auth, assessment.ApprovalRecord(approval))
-	if !verifyIsAppliedBy(&res, assessment.MechanismProtectedReview) {
+	if !verifyIsApplied(&res, appliedCheck{mechanism: assessment.MechanismProtectedReview}) {
 		t.Errorf("protected-review result = %+v", res)
 	}
 

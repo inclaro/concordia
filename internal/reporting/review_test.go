@@ -244,9 +244,8 @@ func TestAssessmentCurrencyAreaInResults(t *testing.T) {
 	}
 
 	area := doc.Areas["assessmentCurrency"]
-	if area.Verdict == "pass" || area.Verdict != "violation" || area.Counts["assessments"] != 1 {
-		t.Errorf("area = %+v", area)
-	}
+	equal(t, area.Verdict, "violation")
+	equal(t, area.Counts["assessments"], 1)
 
 	if len(doc.AssessmentCurrency.Assessments) != 1 || doc.AssessmentCurrency.Assessments[0].Currency != "review-required" {
 		t.Errorf("assessmentCurrency = %+v", doc.AssessmentCurrency)

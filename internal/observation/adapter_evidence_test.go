@@ -15,13 +15,13 @@ import (
 // a native type that the table does not map (twice, in two files), and a
 // MENTIONS edge whose property `count` CBM 0.12.1 cannot read with `r.count`.
 func a01Graph() *testutil.FakeGraph {
-	deployment := testutil.ResourceNode("1", "k8s/prod/deployment.yaml", "apps", "Deployment", "payments", "api")
+	deployment := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "1", Path: "k8s/prod/deployment.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "api"})
 	image := testutil.ImageNode("2", "registry.example.com/payments/api")
-	secret := testutil.ResourceNode("3", "k8s/prod/secret.yaml", "core", "Secret", "payments", "api-secrets")
-	section := testutil.InfraNode("4", "Section", "docs.a.intro", "docs/a.md", nil)
+	secret := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "3", Path: "k8s/prod/secret.yaml", Group: "core", Kind: "Secret", Namespace: "payments", Name: "api-secrets"})
+	section := testutil.InfraNode(&testutil.InfraNodeSpec{ID: "4", Label: "Section", QN: "docs.a.intro", Path: "docs/a.md"})
 	target := testutil.FileNode("5", "docs/b.md")
-	module := testutil.InfraNode("6", "Module", "scripts.deploy", "scripts/deploy.sh", nil)
-	other := testutil.InfraNode("7", "Module", "scripts.build", "scripts/build.sh", nil)
+	module := testutil.InfraNode(&testutil.InfraNodeSpec{ID: "6", Label: "Module", QN: "scripts.deploy", Path: "scripts/deploy.sh"})
+	other := testutil.InfraNode(&testutil.InfraNodeSpec{ID: "7", Label: "Module", QN: "scripts.build", Path: "scripts/build.sh"})
 
 	edges := []testutil.FakeEdge{
 		testutil.NewEdge(&deployment, &image, "USAGE", map[string]string{"ref": "image", "container": "api", "image": "registry.example.com/payments/api:1.2.0", "line": "12"}),
@@ -184,7 +184,7 @@ func evUnknownNativeEdgeAndUnboundImage(t *testing.T) {
 
 func evUnmappedEdgesPaging(t *testing.T) {
 	g := a01Graph()
-	third := testutil.InfraNode("8", "Module", "scripts.test", "scripts/test.sh", nil)
+	third := testutil.InfraNode(&testutil.InfraNodeSpec{ID: "8", Label: "Module", QN: "scripts.test", Path: "scripts/test.sh"})
 	image := g.Edges[0].To
 
 	g.Nodes = append(g.Nodes, third, testutil.FileNode("13", "scripts/test.sh"))
@@ -269,14 +269,20 @@ func TestFetchEdgesReadsTheTargetKindOnlyWhereARuleNeedsIt(t *testing.T) {
 // evSupersedesGraph has two decisions, the newer one superseding the older
 // one, and a resource node with an edge that carries the OVERRIDE type.
 func evSupersedesGraph() *testutil.FakeGraph {
-	older := testutil.InfraNode("1", "ADR", "docs.adr.0001.__adr__", "docs/adr/0001-use-self-hosted-postgres.md", map[string]string{
-		"adr_id": "ADR-1", "title": "Use self-hosted Postgres", "status": "superseded", "status_text": "Superseded by [0002](0002-use-managed-postgres.md)",
-		"date": "2025-01-10", "superseded_by": "0002-use-managed-postgres.md", "docstring": "do not keep me",
+	older := testutil.InfraNode(&testutil.InfraNodeSpec{
+		ID: "1", Label: "ADR", QN: "docs.adr.0001.__adr__", Path: "docs/adr/0001-use-self-hosted-postgres.md",
+		Props: map[string]string{
+			"adr_id": "ADR-1", "title": "Use self-hosted Postgres", "status": "superseded", "status_text": "Superseded by [0002](0002-use-managed-postgres.md)",
+			"date": "2025-01-10", "superseded_by": "0002-use-managed-postgres.md", "docstring": "do not keep me",
+		},
 	})
-	newer := testutil.InfraNode("2", "ADR", "docs.adr.0002.__adr__", "docs/adr/0002-use-managed-postgres.md", map[string]string{
-		"adr_id": "ADR-2", "title": "Use managed Postgres", "status": "accepted", "status_text": "Accepted", "date": "2025-06-01",
+	newer := testutil.InfraNode(&testutil.InfraNodeSpec{
+		ID: "2", Label: "ADR", QN: "docs.adr.0002.__adr__", Path: "docs/adr/0002-use-managed-postgres.md",
+		Props: map[string]string{
+			"adr_id": "ADR-2", "title": "Use managed Postgres", "status": "accepted", "status_text": "Accepted", "date": "2025-06-01",
+		},
 	})
-	deployment := testutil.ResourceNode("3", "k8s/prod/deployment.yaml", "apps", "Deployment", "payments", "api")
+	deployment := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "3", Path: "k8s/prod/deployment.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "api"})
 
 	edges := []testutil.FakeEdge{
 		testutil.NewEdge(&newer, &older, "SUPERSEDES", map[string]string{"via": "markdown", "syntax": "supersedes", "tier": "exact", "line": "7", "count": "1"}),
@@ -337,8 +343,8 @@ func TestFetchEdgesKeepsNodePropertiesVerbatim(t *testing.T) {
 }
 
 func TestFetchEdgesAmbiguousFactsGiveADiagnostic(t *testing.T) {
-	deployment := testutil.ResourceNode("1", "k8s/prod/deployment.yaml", "apps", "Deployment", "payments", "api")
-	target := testutil.ResourceNode("2", "k8s/prod/secret.yaml", "core", "Secret", "payments", "s")
+	deployment := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "1", Path: "k8s/prod/deployment.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "api"})
+	target := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "2", Path: "k8s/prod/secret.yaml", Group: "core", Kind: "Secret", Namespace: "payments", Name: "s"})
 	edges := []testutil.FakeEdge{
 		testutil.NewEdge(&deployment, &target, "USAGE", map[string]string{"ref": "projected"}),
 		testutil.NewEdge(&deployment, &target, "DEPENDS_ON", map[string]string{"tool": "x"}),
@@ -360,12 +366,12 @@ func TestFetchEdgesAmbiguousFactsGiveADiagnostic(t *testing.T) {
 }
 
 func evDiagramGraph() *testutil.FakeGraph {
-	diagram := testutil.DiagramNode("1", "docs/arch.md", "Containers", 2, "flowchart", "mermaid")
-	sequence := testutil.DiagramNode("2", "docs/arch.md", "Containers", 1, "sequence", "mermaid")
-	web := testutil.DiagramElementLabeled("3", &diagram, "web", "node", "Web App")
-	orders := testutil.DiagramElementNode("4", &diagram, "orders", "node")
-	lonely := testutil.DiagramElementLabeled("5", &diagram, "cache", "node", "Cache")
-	edges := []testutil.FakeEdge{testutil.DiagramArrowEdge(&web, &orders, "HTTPS", "arrow", 9)}
+	diagram := testutil.DiagramNode(&testutil.DiagramNodeSpec{ID: "1", Path: "docs/arch.md", Section: "Containers", Ordinal: 2, Kind: "flowchart", Format: "mermaid"})
+	sequence := testutil.DiagramNode(&testutil.DiagramNodeSpec{ID: "2", Path: "docs/arch.md", Section: "Containers", Ordinal: 1, Kind: "sequence", Format: "mermaid"})
+	web := testutil.DiagramElementLabeled(&testutil.DiagramElementSpec{ID: "3", Diagram: &diagram, ElementID: "web", ElementKind: "node", Label: "Web App"})
+	orders := testutil.DiagramElementNode(&testutil.DiagramElementSpec{ID: "4", Diagram: &diagram, ElementID: "orders", ElementKind: "node"})
+	lonely := testutil.DiagramElementLabeled(&testutil.DiagramElementSpec{ID: "5", Diagram: &diagram, ElementID: "cache", ElementKind: "node", Label: "Cache"})
+	edges := []testutil.FakeEdge{testutil.DiagramArrowEdge(&testutil.DiagramEdgeSpec{Tail: &web, Head: &orders, Label: "HTTPS", Style: "arrow", Line: 9})}
 
 	return testutil.NewFakeGraph("p", []testutil.FakeNode{diagram, sequence, web, orders, lonely}, edges)
 }

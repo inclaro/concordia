@@ -74,7 +74,9 @@ func LoadAll(root string, paths []string) (*Set, []*diag.Error) {
 		Revocations: []*Revocation{}, Files: []File{},
 	}
 
-	files, err := expandPaths(root, paths)
+	ldr := loader{root: root, paths: paths, set: set}
+
+	files, err := ldr.expandPaths()
 	if err != nil {
 		return set, []*diag.Error{err}
 	}
@@ -82,7 +84,7 @@ func LoadAll(root string, paths []string) (*Set, []*diag.Error) {
 	var errs []*diag.Error
 
 	for _, file := range files {
-		if loadErr := loadFile(root, file, set); loadErr != nil {
+		if loadErr := ldr.loadFile(pathSpec{raw: file}); loadErr != nil {
 			errs = append(errs, loadErr)
 		}
 	}
@@ -102,14 +104,26 @@ func LoadAll(root string, paths []string) (*Set, []*diag.Error) {
 	return set, errs
 }
 
+// loader reads and expands assessment files under a workspace root.
+type loader struct {
+	set   *Set
+	root  string
+	paths []string
+}
+
+// pathSpec is a single workspace-relative path, directory, or glob item.
+type pathSpec struct {
+	raw string
+}
+
 // expandPaths gives the sorted unique files that the path items name.
-func expandPaths(root string, items []string) ([]string, *diag.Error) {
+func (l *loader) expandPaths() ([]string, *diag.Error) {
 	set := map[string]struct{}{}
 
-	for _, item := range items {
-		item = strings.TrimSuffix(strings.TrimPrefix(item, "./"), "/")
+	for _, raw := range l.paths {
+		target := pathSpec{raw: strings.TrimSuffix(strings.TrimPrefix(raw, "./"), "/")}
 
-		matched, err := expandItem(root, item)
+		matched, err := l.expandItem(target)
 		if err != nil {
 			return nil, err
 		}
@@ -130,53 +144,60 @@ func expandPaths(root string, items []string) ([]string, *diag.Error) {
 }
 
 // expandItem gives the files of one path item: a glob, a directory (read recursively), or a file.
-func expandItem(root, item string) ([]string, *diag.Error) {
-	notValid := func(detail string) *diag.Error {
-		return diag.Fail(diag.ASM001, diag.Detail(detail), diag.WithSource(diag.Source{URI: item}))
-	}
+func (l *loader) expandItem(target pathSpec) ([]string, *diag.Error) {
+	item := target.raw
+	src := diag.WithSource(diag.Source{URI: item})
 
 	if strings.ContainsAny(item, globMeta) {
-		matched, err := binding.ExpandFileGlobs(root, []string{item})
-		if err != nil {
-			return nil, notValid(err.Error())
-		}
-
-		return slices.DeleteFunc(matched, func(m string) bool { return !isYAML(m) }), nil
+		return l.expandGlob(target)
 	}
 
-	abs, err := fsutil.Confine(root, item)
+	abs, err := fsutil.Confine(l.root, item)
 	if err != nil {
-		return nil, notValid("assessment path not found: " + item)
+		return nil, diag.Fail(diag.ASM001, diag.Detail("assessment path not found: "+item), src)
 	}
 
 	info, err := os.Stat(abs)
 
 	switch {
 	case err != nil:
-		return nil, notValid("assessment path not found: " + item)
+		return nil, diag.Fail(diag.ASM001, diag.Detail("assessment path not found: "+item), src)
 	case info.IsDir():
-		matched, mErr := binding.ExpandFileGlobs(root, []string{item + "/**/*.yaml", item + "/**/*.yml"})
+		matched, mErr := binding.ExpandFileGlobs(l.root, []string{item + "/**/*.yaml", item + "/**/*.yml"})
 		if mErr != nil {
-			return nil, notValid(mErr.Error())
+			return nil, diag.Fail(diag.ASM001, diag.Detail(mErr.Error()), src)
 		}
 
 		return matched, nil
 	case info.Mode().IsRegular():
 		return []string{item}, nil
 	default:
-		return nil, notValid("assessment path is not a file or directory: " + item)
+		return nil, diag.Fail(diag.ASM001, diag.Detail("assessment path is not a file or directory: "+item), src)
 	}
 }
 
-func isYAML(name string) bool {
-	ext := path.Ext(name)
+// expandGlob expands a glob pathSpec and keeps only YAML files.
+func (l *loader) expandGlob(target pathSpec) ([]string, *diag.Error) {
+	matched, err := binding.ExpandFileGlobs(l.root, []string{target.raw})
+	if err != nil {
+		return nil, diag.Fail(diag.ASM001, diag.Detail(err.Error()), diag.WithSource(diag.Source{URI: target.raw}))
+	}
 
-	return ext == ".yaml" || ext == ".yml"
+	yamlFiles := make([]string, 0, len(matched))
+	for _, m := range matched {
+		if ext := path.Ext(m); ext == ".yaml" || ext == ".yml" {
+			yamlFiles = append(yamlFiles, m)
+		}
+	}
+
+	return yamlFiles, nil
 }
 
 // loadFile reads one file into the set.
-func loadFile(root, file string, set *Set) *diag.Error {
-	text, err := fsutil.ReadFileConfined(root, file)
+func (l *loader) loadFile(target pathSpec) *diag.Error {
+	file := target.raw
+
+	text, err := fsutil.ReadFileConfined(l.root, file)
 	if err != nil {
 		return invalid(file, "cannot read: "+err.Error(), "", nil)
 	}
@@ -186,20 +207,18 @@ func loadFile(root, file string, set *Set) *diag.Error {
 		return failureOf(readErr)
 	}
 
-	kind := src.kind()
-
-	if buildErr := addDocument(set, kind, src); buildErr != nil {
+	if buildErr := addDocument(l.set, src); buildErr != nil {
 		return failureOf(buildErr)
 	}
 
-	set.Files = append(set.Files, File{Path: file, Kind: kind, Digest: digest.OfBytes(text)})
+	l.set.Files = append(l.set.Files, File{Path: file, Kind: src.kind(), Digest: digest.OfBytes(text)})
 
 	return nil
 }
 
-// addDocument builds the document of the given kind and adds it to its list in the set.
-func addDocument(set *Set, kind string, src *source) error {
-	switch kind {
+// addDocument builds the document of the source's kind and adds it to its list in the set.
+func addDocument(set *Set, src *source) error {
+	switch src.kind() {
 	case KindAssessment:
 		return appendBuilt(&set.Assessments, src, buildAssessment)
 	case KindAssumption:
@@ -241,16 +260,22 @@ func at(loc Location) diag.Option {
 
 // checkDuplicates reports the second and later declaration of the same id (and version), naming both locations.
 func checkDuplicates(set *Set) []*diag.Error {
-	ordered := slices.Clone(set.Assessments)
-	slices.SortStableFunc(ordered, func(a, b *Assessment) int { return compareLoc(a.Location, b.Location) })
+	errs := duplicatesOf(sortedBy(set.Assessments, assessmentLoc), duplicateSpec[*Assessment]{
+		kind: "assessment", name: (*Assessment).Key, loc: assessmentLoc,
+	})
+	errs = append(errs, duplicatesOf(sortedBy(set.Assumptions, assumptionLoc), duplicateSpec[*Assumption]{
+		kind: "assumption", name: assumptionID, loc: assumptionLoc,
+	})...)
+	errs = append(errs, duplicatesOf(sortedBy(set.Approvals, approvalLoc), duplicateSpec[*Approval]{
+		kind: "approval", name: approvalID, loc: approvalLoc,
+	})...)
 
-	errs := duplicatesOf("assessment", ordered, (*Assessment).Key, func(a *Assessment) Location { return a.Location })
-	errs = append(errs, duplicatesOf("assumption", sortedBy(set.Assumptions, assumptionLoc), assumptionID, assumptionLoc)...)
-	errs = append(errs, duplicatesOf("approval", sortedBy(set.Approvals, approvalLoc), approvalID, approvalLoc)...)
-
-	return append(errs, duplicatesOf("revocation", sortedBy(set.Revocations, revocationLoc), revocationID, revocationLoc)...)
+	return append(errs, duplicatesOf(sortedBy(set.Revocations, revocationLoc), duplicateSpec[*Revocation]{
+		kind: "revocation", name: revocationID, loc: revocationLoc,
+	})...)
 }
 
+func assessmentLoc(a *Assessment) Location { return a.Location }
 func assumptionLoc(a *Assumption) Location { return a.Location }
 func assumptionID(a *Assumption) string    { return a.ID }
 func approvalLoc(a *Approval) Location     { return a.Location }
@@ -258,14 +283,20 @@ func approvalID(a *Approval) string        { return a.ID }
 func revocationLoc(r *Revocation) Location { return r.Location }
 func revocationID(r *Revocation) string    { return r.ID }
 
+type duplicateSpec[T any] struct {
+	name func(T) string
+	loc  func(T) Location
+	kind string
+}
+
 // duplicatesOf reports the second and later declaration of a name in a list that is already in location order.
-func duplicatesOf[T any](kind string, ordered []T, name func(T) string, loc func(T) Location) []*diag.Error {
+func duplicatesOf[T any](ordered []T, spec duplicateSpec[T]) []*diag.Error {
 	var errs []*diag.Error
 
 	seen := map[string]T{}
 
 	for _, doc := range ordered {
-		key := name(doc)
+		key := spec.name(doc)
 
 		prev, ok := seen[key]
 		if !ok {
@@ -274,9 +305,9 @@ func duplicatesOf[T any](kind string, ordered []T, name func(T) string, loc func
 			continue
 		}
 
-		first, second := loc(prev), loc(doc)
+		first, second := spec.loc(prev), spec.loc(doc)
 		errs = append(errs, diag.Fail(diag.ASM001, diag.Detail(fmt.Sprintf("%s %s is declared twice (%s:%d and %s:%d)",
-			kind, key, first.File, first.Line, second.File, second.Line)), at(second)))
+			spec.kind, key, first.File, first.Line, second.File, second.Line)), at(second)))
 	}
 
 	return errs

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/redact"
 )
 
@@ -16,9 +17,9 @@ func titleWorld(t *testing.T, title string) *world {
 	t.Helper()
 
 	w := newWorld(t, adr3Path, adr7Path)
-	w.addADR("1", adr3Path, "ADR-3", title, "accepted", "Accepted")
-	w.addADR("2", adr7Path, "ADR-7", "ADR-0007: Managed database", "accepted", "Accepted")
-	w.supersede("2", "1")
+	w.addADR(&testADR{id: "1", path: adr3Path, adrID: "ADR-3", title: title, status: "accepted", statusText: "Accepted"})
+	w.addADR(&testADR{id: "2", path: adr7Path, adrID: "ADR-7", title: "ADR-0007: Managed database", status: "accepted", statusText: "Accepted"})
+	w.supersede(testSupersede{newID: "2", oldID: "1"})
 	w.register = a12Before
 
 	return w
@@ -30,6 +31,19 @@ func TestRedactionOfATitleWithASecret(t *testing.T) {
 
 	out := titleWorld(t, "ADR-0003: Use token "+githubToken+" for the registry").evaluate()
 
+	assertNoSecretInSerializedResult(t, out)
+	assertRedactedDecisionTitles(t, out, redact.Marker(redact.ClassToken))
+	assertTokenRedactionRecords(t, out.Redactions)
+
+	// A title without a secret has no record.
+	if clean := titleWorld(t, "ADR-0003: Orders own their database").evaluate(); len(clean.Redactions) != 0 {
+		t.Errorf("redactions = %+v, want none", clean.Redactions)
+	}
+}
+
+func assertNoSecretInSerializedResult(t *testing.T, out *conformance.DecisionEvaluation) {
+	t.Helper()
+
 	text, err := json.Marshal([]any{out.Rules, out.Findings, out.Summary, out.Diagnostics, out.Redactions})
 	if err != nil {
 		t.Fatal(err)
@@ -38,11 +52,14 @@ func TestRedactionOfATitleWithASecret(t *testing.T) {
 	if strings.Contains(string(text), githubToken) || strings.Contains(string(text), githubToken[:8]) {
 		t.Fatalf("the secret is in the result: %s", text)
 	}
+}
 
-	marker := redact.Marker(redact.ClassToken)
+func assertRedactedDecisionTitles(t *testing.T, out *conformance.DecisionEvaluation, marker string) {
+	t.Helper()
 
-	for _, f := range out.Findings {
-		if f.Decision == nil || !strings.Contains(f.Decision.Title, marker) || !strings.HasPrefix(f.Decision.Title, "ADR-0003: Use token ") {
+	for i := range out.Findings {
+		f := &out.Findings[i]
+		if !hasRedactedFindingTitle(f, marker) {
 			t.Errorf("%s: title = %q", f.RuleID, f.Decision.Title)
 		}
 	}
@@ -50,29 +67,42 @@ func TestRedactionOfATitleWithASecret(t *testing.T) {
 	if title := out.Summary.Decisions[0].Title; !strings.Contains(title, marker) {
 		t.Errorf("summary title = %q", title)
 	}
+}
+
+func hasRedactedFindingTitle(f *conformance.Finding, marker string) bool {
+	if f.Decision == nil {
+		return false
+	}
+
+	return strings.Contains(f.Decision.Title, marker) &&
+		strings.HasPrefix(f.Decision.Title, "ADR-0003: Use token ")
+}
+
+func assertTokenRedactionRecords(t *testing.T, records []redact.Record) {
+	t.Helper()
 
 	outputs := map[string]bool{}
 
-	for _, rec := range out.Redactions {
+	for i := range records {
+		rec := &records[i]
 		outputs[rec.Output] = true
 
-		if rec.Class != redact.ClassToken || rec.File != adr3Path || rec.Line != 1 {
-			t.Errorf("record = %+v", rec)
+		if !isExpectedTokenRedactionRecord(rec) {
+			t.Errorf("record = %+v", *rec)
 		}
 	}
 
 	if !outputs["finding"] || !outputs["summary"] {
-		t.Errorf("redactions = %+v, want one for the findings and one for the summary", out.Redactions)
+		t.Errorf("redactions = %+v, want one for the findings and one for the summary", records)
 	}
 
-	if !slices.IsSortedFunc(out.Redactions, func(a, b redact.Record) int { return strings.Compare(a.Output, b.Output) }) {
-		t.Errorf("redactions are not sorted: %+v", out.Redactions)
+	if !slices.IsSortedFunc(records, func(a, b redact.Record) int { return strings.Compare(a.Output, b.Output) }) {
+		t.Errorf("redactions are not sorted: %+v", records)
 	}
+}
 
-	// A title without a secret has no record.
-	if clean := titleWorld(t, "ADR-0003: Orders own their database").evaluate(); len(clean.Redactions) != 0 {
-		t.Errorf("redactions = %+v, want none", clean.Redactions)
-	}
+func isExpectedTokenRedactionRecord(rec *redact.Record) bool {
+	return rec.Class == redact.ClassToken && rec.File == adr3Path && rec.Line == 1
 }
 
 // A secret in a title stays out of the diagnostics too (diagnostics redact their text).
@@ -81,7 +111,7 @@ func TestRedactionKeepsTheSecretOutOfDiagnostics(t *testing.T) {
 
 	w := titleWorld(t, "ADR-0003: "+githubToken)
 	w.git.FakeGit = fakeGit(testRev, []string{adr3Path}) // ADR-0007 is not committed: an unregistered candidate of nothing.
-	w.addADR("3", "docs/adr/0009-"+githubToken+".md", "ADR-9", "ADR-0009: "+githubToken, "accepted", "Accepted")
+	w.addADR(&testADR{id: "3", path: "docs/adr/0009-" + githubToken + ".md", adrID: "ADR-9", title: "ADR-0009: " + githubToken, status: "accepted", statusText: "Accepted"})
 
 	out := w.evaluate()
 

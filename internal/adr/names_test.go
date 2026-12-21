@@ -56,7 +56,7 @@ func TestFingerprintsDoNotDependOnTheRegisterSpelling(t *testing.T) {
 		},
 		"A13 cycle": func(s [2]string) *world {
 			w := a12World(t, registerOf(s, true))
-			w.supersede("1", "2")
+			w.supersede(testSupersede{newID: "1", oldID: "2"})
 
 			return w
 		},

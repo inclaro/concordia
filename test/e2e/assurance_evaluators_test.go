@@ -12,9 +12,9 @@ func TestAssuranceA35SelectorEdgeWithoutEvaluator(t *testing.T) {
 	t.Parallel()
 
 	rules := []string{
-		asrEffectiveRule("ACC-001", "shop-api", "denied"),
-		asrEffectiveRule("ACC-002", "shop-web", "allowed", 8080),
-		asrEffectiveRule("ACC-003", "shop-web", "allowed", 22),
+		asrEffectiveRule(asrEffectiveRuleSpec{id: "ACC-001", from: "shop-api", expect: "denied"}),
+		asrEffectiveRule(asrEffectiveRuleSpec{id: "ACC-002", from: "shop-web", expect: "allowed", ports: []int{8080}}),
+		asrEffectiveRule(asrEffectiveRuleSpec{id: "ACC-003", from: "shop-web", expect: "allowed", ports: []int{22}}),
 	}
 
 	t.Run("no evaluator", func(t *testing.T) {

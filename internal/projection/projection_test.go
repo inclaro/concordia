@@ -676,7 +676,12 @@ func TestValidateAndExport(t *testing.T) {
 	fakes := projectionTestWriteFakeCLIs(t)
 	ctx := context.Background()
 
-	projectionTestNoError(t, projection.Export(ctx, fakes.ok, "w.dsl", projection.FormatMermaid, "out"))
+	projectionTestNoError(t, projection.Export(ctx, &projection.ExportRequest{
+		CLI:       fakes.ok,
+		DSLPath:   "w.dsl",
+		Format:    projection.FormatMermaid,
+		OutputDir: "out",
+	}))
 	projectionTestExpectArgs(t, fakes.argsFile, "export -workspace w.dsl -format mermaid -output out")
 
 	projectionTestNoError(t, projection.Validate(ctx, fakes.ok, "w.dsl"))

@@ -305,6 +305,10 @@ func Disjoint(left, right *SelectorExpr) bool {
 		return Disjoint(right, left)
 	}
 
+	return disjointRanked(left, right)
+}
+
+func disjointRanked(left, right *SelectorExpr) bool {
 	switch left.Op {
 	case OpAnyOf:
 		return allDisjoint(left.Operands, right)

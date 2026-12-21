@@ -231,69 +231,86 @@ func TestADRDocumentedCommands(t *testing.T) {
 		t.Errorf("GOV-ADR-001 verdict %q, want pass", v)
 	}
 
-	// Replace a decision: the superseded ADR-0003 violates, ADR-0007 is a candidate that is not applied.
-	repo.mustCLI(1, "check", "--rule", "GOV-ADR-002")
+	repo.adrVerifyReplaceDecision()
+	repo.adrVerifyTriggersAndRollout()
+}
 
-	if v := repo.adrRuleVerdict("GOV-ADR-002"); v != "violation" {
-		t.Errorf("GOV-ADR-002 verdict %q, want violation", v)
+// adrVerifyReplaceDecision checks that superseded ADR-0003 violates with candidate ADR-0007, then passes once replaced.
+func (r *repo) adrVerifyReplaceDecision() {
+	r.t.Helper()
+
+	r.mustCLI(1, "check", "--rule", "GOV-ADR-002")
+
+	if v := r.adrRuleVerdict("GOV-ADR-002"); v != "violation" {
+		r.t.Errorf("GOV-ADR-002 verdict %q, want violation", v)
 	}
 
-	findings := repo.adrFindings()
+	findings := r.adrFindings()
 	if len(findings) != 1 {
-		t.Fatalf("GOV-ADR-002: %d findings, want 1", len(findings))
+		r.t.Fatalf("GOV-ADR-002: %d findings, want 1", len(findings))
 	}
 
-	decision, _ := findings[0]["decision"].(map[string]any)
+	r.adrVerifyCandidateSuccessor(findings[0])
+
+	// Edit the register, commit, validate, index (the graph is stale after a commit), check.
+	r.write(adrRegister, adrRegisterReplaced)
+	r.commitAll("docs: replace ADR-0003 by ADR-0007")
+	r.mustCLI(0, "adr", "validate")
+	r.mustCLI(0, "index")
+	r.mustCLI(0, "check", "--rule", "GOV-ADR-002")
+
+	if v := r.adrRuleVerdict("GOV-ADR-002"); v != "pass" {
+		r.t.Errorf("GOV-ADR-002 verdict %q after the replacement, want pass", v)
+	}
+}
+
+func (r *repo) adrVerifyCandidateSuccessor(finding map[string]any) {
+	r.t.Helper()
+
+	decision, _ := finding["decision"].(map[string]any)
 	if decision["path"] != adrADR0003 {
-		t.Errorf("finding decision path %v, want %s", decision["path"], adrADR0003)
+		r.t.Errorf("finding decision path %v, want %s", decision["path"], adrADR0003)
 	}
 
 	candidates, _ := decision["candidateSuccessors"].([]any)
 	if len(candidates) != 1 {
-		t.Fatalf("candidateSuccessors %v, want one", candidates)
+		r.t.Fatalf("candidateSuccessors %v, want one", candidates)
 	}
 
 	candidate, _ := candidates[0].(map[string]any)
 	if candidate["path"] != adrADR0007 || candidate["applied"] != false {
-		t.Errorf("candidate %v, want ADR-0007 with applied false", candidate)
+		r.t.Errorf("candidate %v, want ADR-0007 with applied false", candidate)
 	}
+}
 
-	// Edit the register, commit, validate, index (the graph is stale after a commit), check.
-	repo.write(adrRegister, adrRegisterReplaced)
-	repo.commitAll("docs: replace ADR-0003 by ADR-0007")
-	repo.mustCLI(0, "adr", "validate")
-	repo.mustCLI(0, "index")
-	repo.mustCLI(0, "check", "--rule", "GOV-ADR-002")
+// adrVerifyTriggersAndRollout adds ADR triggers, confirms GOV-ADR-006 triggers on a change, and verifies shadow/advisory modes.
+func (r *repo) adrVerifyTriggersAndRollout() {
+	r.t.Helper()
 
-	if v := repo.adrRuleVerdict("GOV-ADR-002"); v != "pass" {
-		t.Errorf("GOV-ADR-002 verdict %q after the replacement, want pass", v)
-	}
+	workspace := r.read(workspaceFile)
+	r.write(workspaceFile, strings.Replace(workspace, "  files: [governance/decisions.yaml]\n", "  files: [governance/decisions.yaml]\n"+adrTriggers, 1))
+	r.mustCLI(0, "adr", "validate")
+	r.commitAll("docs: add ADR triggers")
 
-	// Require a decision for a change.
-	workspace := repo.read(workspaceFile)
-	repo.write(workspaceFile, strings.Replace(workspace, "  files: [governance/decisions.yaml]\n", "  files: [governance/decisions.yaml]\n"+adrTriggers, 1))
-	repo.mustCLI(0, "adr", "validate")
-	repo.commitAll("docs: add ADR triggers")
+	r.write("services/orders/src/change.txt", "a change without a decision\n")
+	r.commitAll("feat: change the orders service")
+	r.mustCLI(0, "index")
+	r.mustCLI(0, "check", "--changed", "HEAD~1", "--rule", "GOV-ADR-006")
 
-	repo.write("services/orders/src/change.txt", "a change without a decision\n")
-	repo.commitAll("feat: change the orders service")
-	repo.mustCLI(0, "index")
-	repo.mustCLI(0, "check", "--changed", "HEAD~1", "--rule", "GOV-ADR-006")
-
-	if v := repo.adrRuleVerdict("GOV-ADR-006"); v != "violation" {
-		t.Errorf("GOV-ADR-006 verdict %q, want violation", v)
+	if v := r.adrRuleVerdict("GOV-ADR-006"); v != "violation" {
+		r.t.Errorf("GOV-ADR-006 verdict %q, want violation", v)
 	}
 
 	// Roll out: shadow, then advisory.
-	committed := repo.read(workspaceFile)
+	committed := r.read(workspaceFile)
 
 	for _, mode := range []string{"shadow", "advisory"} {
 		entry := "check:\n  enforcement:\n    - family: decision-governance\n      mode: " + mode + "\n"
-		repo.write(workspaceFile, strings.Replace(committed, "check:\n", entry, 1))
-		repo.mustCLI(0, "check", "--changed", "HEAD~1")
+		r.write(workspaceFile, strings.Replace(committed, "check:\n", entry, 1))
+		r.mustCLI(0, "check", "--changed", "HEAD~1")
 
-		summary := repo.jq(".areas.adrGovernance, (.decisionSummary.decisions[] | {id, presence: .presence.state, applicability: .applicability.state, enforcement: .enforcement.state})")
-		containsAll(t, summary, `"verdict"`, `"ADR-7"`, `"applicability": "active"`)
+		summary := r.jq(".areas.adrGovernance, (.decisionSummary.decisions[] | {id, presence: .presence.state, applicability: .applicability.state, enforcement: .enforcement.state})")
+		containsAll(r.t, summary, `"verdict"`, `"ADR-7"`, `"applicability": "active"`)
 	}
 }
 

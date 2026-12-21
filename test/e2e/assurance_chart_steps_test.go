@@ -44,8 +44,8 @@ func asrChartMaliciousFiles(t *testing.T) map[string]string {
 
 	const fixtures = "../fixtures/assurance/"
 
-	files := asrFixtureFiles(t, fixtures+"helm-hostile", "hostile/helm")
-	for path, text := range asrFixtureFiles(t, fixtures+"kustomize-hostile", "hostile/kustomize") {
+	files := asrFixtureFiles(t, asrFixtureCopy{src: fixtures + "helm-hostile", dest: "hostile/helm"})
+	for path, text := range asrFixtureFiles(t, asrFixtureCopy{src: fixtures + "kustomize-hostile", dest: "hostile/kustomize"}) {
 		files[path] = text
 	}
 
@@ -78,17 +78,36 @@ func asrChartRequireRefusals(t *testing.T, doc jv) {
 	t.Helper()
 
 	for _, want := range asrChartMaliciousRefusals {
-		entry := doc.at("assurance", "rendered").where("source", want.source)
-		if !entry.present() || entry.at("coverage").str() != "failed" || entry.at("resourceCount").text() != "0" {
-			t.Errorf("rendered %s = %s, want failed coverage and no resources", want.source, entry.text())
+		asrChartRequireRefusal(t, doc, want)
+	}
+}
 
-			continue
-		}
+func asrChartEntryRefused(entry jv) bool {
+	if !entry.present() {
+		return false
+	}
 
-		for _, kind := range want.gaps {
-			if !strings.Contains(entry.at("gaps").text(), `"`+kind+`"`) {
-				t.Errorf("rendered %s has no gap %s: %s", want.source, kind, entry.at("gaps").text())
-			}
+	if entry.at("coverage").str() != "failed" {
+		return false
+	}
+
+	return entry.at("resourceCount").text() == "0"
+}
+
+func asrChartRequireRefusal(t *testing.T, doc jv, want asrChartRefusal) {
+	t.Helper()
+
+	entry := doc.at("assurance", "rendered").where("source", want.source)
+	if !asrChartEntryRefused(entry) {
+		t.Errorf("rendered %s = %s, want failed coverage and no resources", want.source, entry.text())
+
+		return
+	}
+
+	gaps := entry.at("gaps").text()
+	for _, kind := range want.gaps {
+		if !strings.Contains(gaps, `"`+kind+`"`) {
+			t.Errorf("rendered %s has no gap %s: %s", want.source, kind, gaps)
 		}
 	}
 }
@@ -178,7 +197,7 @@ func asrChartReaderRepo(t *testing.T, helm string) (r *asrRepo, env []string) {
 	const sources = "      - {environment: production, tool: helm, path: hostile/helm/reader, valuesFiles: [hostile/helm/values/post-renderer.yaml]}\n" +
 		"      - {environment: production, tool: helm, path: hostile/helm/chart}\n"
 
-	w := &asrWorld{t: t, extraFiles: asrFixtureFiles(t, "../fixtures/assurance/helm-hostile", "hostile/helm")}
+	w := &asrWorld{t: t, extraFiles: asrFixtureFiles(t, asrFixtureCopy{src: "../fixtures/assurance/helm-hostile", dest: "hostile/helm"})}
 	r = w.build()
 	r.check()
 

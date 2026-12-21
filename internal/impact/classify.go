@@ -44,28 +44,24 @@ func Classes() []Class {
 	}
 }
 
+var classLabels = map[Class]string{
+	ClassExposure:           "exposure (ingress, route, backend)",
+	ClassBoundary:           "boundary-crossing flow or destination",
+	ClassIdentity:           "identity (principal, role, binding, identity provider)",
+	ClassSensitiveReference: "sensitive reference (secret, configuration, storage)",
+	ClassProtection:         "protection (protocol, certificate, control configuration)",
+	ClassEnvironment:        "environment or hosting",
+	ClassImplementation:     "implementation or verification",
+	ClassRemoval:            "removal or capability loss",
+}
+
 // Label gives the words that reports use for the class.
 func (c Class) Label() string {
-	switch c {
-	case ClassExposure:
-		return "exposure (ingress, route, backend)"
-	case ClassBoundary:
-		return "boundary-crossing flow or destination"
-	case ClassIdentity:
-		return "identity (principal, role, binding, identity provider)"
-	case ClassSensitiveReference:
-		return "sensitive reference (secret, configuration, storage)"
-	case ClassProtection:
-		return "protection (protocol, certificate, control configuration)"
-	case ClassEnvironment:
-		return "environment or hosting"
-	case ClassImplementation:
-		return "implementation or verification"
-	case ClassRemoval:
-		return "removal or capability loss"
-	default:
-		return string(c)
+	if label, ok := classLabels[c]; ok {
+		return label
 	}
+
+	return string(c)
 }
 
 // ClassOfKind gives the class of an addition or modification of a dependency kind. It reports
@@ -192,56 +188,96 @@ func ChangeOfSeed(s Seed) (Change, bool) {
 // as related. The graph, when not nil, tells which evidence nodes are assumptions. A seed that is
 // not an item node is classified as ClassRemoval, never dropped.
 func NewReviewTrigger(trig Trigger, graph *Graph) ReviewTrigger { //nolint:gocritic // Trigger is a value type that Traverse returns in slices.
-	out := ReviewTrigger{
-		Assumption: []string{}, Path: []string{}, Evidence: []string{}, Related: []Related{},
-		Assessment: trig.Target.String(), Action: ActionGetReview,
+	evidence, assumptions := collectTriggerEvidence(trig.Evidence, graph)
+	primary := selectPrimarySeed(trig.Path, trig.Changed)
+	main := describeSeed(primary)
+
+	return ReviewTrigger{
+		Class:      main.Class,
+		Change:     main.Change,
+		Dependency: main.Dependency,
+		Assessment: trig.Target.String(),
+		Action:     ActionGetReview,
+		Assumption: assumptions,
+		Path:       nodeIDStrings(trig.Path),
+		Evidence:   evidence,
+		Related:    describeRelatedSeeds(trig.Changed, primary),
 	}
+}
 
-	for _, n := range trig.Path {
-		out.Path = append(out.Path, n.String())
-	}
-
-	for _, n := range trig.Evidence {
-		out.Evidence = append(out.Evidence, n.String())
-
-		if graph != nil && graph.Type(n) == NodeAssumption {
-			out.Assumption = append(out.Assumption, n.String())
-		}
-	}
-
-	slices.SortFunc(out.Assumption, canonjson.CompareUTF16)
-	slices.SortFunc(out.Evidence, canonjson.CompareUTF16)
-
-	var primary Seed
-
-	if len(trig.Path) > 0 {
-		for _, s := range trig.Changed {
-			if s.Node == trig.Path[0] {
-				primary = s
-			}
-		}
-	}
-
-	if primary.Node == (NodeID{}) && len(trig.Changed) > 0 {
-		primary = trig.Changed[0]
-	}
-
-	described := func(s Seed) Related {
-		if c, ok := ChangeOfSeed(s); ok {
-			return Related{Class: ClassifyChange(c), Change: s.Op, Dependency: DependencyName(c.Kind, c.Identity)}
-		}
-
-		return Related{Class: ClassRemoval, Change: s.Op, Dependency: s.Node.String()}
-	}
-
-	main := described(primary)
-	out.Class, out.Change, out.Dependency = main.Class, main.Change, main.Dependency
-
-	for _, s := range trig.Changed {
-		if s != primary {
-			out.Related = append(out.Related, described(s))
-		}
+func nodeIDStrings(nodes []NodeID) []string {
+	out := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		out = append(out, n.String())
 	}
 
 	return out
+}
+
+func collectTriggerEvidence(nodes []NodeID, graph *Graph) (evidence, assumptions []string) {
+	evidence = make([]string, 0, len(nodes))
+	assumptions = []string{}
+
+	for _, n := range nodes {
+		name := n.String()
+		evidence = append(evidence, name)
+
+		if graph != nil && graph.Type(n) == NodeAssumption {
+			assumptions = append(assumptions, name)
+		}
+	}
+
+	slices.SortFunc(assumptions, canonjson.CompareUTF16)
+	slices.SortFunc(evidence, canonjson.CompareUTF16)
+
+	return evidence, assumptions
+}
+
+func selectPrimarySeed(path []NodeID, changed []Seed) Seed {
+	if len(path) > 0 {
+		if matched, ok := findSeedForNode(changed, path[0]); ok {
+			return matched
+		}
+	}
+
+	if len(changed) > 0 {
+		return changed[0]
+	}
+
+	return Seed{}
+}
+
+func findSeedForNode(changed []Seed, target NodeID) (Seed, bool) {
+	var matched Seed
+
+	found := false
+
+	for _, s := range changed {
+		if s.Node == target {
+			matched = s
+			found = true
+		}
+	}
+
+	return matched, found
+}
+
+func describeSeed(s Seed) Related {
+	if c, ok := ChangeOfSeed(s); ok {
+		return Related{Class: ClassifyChange(c), Change: s.Op, Dependency: DependencyName(c.Kind, c.Identity)}
+	}
+
+	return Related{Class: ClassRemoval, Change: s.Op, Dependency: s.Node.String()}
+}
+
+func describeRelatedSeeds(changed []Seed, primary Seed) []Related {
+	related := []Related{}
+
+	for _, s := range changed {
+		if s != primary {
+			related = append(related, describeSeed(s))
+		}
+	}
+
+	return related
 }

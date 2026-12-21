@@ -99,7 +99,7 @@ func refuseLiteralHost(u *url.URL) error {
 func Get(ctx context.Context, client *http.Client, uri string) ([]byte, error) {
 	var body bytes.Buffer
 
-	if err := Stream(ctx, client, uri, &body, Limits{MaxBytes: MaxBytes, Timeout: Timeout}); err != nil {
+	if err := (Limits{MaxBytes: MaxBytes, Timeout: Timeout}).Stream(ctx, client, uri, &body); err != nil {
 		return nil, err
 	}
 
@@ -115,16 +115,16 @@ type Limits struct {
 }
 
 // Stream downloads an https URL into dst, for bodies that are too large to keep in memory. It gives the same
-// errors as Get, with the limits of the call. limits.Timeout limits the whole download; zero adds no limit, so
+// errors as Get, with the limits of the receiver. l.Timeout limits the whole download; zero adds no limit, so
 // only ctx and the client limit the time.
-func Stream(ctx context.Context, client *http.Client, uri string, dst io.Writer, limits Limits) error {
+func (l Limits) Stream(ctx context.Context, client *http.Client, uri string, dst io.Writer) error {
 	if !strings.HasPrefix(uri, "https://") {
 		return errors.New("only https URLs are fetched")
 	}
 
 	fetchCtx, cancel := ctx, context.CancelFunc(func() {})
-	if limits.Timeout > 0 {
-		fetchCtx, cancel = context.WithTimeout(ctx, limits.Timeout)
+	if l.Timeout > 0 {
+		fetchCtx, cancel = context.WithTimeout(ctx, l.Timeout)
 	}
 
 	defer cancel()
@@ -150,12 +150,12 @@ func Stream(ctx context.Context, client *http.Client, uri string, dst io.Writer,
 		return fmt.Errorf("HTTP status %d", resp.StatusCode)
 	}
 
-	_, err = io.Copy(dst, io.LimitReader(resp.Body, limits.MaxBytes))
+	_, err = io.Copy(dst, io.LimitReader(resp.Body, l.MaxBytes))
 	if err != nil {
 		return requestError(ctx, err)
 	}
 
-	return checkBodyEnd(ctx, resp.Body, limits.MaxBytes)
+	return checkBodyEnd(ctx, resp.Body, l.MaxBytes)
 }
 
 func checkBodyEnd(ctx context.Context, body io.Reader, maxBytes int64) error {

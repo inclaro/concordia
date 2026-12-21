@@ -138,21 +138,35 @@ func ambiguousGap(repository string, defs []BuildDefinition) Gap {
 // baseImageGaps gives a gap for each base image that is a build argument with no default: the image of that stage
 // is not known.
 func baseImageGaps(defs []BuildDefinition) []Gap {
-	var gaps []Gap
+	gaps := make([]Gap, 0, len(defs))
 
 	for i := range defs {
 		def := &defs[i]
+		gaps = append(gaps, unresolvedBaseGaps(def)...)
+		gaps = append(gaps, unresolvedCopyGaps(def)...)
+	}
 
-		for j := range def.Bases {
-			if base := &def.Bases[j]; base.Unresolved {
-				gaps = append(gaps, unresolvedStageGap(def, "base image", base.Stage, base.Location))
-			}
+	return gaps
+}
+
+func unresolvedBaseGaps(def *BuildDefinition) []Gap {
+	var gaps []Gap
+
+	for i := range def.Bases {
+		if base := &def.Bases[i]; base.Unresolved {
+			gaps = append(gaps, unresolvedStageGap(def, "base image", base.Stage, base.Location))
 		}
+	}
 
-		for j := range def.Copies {
-			if source := &def.Copies[j]; source.Unresolved {
-				gaps = append(gaps, unresolvedStageGap(def, "external copy source", source.Stage, source.Location))
-			}
+	return gaps
+}
+
+func unresolvedCopyGaps(def *BuildDefinition) []Gap {
+	var gaps []Gap
+
+	for i := range def.Copies {
+		if source := &def.Copies[i]; source.Unresolved {
+			gaps = append(gaps, unresolvedStageGap(def, "external copy source", source.Stage, source.Location))
 		}
 	}
 
@@ -189,32 +203,45 @@ func buildEntities(def *BuildDefinition, resolution observation.Resolution) []En
 
 	for i := range def.Bases {
 		base := &def.Bases[i]
-		out = append(out, stageEntity(def, KindBaseImage, base.Stage, &base.Image, base.Location, base.Unresolved))
+		out = append(out, stageEntity(def, &stageRef{
+			kind: KindBaseImage, stage: base.Stage, image: &base.Image, location: base.Location, unresolved: base.Unresolved,
+		}))
 	}
 
 	for i := range def.Copies {
 		source := &def.Copies[i]
-		out = append(out, stageEntity(def, KindExternalCopy, source.Stage, &source.Image, source.Location, source.Unresolved))
+		out = append(out, stageEntity(def, &stageRef{
+			kind: KindExternalCopy, stage: source.Stage, image: &source.Image, location: source.Location, unresolved: source.Unresolved,
+		}))
 	}
 
 	return out
 }
 
-func stageEntity(def *BuildDefinition, kind, stage string, image *observation.ImageRef, at Location, unresolved bool) Entity {
+type stageRef struct {
+	image      *observation.ImageRef
+	kind       string
+	stage      string
+	location   Location
+	unresolved bool
+}
+
+func stageEntity(def *BuildDefinition, ref *stageRef) Entity {
 	entity := Entity{
-		Identity: fmt.Sprintf("%s#stage:%s", def.Path, stage), Kind: kind, Resolution: observation.ResolutionExact,
-		Locations: sortedLocations([]Location{at}), Properties: props(map[string]string{propStage: stage}),
+		Identity: fmt.Sprintf("%s#stage:%s", def.Path, ref.stage), Kind: ref.kind, Resolution: observation.ResolutionExact,
+		Locations: sortedLocations([]Location{ref.location}), Properties: props(map[string]string{propStage: ref.stage}),
 	}
 
-	if unresolved {
+	if ref.unresolved {
 		entity.Resolution = observation.ResolutionUnresolved
 
 		return entity
 	}
 
-	entity.Identity = fmt.Sprintf("%s#stage:%s:%s", def.Path, stage, image.Repository)
+	entity.Identity = fmt.Sprintf("%s#stage:%s:%s", def.Path, ref.stage, ref.image.Repository)
 	entity.Properties = props(map[string]string{
-		propStage: stage, propRepository: image.Repository, propRegistry: image.Registry, propTag: image.Tag, propDigest: image.Digest, propReference: image.Raw,
+		propStage: ref.stage, propRepository: ref.image.Repository, propRegistry: ref.image.Registry,
+		propTag: ref.image.Tag, propDigest: ref.image.Digest, propReference: ref.image.Raw,
 	})
 
 	return entity
@@ -268,22 +295,30 @@ func (b *traceBuilder) sourcePathsOf(subject string) []Entity {
 			continue
 		}
 
-		for j := range bound.Match {
-			match := &bound.Match[j]
-			if match.Kind != binding.MatchSourceRoot && match.Kind != binding.MatchPackage {
-				continue
-			}
-
-			out = append(out, Entity{
-				Identity: match.Value, Kind: KindSourcePath, Resolution: observation.ResolutionExplicitlyBound,
-				Locations: sourceLocation(match), Properties: props(map[string]string{propBindingKind: string(match.Kind)}), Bindings: []string{bound.ID},
-			})
-		}
+		out = append(out, bindingSourcePaths(bound)...)
 	}
 
 	slices.SortFunc(out, func(a, c Entity) int {
 		return canonjson.CompareUTF16(a.Identity, c.Identity)
 	})
+
+	return out
+}
+
+func bindingSourcePaths(bound *binding.Binding) []Entity {
+	var out []Entity
+
+	for i := range bound.Match {
+		match := &bound.Match[i]
+		if match.Kind != binding.MatchSourceRoot && match.Kind != binding.MatchPackage {
+			continue
+		}
+
+		out = append(out, Entity{
+			Identity: match.Value, Kind: KindSourcePath, Resolution: observation.ResolutionExplicitlyBound,
+			Locations: sourceLocation(match), Properties: props(map[string]string{propBindingKind: string(match.Kind)}), Bindings: []string{bound.ID},
+		})
+	}
 
 	return out
 }
@@ -304,7 +339,19 @@ func (b *traceBuilder) unbound(_ Environment, workload *Workload) UnboundWorkloa
 	out.Workload.Resolution = observation.ResolutionUnbound
 	out.Workload.Bindings = nil
 
-	repositories := map[string]struct{}{}
+	images, repositories := b.unboundImages(workload)
+	out.Images = images
+	out.BuildDefinitions = b.unboundBuildDefs(repositories)
+
+	sortEntities(out.Images)
+	sortEntities(out.BuildDefinitions)
+
+	return out
+}
+
+func (b *traceBuilder) unboundImages(workload *Workload) (images []Entity, repositories map[string]struct{}) {
+	images = []Entity{}
+	repositories = map[string]struct{}{}
 
 	for i := range workload.Occurrences {
 		occ := &workload.Occurrences[i]
@@ -313,18 +360,21 @@ func (b *traceBuilder) unbound(_ Environment, workload *Workload) UnboundWorkloa
 		}
 
 		repositories[occ.Image.Repository] = struct{}{}
-		out.Images = append(out.Images, b.imageEntity(workload, occ))
+		images = append(images, b.imageEntity(workload, occ))
 	}
+
+	return images, repositories
+}
+
+func (b *traceBuilder) unboundBuildDefs(repositories map[string]struct{}) []Entity {
+	defsOut := []Entity{}
 
 	for repository := range repositories {
 		defs := b.view.BuildDefinitions(repository)
 		for i := range defs {
-			out.BuildDefinitions = append(out.BuildDefinitions, buildEntities(&defs[i], observation.ResolutionInferred)[0])
+			defsOut = append(defsOut, buildEntities(&defs[i], observation.ResolutionInferred)[0])
 		}
 	}
 
-	sortEntities(out.Images)
-	sortEntities(out.BuildDefinitions)
-
-	return out
+	return defsOut
 }

@@ -36,36 +36,44 @@ type ReplacementResult struct {
 // A successor never receives the governance of the replaced decision: only the register does that.
 func EvaluateReplacement(decisions []*Decision) []ReplacementResult {
 	results := make([]ReplacementResult, len(decisions))
-
 	for i, dec := range decisions {
-		res := ReplacementResult{
-			Decision: dec, Subjects: []string{}, Rules: []string{}, Candidates: candidatesOf(dec),
-		}
-
-		switch {
-		case dec.Applicability == ApplicabilityAmbiguous || dec.Applicability == ApplicabilityUnknown:
-			res.Verdict, res.Reason = conformance.VerdictUnknown, dec.Reason
-		case dec.Historical():
-			res.Subjects, res.Rules = untransferred(dec, decisions)
-
-			if len(res.Subjects)+len(res.Rules) == 0 {
-				res.Verdict = conformance.VerdictPass
-			} else {
-				res.Verdict, res.Reason = conformance.VerdictViolation, string(ReasonHistoricalLink)
-			}
-		case dec.Applicability == ApplicabilityActive:
-			res.Verdict = conformance.VerdictPass
-		case dec.Applicability == ApplicabilitySuperseded:
-			res.Verdict, res.Reason = conformance.VerdictViolation, string(ReasonSuperseded)
-			res.Subjects, res.Rules = slices.Clone(dec.Subjects), dec.RuleRefs()
-		default:
-			res.Verdict, res.Reason = conformance.VerdictViolation, string(ReasonInactive)
-		}
-
-		results[i] = res
+		results[i] = evaluateDecisionReplacement(dec, decisions)
 	}
 
 	return results
+}
+
+func evaluateDecisionReplacement(dec *Decision, all []*Decision) ReplacementResult {
+	res := ReplacementResult{
+		Decision: dec, Subjects: []string{}, Rules: []string{}, Candidates: candidatesOf(dec),
+	}
+
+	switch {
+	case dec.Applicability == ApplicabilityAmbiguous || dec.Applicability == ApplicabilityUnknown:
+		res.Verdict, res.Reason = conformance.VerdictUnknown, dec.Reason
+	case dec.Historical():
+		evaluateHistoricalReplacement(&res, dec, all)
+	case dec.Applicability == ApplicabilityActive:
+		res.Verdict = conformance.VerdictPass
+	case dec.Applicability == ApplicabilitySuperseded:
+		res.Verdict, res.Reason = conformance.VerdictViolation, string(ReasonSuperseded)
+		res.Subjects, res.Rules = slices.Clone(dec.Subjects), dec.RuleRefs()
+	default:
+		res.Verdict, res.Reason = conformance.VerdictViolation, string(ReasonInactive)
+	}
+
+	return res
+}
+
+func evaluateHistoricalReplacement(res *ReplacementResult, dec *Decision, all []*Decision) {
+	res.Subjects, res.Rules = untransferred(dec, all)
+	if len(res.Subjects)+len(res.Rules) == 0 {
+		res.Verdict = conformance.VerdictPass
+
+		return
+	}
+
+	res.Verdict, res.Reason = conformance.VerdictViolation, string(ReasonHistoricalLink)
 }
 
 // candidatesOf gives the successors named by effective history links, sorted by path; never nil.
@@ -83,40 +91,56 @@ func candidatesOf(dec *Decision) []conformance.CandidateSuccessor {
 // untransferred gives the subjects and the rule refs of a historical decision that are neither released by its
 // entry nor declared by another decision that justifies.
 func untransferred(dec *Decision, all []*Decision) (subjects, rules []string) {
-	released := map[string]bool{}
-	for i := range dec.Entry.Released {
-		released[dec.Entry.Released[i].Key()] = true
+	released := releasedKeySet(dec.Entry)
+	declaredSubjects, declaredRules := declaredByActiveDecisions(dec, all)
+
+	subjects = filterUntransferred(dec.Subjects, released, declaredSubjects)
+	rules = filterUntransferred(dec.RuleRefs(), released, declaredRules)
+
+	return subjects, rules
+}
+
+func releasedKeySet(entry *Entry) map[string]bool {
+	released := make(map[string]bool, len(entry.Released))
+	for i := range entry.Released {
+		released[entry.Released[i].Key()] = true
 	}
 
-	declaredSubjects, declaredRules := map[string]bool{}, map[string]bool{}
+	return released
+}
+
+func declaredByActiveDecisions(dec *Decision, all []*Decision) (subjects, rules map[string]bool) {
+	subjects, rules = map[string]bool{}, map[string]bool{}
 
 	for _, other := range all {
 		if other == dec || !other.Justifies() {
 			continue
 		}
 
-		for _, subject := range other.Subjects {
-			declaredSubjects[subject] = true
-		}
-
-		for _, ref := range other.RuleRefs() {
-			declaredRules[ref] = true
-		}
-	}
-
-	subjects, rules = []string{}, []string{}
-
-	for _, subject := range dec.Subjects {
-		if !released[subject] && !declaredSubjects[subject] {
-			subjects = append(subjects, subject)
-		}
-	}
-
-	for _, ref := range dec.RuleRefs() {
-		if !released[ref] && !declaredRules[ref] {
-			rules = append(rules, ref)
-		}
+		addDecisionDeclarations(other, subjects, rules)
 	}
 
 	return subjects, rules
+}
+
+func addDecisionDeclarations(dec *Decision, subjects, rules map[string]bool) {
+	for _, subject := range dec.Subjects {
+		subjects[subject] = true
+	}
+
+	for _, ref := range dec.RuleRefs() {
+		rules[ref] = true
+	}
+}
+
+func filterUntransferred(items []string, released, declared map[string]bool) []string {
+	out := []string{}
+
+	for _, item := range items {
+		if !released[item] && !declared[item] {
+			out = append(out, item)
+		}
+	}
+
+	return out
 }

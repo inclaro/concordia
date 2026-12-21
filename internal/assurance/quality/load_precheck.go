@@ -15,6 +15,12 @@ var adrForm = regexp.MustCompile(`^ADR-\d+$`)
 // preCheck makes the two checks whose messages the schema library cannot word: a criterion that is not
 // structured (free text alone, PRD QUAL-01), and an `addressedBy` identifier of the wrong form.
 func preCheck(src sourceDoc, doc map[string]any) []*diag.Error {
+	errs := preCheckScenarios(src, doc)
+
+	return append(errs, preCheckFindings(src, doc)...)
+}
+
+func preCheckScenarios(src sourceDoc, doc map[string]any) []*diag.Error {
 	var errs []*diag.Error
 
 	scenarios, _ := doc["scenarios"].([]any)
@@ -24,6 +30,12 @@ func preCheck(src sourceDoc, doc map[string]any) []*diag.Error {
 			errs = append(errs, preCheckScenario(src, scenario, "/scenarios/"+strconv.Itoa(i))...)
 		}
 	}
+
+	return errs
+}
+
+func preCheckFindings(src sourceDoc, doc map[string]any) []*diag.Error {
+	var errs []*diag.Error
 
 	findings, _ := doc["findings"].([]any)
 
@@ -45,7 +57,10 @@ func preCheckScenario(src sourceDoc, scenario map[string]any, base string) []*di
 
 	if crit, present := scenario["criterion"]; present {
 		if _, isMap := crit.(map[string]any); !isMap {
-			errs = append(errs, src.invalidAt(name+criterionHint(stringOf(scenario["mode"])), base+"/criterion"))
+			errs = append(errs, src.invalidAt(pointerIssue{
+				detail:  name + criterionHint(stringOf(scenario["mode"])),
+				pointer: base + "/criterion",
+			}))
 		}
 	}
 
@@ -79,7 +94,10 @@ func checkADRForms(src sourceDoc, name string, raw any, pointer string) []*diag.
 
 		at := pointer + "/" + strconv.Itoa(i)
 
-		errs = append(errs, src.invalidAt(fmt.Sprintf("%saddressedBy %q is not of the form ADR-<number>", name, stringOf(item)), at))
+		errs = append(errs, src.invalidAt(pointerIssue{
+			detail:  fmt.Sprintf("%saddressedBy %q is not of the form ADR-<number>", name, stringOf(item)),
+			pointer: at,
+		}))
 	}
 
 	return errs

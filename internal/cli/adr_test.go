@@ -83,9 +83,11 @@ func TestAdrValidateRejectsAnInvalidLink(t *testing.T) {
 	before := treeDigests(t, dir)
 
 	res := runWith(t, &runConfig{Dir: dir}, "adr", "validate", "--offline")
-	if res.Code != 2 || !strings.Contains(res.Stderr, "CO-ADR-004") || !strings.Contains(res.Stderr, "CORE-DB-001") {
+	if res.Code != 2 {
 		t.Errorf("exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
+
+	wantContains(t, res.Stderr, "CO-ADR-004", "CORE-DB-001")
 
 	if after := treeDigests(t, dir); !maps.Equal(before, after) {
 		t.Error("adr validate changed the workspace files")
@@ -144,7 +146,11 @@ func TestAdrValidateNeverUsesTheNetwork(t *testing.T) {
 	cfg.Deps.HTTPClient = &http.Client{Transport: failingTransport{t: t, hits: &calls}}
 
 	res := runWith(t, cfg, "adr", "validate")
-	if res.Code != 6 || !strings.Contains(res.Stderr, "CO-INT-012") || calls.Load() != 0 {
+	if res.Code != 6 || !strings.Contains(res.Stderr, "CO-INT-012") {
 		t.Errorf("exit code = %d, calls = %d, stderr = %q", res.Code, calls.Load(), res.Stderr)
+	}
+
+	if calls.Load() != 0 {
+		t.Errorf("calls = %d, want 0", calls.Load())
 	}
 }

@@ -3,13 +3,46 @@ package views_test
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/inclaro/concordia/internal/deployment"
+	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/views"
 )
+
+const updateGoldenEnv = "CONCORDIA_UPDATE_GOLDEN"
+
+// golden compares data with testdata/<name>; CONCORDIA_UPDATE_GOLDEN=1 rewrites the file.
+func golden(t *testing.T, name string, data []byte) {
+	t.Helper()
+
+	path := filepath.Join("testdata", name)
+
+	if os.Getenv(updateGoldenEnv) != "" {
+		if err := os.MkdirAll("testdata", 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		return
+	}
+
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(want, data) {
+		t.Errorf("%s differs from the golden file (CONCORDIA_UPDATE_GOLDEN=1 rewrites it):\ngot:  %s\nwant: %s", name, data, want)
+	}
+}
 
 func marshalProjection(t *testing.T, p *views.Projection) []byte {
 	t.Helper()
@@ -94,6 +127,18 @@ func TestModelProjectionDeploymentViewWithoutPlacementNamesItMissing(t *testing.
 	}
 }
 
+func assertRelationshipNullKeys(t *testing.T, relationships []map[string]any) {
+	t.Helper()
+
+	for _, rel := range relationships {
+		for _, key := range []string{"protocol", "interface", "context", "status"} {
+			if _, ok := rel[key]; !ok {
+				t.Errorf("relationship %v has no %q key: an absent value must be an explicit null", rel, key)
+			}
+		}
+	}
+}
+
 func TestModelProjectionExplicitNullAndMissing(t *testing.T) {
 	t.Parallel()
 
@@ -117,13 +162,7 @@ func TestModelProjectionExplicitNullAndMissing(t *testing.T) {
 		t.Errorf("environment = %v (present %v), want an explicit null", v, ok)
 	}
 
-	for _, r := range doc.Relationships {
-		for _, key := range []string{"protocol", "interface", "context", "status"} {
-			if _, ok := r[key]; !ok {
-				t.Errorf("relationship %v has no %q key: an absent value must be an explicit null", r, key)
-			}
-		}
-	}
+	assertRelationshipNullKeys(t, doc.Relationships)
 
 	if !slices.Contains(doc.Missing, views.MissingRelationshipInterface) || !slices.Contains(doc.Missing, views.MissingRelationshipContext) {
 		t.Errorf("missing = %v, want the interface and context inputs named", doc.Missing)
@@ -154,7 +193,9 @@ func TestModelProjectionParallelEdges(t *testing.T) {
 	t.Parallel()
 
 	model := projectionModel("HTTPS")
-	model.Relationships = append(model.Relationships, connects("web-to-orders-async", "web-ui", "orders-service", "HTTPS"))
+	model.Relationships = append(model.Relationships, intent.RelationshipDeclaration{
+		ID: "web-to-orders-async", Kind: intent.RelConnects, Source: "web-ui", Targets: []string{"orders-service"}, Protocol: "HTTPS",
+	})
 
 	merged := containerView("payments-container")
 	separate := containerView("payments-container")

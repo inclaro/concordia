@@ -89,6 +89,30 @@ func TestReviewFactsVerificationItemMatches(t *testing.T) {
 	}
 }
 
+func assertEmptyMatch(t *testing.T, label string, match *impact.Match) {
+	t.Helper()
+
+	if match.State != impact.MatchEmpty || len(match.Items) != 0 {
+		t.Errorf("%s: %+v", label, match)
+	}
+
+	if match.Reason != "" {
+		t.Errorf("%s: %+v", label, match)
+	}
+}
+
+func assertUnknownNoEvidenceMatch(t *testing.T, kind impact.Kind, match *impact.Match) {
+	t.Helper()
+
+	if match.State != impact.MatchUnknown || match.Reason != impact.ReasonNoEvidenceSupplied {
+		t.Errorf("%s: %+v", kind, match)
+	}
+
+	if match.Detail == "" || len(match.Items) != 0 {
+		t.Errorf("%s: %+v", kind, match)
+	}
+}
+
 // Scenario: Empty match under complete loading. The check results were read completely and none matches.
 func TestReviewFactsVerificationEmptyMatchUnderCompleteLoading(t *testing.T) {
 	t.Parallel()
@@ -101,9 +125,7 @@ func TestReviewFactsVerificationEmptyMatchUnderCompleteLoading(t *testing.T) {
 		"another subject":     {Kind: impact.KindVerification, Match: map[string][]string{"subject": {"a-service"}}},
 	} {
 		match := items(t, facts, &sel)
-		if match.State != impact.MatchEmpty || len(match.Items) != 0 || match.Reason != "" {
-			t.Errorf("%s: %+v", name, match)
-		}
+		assertEmptyMatch(t, name, &match)
 	}
 }
 
@@ -120,9 +142,7 @@ func TestReviewFactsUnreadableSourcesGiveUnknown(t *testing.T) {
 
 	for _, kind := range []impact.Kind{impact.KindVerification, impact.KindQualityScenario} {
 		match := items(t, facts, &impact.Selector{Kind: kind, Match: nil, Identities: []string{"nothing-here"}})
-		if match.State != impact.MatchUnknown || match.Reason != impact.ReasonNoEvidenceSupplied || match.Detail == "" || len(match.Items) != 0 {
-			t.Errorf("%s: %+v", kind, match)
-		}
+		assertUnknownNoEvidenceMatch(t, kind, &match)
 	}
 
 	// The items that were read stay in the match.

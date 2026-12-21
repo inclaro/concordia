@@ -462,8 +462,11 @@ func TestIncrementalReportsAWidenedScopeLikeTheFullRun(t *testing.T) {
 
 	dir := t.TempDir()
 	api := entryPoint("k8s:ingress/api", "api.example.com")
-	files := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "      selector:\n        calmNodes: [api-gateway]\nassumptions",
-		"      selector:\n        calmNodes: [api-gateway]\n        host: [api.example.com]\nassumptions")
+	files := edit(t, edgeFiles(), textEdit{
+		file: "assessments/ASM-EDGE/v1.yaml",
+		old:  "      selector:\n        calmNodes: [api-gateway]\nassumptions",
+		repl: "      selector:\n        calmNodes: [api-gateway]\n        host: [api.example.com]\nassumptions",
+	})
 
 	input := func(gap bool) *assessment.EvalInput {
 		facts := newFacts(api)

@@ -20,24 +20,14 @@ const (
 // startStream starts the CBM process, with no arguments, in a working
 // directory that is not a repository.
 func (c *ProcessClient) startStream(ctx context.Context) (*procexec.Stream, error) {
-	dir := c.opts.WorkDir
-	if dir == "" {
-		var err error
-
-		if dir, err = neutralDir(); err != nil {
-			return nil, diag.Fail(diag.OBS001, diag.Detail(err.Error()))
-		}
+	dir, err := c.resolveWorkDir()
+	if err != nil {
+		return nil, err
 	}
 
-	executable := c.opts.Executable
-	if strings.ContainsRune(executable, filepath.Separator) {
-		// A relative path would be evaluated from the new working directory.
-		abs, err := filepath.Abs(executable)
-		if err != nil {
-			return nil, diag.Fail(diag.OBS001, diag.Detail(fmt.Sprintf("cannot resolve the CBM executable '%s': %s", executable, err)))
-		}
-
-		executable = abs
+	executable, err := c.resolveExecutable()
+	if err != nil {
+		return nil, err
 	}
 
 	stream, err := procexec.Start(ctx, executable, nil, procexec.Options{Dir: dir})
@@ -46,6 +36,34 @@ func (c *ProcessClient) startStream(ctx context.Context) (*procexec.Stream, erro
 	}
 
 	return stream, nil
+}
+
+func (c *ProcessClient) resolveWorkDir() (string, error) {
+	if c.opts.WorkDir != "" {
+		return c.opts.WorkDir, nil
+	}
+
+	dir, err := neutralDir()
+	if err != nil {
+		return "", diag.Fail(diag.OBS001, diag.Detail(err.Error()))
+	}
+
+	return dir, nil
+}
+
+func (c *ProcessClient) resolveExecutable() (string, error) {
+	executable := c.opts.Executable
+	if !strings.ContainsRune(executable, filepath.Separator) {
+		return executable, nil
+	}
+
+	// A relative path would be evaluated from the new working directory.
+	abs, err := filepath.Abs(executable)
+	if err != nil {
+		return "", diag.Fail(diag.OBS001, diag.Detail(fmt.Sprintf("cannot resolve the CBM executable '%s': %s", executable, err)))
+	}
+
+	return abs, nil
 }
 
 // neutralDir gives the working directory of a CBM process that has no

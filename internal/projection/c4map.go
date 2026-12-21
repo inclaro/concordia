@@ -84,7 +84,17 @@ func bindingLevelSets(bindings []binding.Binding) map[string]map[string]bool {
 // nodeLevel gives the C4 level of a node. A node with no level gives a diagnostic
 // (CO-PRJ-005 for a bad override, CO-PRJ-006 for a node type with no C4 level).
 func nodeLevel(model *intent.ArchitectureModel, node *intent.NodeDeclaration, fromBindings map[string]bool, deploymentNode bool) (intent.C4Level, *diag.Diagnostic) {
-	source := diag.WithSource(diag.Source{URI: model.SourceURI, Pointer: node.Pointer})
+	candidates := overrideCandidates(node, fromBindings)
+	if len(candidates) > 0 {
+		source := diag.WithSource(diag.Source{URI: model.SourceURI, Pointer: node.Pointer})
+
+		return resolveOverrideLevel(source, node, candidates)
+	}
+
+	return resolveDefaultLevel(node, deploymentNode)
+}
+
+func overrideCandidates(node *intent.NodeDeclaration, fromBindings map[string]bool) map[string]bool {
 	candidates := map[string]bool{}
 
 	for level := range fromBindings {
@@ -95,9 +105,11 @@ func nodeLevel(model *intent.ArchitectureModel, node *intent.NodeDeclaration, fr
 		candidates[string(node.C4Level)] = true
 	}
 
-	switch len(candidates) {
-	case 0:
-	case 1:
+	return candidates
+}
+
+func resolveOverrideLevel(source diag.Option, node *intent.NodeDeclaration, candidates map[string]bool) (intent.C4Level, *diag.Diagnostic) {
+	if len(candidates) == 1 {
 		override := intent.C4Level(onlyKey(candidates))
 		if !slices.Contains(validLevels, override) {
 			d := diag.New(diag.PRJ005, diag.Detail("node '"+node.ID+"' has unknown level '"+string(override)+"'"), source)
@@ -106,19 +118,21 @@ func nodeLevel(model *intent.ArchitectureModel, node *intent.NodeDeclaration, fr
 		}
 
 		return override, nil
-	default:
-		sorted := make([]string, 0, len(candidates))
-		for level := range candidates {
-			sorted = append(sorted, level)
-		}
-
-		slices.SortFunc(sorted, canonjson.CompareUTF16)
-
-		d := diag.New(diag.PRJ005, diag.Detail("node '"+node.ID+"' has conflicting levels: "+strings.Join(sorted, ", ")), source)
-
-		return levelNone, &d
 	}
 
+	sorted := make([]string, 0, len(candidates))
+	for level := range candidates {
+		sorted = append(sorted, level)
+	}
+
+	slices.SortFunc(sorted, canonjson.CompareUTF16)
+
+	d := diag.New(diag.PRJ005, diag.Detail("node '"+node.ID+"' has conflicting levels: "+strings.Join(sorted, ", ")), source)
+
+	return levelNone, &d
+}
+
+func resolveDefaultLevel(node *intent.NodeDeclaration, deploymentNode bool) (intent.C4Level, *diag.Diagnostic) {
 	level, known := defaultLevel[node.NodeType]
 	if !known {
 		return intent.C4Container, nil
@@ -181,16 +195,23 @@ func (f parentFinder) of(id string, parentLevel intent.C4Level) string {
 // MapC4 maps the CALM model to C4 elements (the PRD table). workspaceName names
 // the synthetic system.
 func MapC4(model *intent.ArchitectureModel, bindings []binding.Binding, workspaceName string) C4Map {
-	var diagnostics []diag.Diagnostic
-
-	fromBindings := bindingLevelSets(bindings)
-
 	nodes := slices.Clone(model.Nodes)
 	slices.SortFunc(nodes, func(a, b intent.NodeDeclaration) int { return canonjson.CompareUTF16(a.ID, b.ID) })
 
-	deploying := deploymentContainers(model)
+	levels, diagnostics := resolveNodeLevels(model, nodes, bindingLevelSets(bindings))
+	elements, elemDiags := buildC4Elements(model, nodes, levels, workspaceName)
+	diagnostics = append(diagnostics, elemDiags...)
 
-	levels := make(map[string]intent.C4Level, len(nodes))
+	slices.SortFunc(elements, func(a, b C4Element) int { return canonjson.CompareUTF16(a.ID, b.ID) })
+
+	return C4Map{Elements: elements, Diagnostics: diagnostics}
+}
+
+func resolveNodeLevels(
+	model *intent.ArchitectureModel, nodes []intent.NodeDeclaration, fromBindings map[string]map[string]bool,
+) (levels map[string]intent.C4Level, diagnostics []diag.Diagnostic) {
+	deploying := deploymentContainers(model)
+	levels = make(map[string]intent.C4Level, len(nodes))
 
 	for i := range nodes {
 		level, problem := nodeLevel(model, &nodes[i], fromBindings[nodes[i].ID], deploying[nodes[i].ID])
@@ -200,43 +221,32 @@ func MapC4(model *intent.ArchitectureModel, bindings []binding.Binding, workspac
 			continue
 		}
 
-		if level == levelNone {
-			continue
+		if level != levelNone {
+			levels[nodes[i].ID] = level
 		}
-
-		levels[nodes[i].ID] = level
 	}
 
+	return levels, diagnostics
+}
+
+func buildC4Elements(
+	model *intent.ArchitectureModel, nodes []intent.NodeDeclaration, levels map[string]intent.C4Level, workspaceName string,
+) (elements []C4Element, diagnostics []diag.Diagnostic) {
 	parents := newParentFinder(model, levels)
-	elements := make([]C4Element, 0, len(nodes)+1)
+	elements = make([]C4Element, 0, len(nodes)+1)
 	needSynthetic := false
 
 	for i := range nodes {
-		node := &nodes[i]
+		elem, synthetic, problem, ok := buildC4Element(model, parents, &nodes[i], levels)
+		if problem != nil {
+			diagnostics = append(diagnostics, *problem)
+		}
 
-		level, mapped := levels[node.ID]
-		if !mapped {
+		if !ok {
 			continue
 		}
 
-		elem := C4Element{ID: node.ID, Level: level, Node: node, Name: node.Name}
-
-		switch level {
-		case intent.C4Container:
-			if elem.Parent = parents.of(node.ID, intent.C4SoftwareSystem); elem.Parent == "" {
-				elem.Parent = SyntheticSystemID
-				needSynthetic = true
-			}
-		case intent.C4Component:
-			if elem.Parent = parents.of(node.ID, intent.C4Container); elem.Parent == "" {
-				diagnostics = append(diagnostics, diag.New(diag.PRJ005,
-					diag.Detail("component '"+node.ID+"' has no container parent (composed-of)"),
-					diag.WithSource(diag.Source{URI: model.SourceURI, Pointer: node.Pointer})))
-
-				continue
-			}
-		case intent.C4Person, intent.C4SoftwareSystem:
-		}
+		needSynthetic = needSynthetic || synthetic
 
 		elements = append(elements, elem)
 	}
@@ -245,7 +255,35 @@ func MapC4(model *intent.ArchitectureModel, bindings []binding.Binding, workspac
 		elements = append(elements, C4Element{ID: SyntheticSystemID, Level: intent.C4SoftwareSystem, Synthetic: true, Name: workspaceName})
 	}
 
-	slices.SortFunc(elements, func(a, b C4Element) int { return canonjson.CompareUTF16(a.ID, b.ID) })
+	return elements, diagnostics
+}
 
-	return C4Map{Elements: elements, Diagnostics: diagnostics}
+func buildC4Element(
+	model *intent.ArchitectureModel, parents parentFinder, node *intent.NodeDeclaration, levels map[string]intent.C4Level,
+) (elem C4Element, synthetic bool, problem *diag.Diagnostic, ok bool) {
+	level, mapped := levels[node.ID]
+	if !mapped {
+		return C4Element{}, false, nil, false
+	}
+
+	elem = C4Element{ID: node.ID, Level: level, Node: node, Name: node.Name}
+
+	switch level {
+	case intent.C4Container:
+		if elem.Parent = parents.of(node.ID, intent.C4SoftwareSystem); elem.Parent == "" {
+			elem.Parent = SyntheticSystemID
+			synthetic = true
+		}
+	case intent.C4Component:
+		if elem.Parent = parents.of(node.ID, intent.C4Container); elem.Parent == "" {
+			d := diag.New(diag.PRJ005,
+				diag.Detail("component '"+node.ID+"' has no container parent (composed-of)"),
+				diag.WithSource(diag.Source{URI: model.SourceURI, Pointer: node.Pointer}))
+
+			return C4Element{}, false, &d, false
+		}
+	case intent.C4Person, intent.C4SoftwareSystem:
+	}
+
+	return elem, synthetic, nil, true
 }

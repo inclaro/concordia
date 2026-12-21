@@ -119,44 +119,58 @@ func validateAssessments(app *Context, opts assessmentValidateOptions) (int, err
 	}
 
 	set, errs := assessment.LoadAll(wsp.Root, assessmentPaths(wsp))
+	report := buildAssessmentValidateReport(set, errs)
 
+	return writeAssessmentValidateOutput(app, wsp, opts, &report)
+}
+
+func buildAssessmentValidateReport(set *assessment.Set, errs []*diag.Error) assessmentValidateReport {
 	report := assessmentValidateReport{
 		OK:          len(errs) == 0,
-		Assessments: []assessmentVersionSummary{},
-		Assumptions: []assumptionSummary{},
-		Approvals:   []approvalSummary{},
-		Revocations: []revocationSummary{},
+		Assessments: make([]assessmentVersionSummary, 0, len(set.Assessments)),
+		Assumptions: make([]assumptionSummary, 0, len(set.Assumptions)),
+		Approvals:   make([]approvalSummary, 0, len(set.Approvals)),
+		Revocations: make([]revocationSummary, 0, len(set.Revocations)),
 		Diagnostics: make([]diag.Diagnostic, 0, len(errs)),
 	}
 
-	for _, a := range set.Assessments {
+	for _, item := range set.Assessments {
 		report.Assessments = append(report.Assessments, assessmentVersionSummary{
-			ID: a.ID, Version: a.Version, Type: string(a.Type), Environment: a.Environment, Outcome: string(a.Outcome),
-			AuthoredState: string(a.State), Digest: a.Digest, File: a.File,
+			ID: item.ID, Version: item.Version, Type: string(item.Type), Environment: item.Environment, Outcome: string(item.Outcome),
+			AuthoredState: string(item.State), Digest: item.Digest, File: item.File,
 		})
 	}
 
-	for _, a := range set.Assumptions {
-		report.Assumptions = append(report.Assumptions, assumptionSummary{ID: a.ID, Digest: a.Digest, File: a.File})
+	for _, item := range set.Assumptions {
+		report.Assumptions = append(report.Assumptions, assumptionSummary{ID: item.ID, Digest: item.Digest, File: item.File})
 	}
 
-	for _, a := range set.Approvals {
+	for _, item := range set.Approvals {
 		report.Approvals = append(report.Approvals, approvalSummary{
-			ID: a.ID, Decision: string(a.Decision), Assessment: assessment.VersionKey(a.Assessment.ID, a.Assessment.Version),
-			Environment: a.Environment, Digest: a.Digest, File: a.File,
+			ID: item.ID, Decision: string(item.Decision), Assessment: assessment.VersionKey(item.Assessment.ID, item.Assessment.Version),
+			Environment: item.Environment, Digest: item.Digest, File: item.File,
 		})
 	}
 
-	for _, r := range set.Revocations {
-		report.Revocations = append(report.Revocations, revocationSummary{ID: r.ID, Approval: r.Approval.ID, Digest: r.Digest, File: r.File})
+	for _, item := range set.Revocations {
+		report.Revocations = append(report.Revocations, revocationSummary{ID: item.ID, Approval: item.Approval.ID, Digest: item.Digest, File: item.File})
 	}
 
-	for _, e := range errs {
-		report.Diagnostics = append(report.Diagnostics, e.Diagnostic)
+	for _, item := range errs {
+		report.Diagnostics = append(report.Diagnostics, item.Diagnostic)
 	}
 
 	report.Diagnostics = diag.Sort(report.Diagnostics)
 
+	return report
+}
+
+func writeAssessmentValidateOutput(
+	app *Context,
+	wsp *workspace.Workspace,
+	opts assessmentValidateOptions,
+	report *assessmentValidateReport,
+) (int, error) {
 	code := diag.OK
 	if !report.OK {
 		code = diag.InvalidInput
@@ -173,8 +187,8 @@ func validateAssessments(app *Context, opts assessmentValidateOptions) (int, err
 		return code, nil
 	}
 
-	for _, d := range report.Diagnostics {
-		app.Err(diag.FormatDiagnostic(d) + "\n")
+	for _, item := range report.Diagnostics {
+		app.Err(diag.FormatDiagnostic(item) + "\n")
 	}
 
 	if !report.OK {
@@ -183,7 +197,7 @@ func validateAssessments(app *Context, opts assessmentValidateOptions) (int, err
 		return code, nil
 	}
 
-	app.Out(assessmentSummaryText(wsp, &report))
+	app.Out(assessmentSummaryText(wsp, report))
 
 	return code, nil
 }

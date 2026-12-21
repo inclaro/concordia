@@ -51,7 +51,9 @@ func TestAnAuthoredApprovedStateFails(t *testing.T) {
 	t.Parallel()
 
 	for _, state := range []string{"approved", "rejected", "revoked", "review-required", "expired"} {
-		files := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "state: ready-for-review", "state: "+state)
+		files := edit(t, edgeFiles(), textEdit{
+			file: "assessments/ASM-EDGE/v1.yaml", old: "state: ready-for-review", repl: "state: " + state,
+		})
 
 		_, err := loadEdge(t, files)
 		failure := wantDiag(t, err, diag.ASM003, state)
@@ -62,7 +64,9 @@ func TestAnAuthoredApprovedStateFails(t *testing.T) {
 	}
 
 	for _, state := range []string{"draft", "ready-for-review"} {
-		files := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "state: ready-for-review", "state: "+state)
+		files := edit(t, edgeFiles(), textEdit{
+			file: "assessments/ASM-EDGE/v1.yaml", old: "state: ready-for-review", repl: "state: " + state,
+		})
 		if _, err := loadEdge(t, files); err != nil {
 			t.Errorf("authored %s: %v", state, err)
 		}
@@ -76,7 +80,9 @@ func TestAnOutcomeOfSatisfactoryWithoutApprovalDerivesReadyForReview(t *testing.
 	a := loadedEdge(t)
 
 	review := assessment.ReviewOf(a, nil, nil)
-	if review.State != assessment.StateReadyForReview || review.Outcome != assessment.OutcomeSatisfactory || review.Approval != nil {
+
+	want := assessment.Review{State: assessment.StateReadyForReview, Outcome: assessment.OutcomeSatisfactory}
+	if review != want {
 		t.Errorf("review = %+v", review)
 	}
 
@@ -100,7 +106,9 @@ func TestAnOutcomeOfSatisfactoryWithoutApprovalDerivesReadyForReview(t *testing.
 func TestAnUnsatisfactoryOutcomeWithAnApprovalKeepsBothValues(t *testing.T) {
 	t.Parallel()
 
-	files := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "outcome: satisfactory", "outcome: unsatisfactory")
+	files := edit(t, edgeFiles(), textEdit{
+		file: "assessments/ASM-EDGE/v1.yaml", old: "outcome: satisfactory", repl: "outcome: unsatisfactory",
+	})
 
 	set, err := loadEdge(t, files)
 	if err != nil {
@@ -111,8 +119,18 @@ func TestAnUnsatisfactoryOutcomeWithAnApprovalKeepsBothValues(t *testing.T) {
 	rec := sealed(t, approvalFor(a, "R-1", decided))
 
 	review := assessment.ReviewOf(a, []*assessment.Approval{rec}, nil)
-	if review.State != assessment.StateApproved || review.Outcome != assessment.OutcomeUnsatisfactory || review.Approval != rec {
+
+	want := assessment.Review{State: assessment.StateApproved, Outcome: assessment.OutcomeUnsatisfactory, Approval: rec}
+	if review != want {
 		t.Errorf("review = %+v", review)
+	}
+}
+
+func requireReview(t *testing.T, label string, got, want assessment.Review) {
+	t.Helper()
+
+	if got != want {
+		t.Errorf("%s: %+v, want %+v", label, got, want)
 	}
 }
 
@@ -124,52 +142,53 @@ func TestReviewOfDerivesRejectedAndRevoked(t *testing.T) {
 	approval := sealed(t, approvalFor(a, "R-1", decided))
 	revocation := revocationOf(approval, "V-1", decided.Add(time.Hour))
 
-	if got := assessment.ReviewOf(a, []*assessment.Approval{approval}, []*assessment.Revocation{revocation}); got.State != assessment.StateRevoked ||
-		got.Revocation != revocation {
-		t.Errorf("revoked: %+v", got)
-	}
+	requireReview(t, "revoked",
+		assessment.ReviewOf(a, []*assessment.Approval{approval}, []*assessment.Revocation{revocation}),
+		assessment.Review{State: assessment.StateRevoked, Outcome: a.Outcome, Approval: approval, Revocation: revocation})
 
 	// A revocation that binds another digest of the approval does not apply.
 	stale := revocationOf(approval, "V-2", decided.Add(time.Hour))
 	stale.Approval.Digest = digestA
 
-	if got := assessment.ReviewOf(a, []*assessment.Approval{approval}, []*assessment.Revocation{stale}); got.State != assessment.StateApproved {
-		t.Errorf("digest mismatch: state = %s", got.State)
-	}
+	requireReview(t, "digest mismatch",
+		assessment.ReviewOf(a, []*assessment.Approval{approval}, []*assessment.Revocation{stale}),
+		assessment.Review{State: assessment.StateApproved, Outcome: a.Outcome, Approval: approval})
 
 	rejection := approvalFor(a, "R-2", decided.Add(2*time.Hour))
 	rejection.Decision = assessment.DecisionRejected
 	rejected := sealed(t, rejection)
 
 	// The latest decision wins, and an older revocation of the older approval does not touch it.
-	got := assessment.ReviewOf(a, []*assessment.Approval{approval, rejected}, []*assessment.Revocation{revocation})
-	if got.State != assessment.StateRejected || got.Approval != rejected {
-		t.Errorf("rejected after approved: %+v", got)
-	}
+	requireReview(t, "rejected after approved",
+		assessment.ReviewOf(a, []*assessment.Approval{approval, rejected}, []*assessment.Revocation{revocation}),
+		assessment.Review{State: assessment.StateRejected, Outcome: a.Outcome, Approval: rejected})
 
 	later := sealed(t, approvalFor(a, "R-3", decided.Add(3*time.Hour)))
 
-	got = assessment.ReviewOf(a, []*assessment.Approval{later, approval, rejected}, []*assessment.Revocation{revocation})
-	if got.State != assessment.StateApproved || got.Approval != later {
-		t.Errorf("approved after rejected: %+v", got)
-	}
+	requireReview(t, "approved after rejected",
+		assessment.ReviewOf(a, []*assessment.Approval{later, approval, rejected}, []*assessment.Revocation{revocation}),
+		assessment.Review{State: assessment.StateApproved, Outcome: a.Outcome, Approval: later})
 
 	// Equal times: the higher id decides.
 	tie1 := sealed(t, approvalFor(a, "R-4", decided))
 	tie2 := approvalFor(a, "R-5", decided)
 	tie2.Decision = assessment.DecisionRejected
+	tie2Sealed := sealed(t, tie2)
 
-	if got := assessment.ReviewOf(a, []*assessment.Approval{tie1, sealed(t, tie2)}, nil); got.State != assessment.StateRejected {
-		t.Errorf("tie: state = %s", got.State)
-	}
+	requireReview(t, "tie",
+		assessment.ReviewOf(a, []*assessment.Approval{tie1, tie2Sealed}, nil),
+		assessment.Review{State: assessment.StateRejected, Outcome: a.Outcome, Approval: tie2Sealed})
 }
 
 // Scenario: A25 manual reviewed flag without authorized approval.
 func TestAReviewedFlagLoadsAndNeverChangesTheState(t *testing.T) {
 	t.Parallel()
 
-	files := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "outcome: satisfactory\n",
-		"outcome: satisfactory\nreviewed: true\nnotes: reviewed by security\n")
+	files := edit(t, edgeFiles(), textEdit{
+		file: "assessments/ASM-EDGE/v1.yaml",
+		old:  "outcome: satisfactory\n",
+		repl: "outcome: satisfactory\nreviewed: true\nnotes: reviewed by security\n",
+	})
 
 	set, err := loadEdge(t, files)
 	if err != nil {

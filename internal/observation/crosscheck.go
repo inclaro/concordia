@@ -294,7 +294,7 @@ func (c *crossChecker) workloadDocuments() []WorkloadDocument {
 		for _, env := range d.envs {
 			out = append(out, WorkloadDocument{
 				Kind: d.kind, Name: d.name, Namespace: d.namespace, Environment: env, Path: d.path, Line: d.line(d.root),
-				ProviderNode: len(c.provider.resources(d.path, d.kind, d.name, env)) > 0,
+				ProviderNode: len(c.provider.resources(d, env)) > 0,
 			})
 		}
 	}
@@ -504,7 +504,7 @@ func (c *crossChecker) declareProvider() {
 // ----- merged occurrences -----
 
 func (c *crossChecker) occurrenceGaps(doc *manifestDoc, pod *yaml.Node, base *CoverageGap) {
-	nodes := c.provider.resources(doc.path, doc.kind, doc.name, base.Environment)
+	nodes := c.provider.resources(doc, base.Environment)
 	if len(nodes) == 0 {
 		return
 	}
