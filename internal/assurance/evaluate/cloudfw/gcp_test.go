@@ -128,8 +128,10 @@ func gcpAssert(t *testing.T, sc *gcpScenario) {
 		sc.mutate(in)
 	}
 
-	q := &cloudfw.Query{From: cloudfw.Endpoint{Address: sc.from}, To: cloudfw.Endpoint{Address: sc.to},
-		Protocol: sc.protocol, Port: sc.port}
+	q := &cloudfw.Query{
+		From: cloudfw.Endpoint{Address: sc.from}, To: cloudfw.Endpoint{Address: sc.to},
+		Protocol: sc.protocol, Port: sc.port,
+	}
 	res := cloudfw.New(in).Evaluate(q)
 
 	if res.Verdict != sc.want {

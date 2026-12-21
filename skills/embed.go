@@ -11,7 +11,7 @@ import (
 
 // FS holds the embedded user-facing skill directories under skills/.
 //
-//go:embed all:concordia-setup all:concordia-dev all:concordia-calibrate
+//go:embed all:concordia-setup all:concordia-dev all:concordia-calibrate all:concordia-connect-evidence
 var FS embed.FS
 
 // Names returns the sorted names of every embedded skill directory.

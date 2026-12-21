@@ -122,24 +122,34 @@ func TestABindingCollectsEveryReason(t *testing.T) {
 		change func(*plan.BindInput, map[string]any)
 		want   []assurance.Detail
 	}{
-		{"different revision", func(_ *plan.BindInput, p map[string]any) { p["revision"] = otherRevision },
-			[]assurance.Detail{assurance.DetailDifferentRevision}},
-		{"different environment", func(_ *plan.BindInput, p map[string]any) { p["environment"] = "staging" },
-			[]assurance.Detail{assurance.DetailDifferentEnvironment}},
-		{"too old", func(_ *plan.BindInput, p map[string]any) {
-			p["time"] = now.Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+		{
+			"different revision", func(_ *plan.BindInput, p map[string]any) { p["revision"] = otherRevision },
+			[]assurance.Detail{assurance.DetailDifferentRevision},
 		},
-			[]assurance.Detail{assurance.DetailStale}},
-		{"uncommitted changes", func(in *plan.BindInput, _ map[string]any) { in.Context.DirtyTree = true },
-			[]assurance.Detail{assurance.DetailSubjectNotEvaluatedState}},
+		{
+			"different environment", func(_ *plan.BindInput, p map[string]any) { p["environment"] = "staging" },
+			[]assurance.Detail{assurance.DetailDifferentEnvironment},
+		},
+		{
+			"too old", func(_ *plan.BindInput, p map[string]any) {
+				p["time"] = now.Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+			},
+			[]assurance.Detail{assurance.DetailStale},
+		},
+		{
+			"uncommitted changes", func(in *plan.BindInput, _ map[string]any) { in.Context.DirtyTree = true },
+			[]assurance.Detail{assurance.DetailSubjectNotEvaluatedState},
+		},
 		{"producer trusted for other claims", func(in *plan.BindInput, _ map[string]any) {
 			in.Producers = []workspace.Producer{{ID: "ci", Claims: []string{workspace.ProducerClaimCheckResult}}}
 		}, []assurance.Detail{assurance.DetailProducerNotTrustedForClaim}},
 		{"statement not signed", func(in *plan.BindInput, _ map[string]any) {
 			in.Verification = statement.Verification{Signature: statement.SignatureNone}
 		}, []assurance.Detail{assurance.DetailNotAuthenticated}},
-		{"missing time", func(_ *plan.BindInput, p map[string]any) { delete(p, "time") },
-			[]assurance.Detail{assurance.MissingField("time")}},
+		{
+			"missing time", func(_ *plan.BindInput, p map[string]any) { delete(p, "time") },
+			[]assurance.Detail{assurance.MissingField("time")},
+		},
 		{"several at once", func(in *plan.BindInput, p map[string]any) {
 			p["revision"] = otherRevision
 			p["environment"] = "staging"
@@ -189,7 +199,11 @@ func TestADigestThatDiffersIsAnIntegrityFailureAndAWarning(t *testing.T) {
 		t.Errorf("integrity = %s", got.Admission.Integrity)
 	}
 
-	if len(got.Diagnostics) != 1 || got.Diagnostics[0].Code != diag.PRV009 || got.Diagnostics[0].Severity != diag.SeverityWarning {
+	if len(got.Diagnostics) != 1 {
+		t.Fatalf("diagnostics = %v, want one CO-PRV-009 warning", got.Diagnostics)
+	}
+
+	if got.Diagnostics[0].Code != diag.PRV009 || got.Diagnostics[0].Severity != diag.SeverityWarning {
 		t.Errorf("diagnostics = %v, want one CO-PRV-009 warning", got.Diagnostics)
 	}
 }
@@ -234,7 +248,11 @@ func TestAStatementThatIsNotAPlanBindingBindsNothing(t *testing.T) {
 
 	got := plan.Bind(in)
 
-	if got.Admissible() || got.Admission.Integrity != assurance.IntegrityNotVerified || got.Statement != nil {
+	if got.Admissible() || got.Admission.Integrity != assurance.IntegrityNotVerified {
+		t.Errorf("binding = %+v", got)
+	}
+
+	if got.Statement != nil {
 		t.Errorf("binding = %+v", got)
 	}
 
@@ -249,7 +267,11 @@ func TestTheSubjectDigestIsTheDigestOfThePlanFile(t *testing.T) {
 	p := read(t, "terraform-1.2-create.json")
 
 	got, ok := p.SubjectDigest()
-	if !ok || got.String() != p.Digest || got.Algorithm != "sha256" {
+	if !ok {
+		t.Fatalf("SubjectDigest() = %v, %v, want %s", got, ok, p.Digest)
+	}
+
+	if got.String() != p.Digest || got.Algorithm != "sha256" {
 		t.Errorf("SubjectDigest() = %v, %v, want %s", got, ok, p.Digest)
 	}
 }

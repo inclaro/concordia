@@ -18,8 +18,8 @@ func TestRegistryHasTheThirteenClaimsEachEnabledByOneContract(t *testing.T) {
 
 	registry := claims.Default()
 
-	if got := len(claims.IDs()); got != 13 {
-		t.Fatalf("%d claim ids, want 13", got)
+	if got := len(claims.IDs()); got != 14 {
+		t.Fatalf("%d claim ids, want 14", got)
 	}
 
 	checkEveryClaimIsEnabled(t, registry)
@@ -36,7 +36,7 @@ func TestRegistryHasTheThirteenClaimsEachEnabledByOneContract(t *testing.T) {
 		ids = append(ids, contract.ID)
 	}
 
-	if want := []string{"cloud-firewall", "network-policy", "plan", "provenance", "quality", "rbac", "rendering", "verification"}; !slices.Equal(ids, want) {
+	if want := []string{"cloud-firewall", "network-policy", "plan", "provenance", "quality", "rbac", "rendering", "sarif", "verification"}; !slices.Equal(ids, want) {
 		t.Errorf("contract ids %v, want %v", ids, want)
 	}
 }
@@ -76,8 +76,18 @@ func checkEveryClaimIsEnabled(t *testing.T, registry *claims.Registry) {
 	}
 }
 
-// checkContract checks that the contract lists no claim twice, no claim in both lists, is experimental, and declares
-// enabled claims, not enabled claims, limits, inputs, and fixtures.
+// graduatedContracts lists the contracts whose fixture suites are verified and
+// therefore no longer cap rule severity at warning.
+var graduatedContracts = map[string]bool{
+	"rendering":      true,
+	"network-policy": true,
+	"rbac":           true,
+	"cloud-firewall": true,
+	"sarif":          true,
+}
+
+// checkContract checks that the contract lists no claim twice, no claim in both lists, has the expected experimental
+// status, and declares enabled claims, not enabled claims, limits, inputs, and fixtures.
 func checkContract(t *testing.T, contract *claims.Contract) {
 	t.Helper()
 
@@ -95,8 +105,9 @@ func checkContract(t *testing.T, contract *claims.Contract) {
 		}
 	}
 
-	if !contract.Experimental {
-		t.Errorf("contract %s is not experimental before its fixtures are listed as passing", contract.ID)
+	wantExperimental := !graduatedContracts[contract.ID]
+	if contract.Experimental != wantExperimental {
+		t.Errorf("contract %s: Experimental=%v, want %v", contract.ID, contract.Experimental, wantExperimental)
 	}
 
 	declared := []int{len(contract.Enabled), len(contract.NotEnabled), len(contract.Limits), len(contract.Inputs), len(contract.Fixtures)}
@@ -360,6 +371,70 @@ func TestContractFixturesExist(t *testing.T) {
 			if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(fixture))); err != nil {
 				t.Errorf("contract %s: fixture %s: %v", contract.ID, fixture, err)
 			}
+		}
+	}
+}
+
+// TestGraduatedContractsHavePassingFixtures ensures every non-experimental contract
+// lifts the warning severity cap, declares explicit limits, and backs its claims with
+// on-disk fixture suites.
+func TestGraduatedContractsHavePassingFixtures(t *testing.T) {
+	t.Parallel()
+
+	registry := claims.Default()
+	contracts := registry.Contracts()
+
+	var graduated int
+
+	for i := range contracts {
+		if contracts[i].Experimental {
+			continue
+		}
+
+		graduated++
+
+		checkGraduatedContract(t, registry, &contracts[i])
+	}
+
+	if graduated != len(graduatedContracts) {
+		t.Fatalf("graduated contracts = %d, want %d", graduated, len(graduatedContracts))
+	}
+}
+
+func hasGraduatedDeclarations(contract *claims.Contract) bool {
+	counts := []int{len(contract.Fixtures), len(contract.Limits), len(contract.NotEnabled)}
+
+	return !slices.Contains(counts, 0)
+}
+
+func checkGraduatedContract(t *testing.T, registry *claims.Registry, contract *claims.Contract) {
+	t.Helper()
+
+	if !hasGraduatedDeclarations(contract) {
+		t.Errorf("graduated contract %s missing fixtures, limits, or not-enabled declarations", contract.ID)
+	}
+
+	checkGraduatedFixtures(t, contract)
+	checkGraduatedClaimsUncapped(t, registry, contract)
+}
+
+func checkGraduatedFixtures(t *testing.T, contract *claims.Contract) {
+	t.Helper()
+
+	for _, fixture := range contract.Fixtures {
+		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(fixture))); err != nil {
+			t.Errorf("graduated contract %s fixture %s missing: %v", contract.ID, fixture, err)
+		}
+	}
+}
+
+func checkGraduatedClaimsUncapped(t *testing.T, registry *claims.Registry, contract *claims.Contract) {
+	t.Helper()
+
+	for _, enabled := range contract.Enabled {
+		outcome := registry.Lookup(string(enabled.Claim))
+		if outcome.Severity(policy.SeverityError) != policy.SeverityError {
+			t.Errorf("graduated claim %s still capped at %s", enabled.Claim, outcome.Severity(policy.SeverityError))
 		}
 	}
 }

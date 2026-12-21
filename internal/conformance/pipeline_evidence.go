@@ -8,11 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/inclaro/concordia/internal/assurance/claims"
+	"github.com/inclaro/concordia/internal/assurance/sarif"
 	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/deployment"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/digest"
+	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
 	"github.com/inclaro/concordia/internal/workspace"
@@ -53,6 +56,11 @@ type evidenceReader struct {
 	diags     []diag.Diagnostic
 }
 
+type sarifEvidenceBuilder struct {
+	result     *observation.EvidenceQueryResult
+	nodeByFile map[string]string
+}
+
 func fetchEvidence(ctx context.Context, env *runEnv, input *evidenceIn) (*fetched, []diag.Diagnostic, error) {
 	reader := &evidenceReader{runEnv: env, assurance: input.assurance}
 	out, err := reader.fetchEvidenceOf(ctx, input)
@@ -77,6 +85,10 @@ func (c *evidenceReader) fetchEvidenceOf(ctx context.Context, input *evidenceIn)
 		return nil, err
 	}
 
+	c.addAssuranceTelemetry(result)
+
+	scannerNodes := c.addAssuranceScanners(result)
+
 	// A binding conflict, a cardinality breach, or a required binding without a
 	// match stops the run. Synthesized entities (images) and one entity for each
 	// image digest that an edge references take part in resolution like nodes.
@@ -97,8 +109,10 @@ func (c *evidenceReader) fetchEvidenceOf(ctx context.Context, input *evidenceIn)
 	}
 
 	bindingSet := binding.Resolve(inp.bindings.Bindings, observed, binding.BuildFiles(evidence.cbmFiles), binding.WithClusterOf(clusterOf(wspace)))
+
 	if assured != nil {
-		bindingSet.UnboundObserved -= assured.unboundAssuranceNodes(&bindingSet, addedRendered)
+		unboundExcluded := slices.Concat(addedRendered, scannerNodes)
+		bindingSet.UnboundObserved -= assured.unboundAssuranceNodes(&bindingSet, unboundExcluded)
 	}
 
 	problems := withoutFailedDependents(&inp.bindings, wspace, state.projectNames(), evidence.failures)
@@ -478,4 +492,173 @@ func (c *evidenceReader) addRuntimeTraces(wspace *workspace.Workspace, state *fr
 	}
 
 	return nil
+}
+
+// addAssuranceTelemetry merges runtime service-graph nodes and edges loaded
+// from `assurance.telemetry` into the evidence graph so `concordia check`
+// evaluates runtime topology against CALM intent and policy rules.
+func (c *evidenceReader) addAssuranceTelemetry(result *observation.EvidenceQueryResult) {
+	if !c.hasAssuranceTelemetry() {
+		return
+	}
+
+	ensureResultNodes(result)
+
+	added := false
+
+	for _, snap := range c.assurance.ev.Telemetry {
+		if snap == nil {
+			continue
+		}
+
+		maps.Copy(result.Nodes, snap.Nodes)
+
+		if len(snap.Edges) > 0 {
+			result.Edges = append(result.Edges, snap.Edges...)
+			added = true
+		}
+	}
+
+	if added {
+		observation.SortEdges(result.Edges, result.Nodes)
+	}
+}
+
+func (c *evidenceReader) hasAssuranceTelemetry() bool {
+	return hasAssuranceEvidence(c.assurance) && len(c.assurance.ev.Telemetry) > 0
+}
+
+func (c *evidenceReader) hasAssuranceScanners() bool {
+	return hasAssuranceEvidence(c.assurance) && len(c.assurance.ev.Scanners) > 0
+}
+
+func ensureResultNodes(result *observation.EvidenceQueryResult) {
+	if result.Nodes == nil {
+		result.Nodes = map[string]observation.ObservedNode{}
+	}
+}
+
+// addAssuranceScanners translates SARIF findings mapped to encrypted-in-transit into
+// canonical `calls-service` edges with protocol=http so obligations such as
+// PAY-TLS-001 evaluate real plaintext-HTTP findings without false passes.
+func (c *evidenceReader) addAssuranceScanners(result *observation.EvidenceQueryResult) []observation.ObservedNode {
+	if !c.hasAssuranceScanners() {
+		return nil
+	}
+
+	ensureResultNodes(result)
+
+	builder := sarifEvidenceBuilder{
+		result:     result,
+		nodeByFile: indexNodeByFile(result.Nodes),
+	}
+
+	var addedTargets []observation.ObservedNode
+
+	for _, report := range c.assurance.ev.Scanners {
+		if !isEncryptedInTransitReport(report) {
+			continue
+		}
+
+		addedTargets = append(addedTargets, builder.addReport(report)...)
+	}
+
+	if len(addedTargets) > 0 {
+		observation.SortEdges(result.Edges, result.Nodes)
+	}
+
+	return addedTargets
+}
+
+func isEncryptedInTransitReport(report *sarif.Report) bool {
+	return report != nil && report.MapsToClaim == string(claims.EncryptedInTransit)
+}
+
+func (builder *sarifEvidenceBuilder) addReport(report *sarif.Report) []observation.ObservedNode {
+	targets := make([]observation.ObservedNode, 0, len(report.Findings))
+	for idx := range report.Findings {
+		targets = append(targets, builder.addFinding(report, idx))
+	}
+
+	return targets
+}
+
+func (builder *sarifEvidenceBuilder) addFinding(report *sarif.Report, idx int) observation.ObservedNode {
+	finding := &report.Findings[idx]
+	normPath := fsutil.ToPosix(finding.FilePath)
+	fromID := builder.sourceNodeID(report, idx, normPath)
+
+	toID := fmt.Sprintf("sarif:%s:%d:http", report.ScannerID, idx)
+	targetNode := observation.ObservedNode{
+		ObservedID:    toID,
+		Label:         "ServiceEndpoint",
+		QualifiedName: fmt.Sprintf("http://%s/%s", report.Tool, finding.RuleID),
+		FilePath:      normPath,
+		Environment:   report.Environment,
+	}
+	builder.result.Nodes[toID] = targetNode
+
+	builder.result.Edges = append(builder.result.Edges, &observation.EvidenceEdge{
+		ID:          fmt.Sprintf("sarif-edge:%s:%d", report.ScannerID, idx),
+		From:        fromID,
+		To:          toID,
+		Kind:        observation.KindCallsService,
+		NativeKind:  "CALLS_SERVICE",
+		Role:        observation.RoleParsedSourceFact,
+		Confidence:  observation.ConfidenceResolved,
+		Resolution:  observation.ResolutionExplicitlyBound,
+		Environment: report.Environment,
+		SourceSpan:  &observation.SourceSpan{Path: normPath, Line: finding.StartLine},
+		Properties: map[string]string{
+			protocolKey:   "http",
+			"tls":         "false",
+			"sarifRuleId": finding.RuleID,
+			"sarifTool":   report.Tool,
+			"scannerId":   report.ScannerID,
+		},
+	})
+
+	return targetNode
+}
+
+func (builder *sarifEvidenceBuilder) sourceNodeID(report *sarif.Report, idx int, normPath string) string {
+	if fromID, ok := builder.nodeByFile[normPath]; ok {
+		return fromID
+	}
+
+	fromID := fmt.Sprintf("sarif:%s:%d:src", report.ScannerID, idx)
+	builder.result.Nodes[fromID] = observation.ObservedNode{
+		ObservedID:    fromID,
+		Label:         "File",
+		QualifiedName: normPath,
+		FilePath:      normPath,
+		StartLine:     report.Findings[idx].StartLine,
+		Environment:   report.Environment,
+	}
+	builder.nodeByFile[normPath] = fromID
+
+	return fromID
+}
+
+func indexNodeByFile(nodes map[string]observation.ObservedNode) map[string]string {
+	ids := make([]string, 0, len(nodes))
+	for id := range nodes {
+		ids = append(ids, id)
+	}
+
+	slices.SortFunc(ids, canonjson.CompareUTF16)
+
+	byFile := make(map[string]string, len(ids))
+	for _, id := range ids {
+		norm := fsutil.ToPosix(nodes[id].FilePath)
+		if norm == "" {
+			continue
+		}
+
+		if _, exists := byFile[norm]; !exists {
+			byFile[norm] = id
+		}
+	}
+
+	return byFile
 }

@@ -55,7 +55,7 @@ func writeExistingMCPConfig(t *testing.T, project string) {
 func assertInstalledSkills(t *testing.T, project string, installed []string) {
 	t.Helper()
 
-	if !slices.Equal(installed, []string{"concordia-calibrate", "concordia-dev", "concordia-setup"}) {
+	if !slices.Equal(installed, []string{"concordia-calibrate", "concordia-connect-evidence", "concordia-dev", "concordia-setup"}) {
 		t.Fatalf("installed = %v", installed)
 	}
 

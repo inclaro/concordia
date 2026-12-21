@@ -25,7 +25,6 @@ import (
 	"os"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/inclaro/concordia/internal/assurance"
@@ -35,10 +34,13 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/quality"
 	"github.com/inclaro/concordia/internal/assurance/render"
 	"github.com/inclaro/concordia/internal/assurance/renderer"
+	"github.com/inclaro/concordia/internal/assurance/sarif"
 	"github.com/inclaro/concordia/internal/assurance/statement"
+	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/cosign"
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/procexec"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -88,6 +90,8 @@ type Options struct {
 	Root string
 	// Known are the CALM element ids and the rule ids that scenario files may name.
 	Known quality.Known
+	// Bindings are optional workspace bindings used to attribute SARIF scanner findings to CALM nodes.
+	Bindings []binding.Binding
 	// Context is the evaluation context of the run: time, revision, offline, dirty tree. The environment of the
 	// context is not used: Load admits every statement against the environment it declares, and a consumer that has
 	// an obligation for another environment asks for it (CheckVerdict, or a new admission).
@@ -227,6 +231,10 @@ type Evidence struct {
 	Scenarios *quality.Set
 	// Renders hold one result per declared source, sorted by environment and path.
 	Renders []*render.Result
+	// Scanners hold the ingested SARIF 2.1.0 scanner reports declared under `assurance.scanners`.
+	Scanners []*sarif.Report
+	// Telemetry holds the ingested runtime service-graph snapshots declared under `assurance.telemetry`.
+	Telemetry []*observation.EvidenceQueryResult
 	// Plans are the declared plans, sorted by environment and file.
 	Plans []Plan
 	// Provenance, Deployments, and Observations are the SLSA provenance statements, deployment records, and workload
@@ -318,7 +326,8 @@ func (e *Evidence) LoadScenarios(cfg *workspace.Assurance, root string, known qu
 // Load loads every input of opts.Assurance once. See the package documentation for the failure semantics.
 func Load(ctx context.Context, opts *Options) (*Evidence, error) {
 	result := &Evidence{
-		Renders: []*render.Result{}, Plans: []Plan{}, Provenance: []Statement{}, Deployments: []Statement{},
+		Renders: []*render.Result{}, Scanners: []*sarif.Report{}, Telemetry: []*observation.EvidenceQueryResult{},
+		Plans: []Plan{}, Provenance: []Statement{}, Deployments: []Statement{},
 		Observations: []Statement{}, CheckResults: []verdict.Admitted{}, CheckOutcomes: []CheckOutcome{},
 		CheckIDs: []string{}, Measurements: []quality.Measurement{}, Statements: []StatementSummary{},
 		Persisted: []statement.Persisted{}, Globs: []Glob{}, Diagnostics: []diag.Diagnostic{},
@@ -335,22 +344,12 @@ func Load(ctx context.Context, opts *Options) (*Evidence, error) {
 		return nil, err
 	}
 
-	getenv := opts.Getenv
-	if getenv == nil {
-		getenv = os.Getenv
-	}
-
-	run := opts.Run
-	if run == nil {
-		run = procexec.Run
-	}
-
-	ldr := &loader{ev: result, opts: opts, cfg: cfg, getenv: getenv, run: run, verifier: &statement.Verifier{Getenv: getenv}}
+	ldr := newLoader(result, opts)
 	if err := ldr.configure(); err != nil {
 		return nil, err
 	}
 
-	steps := []func(context.Context) error{ldr.loadRenders, ldr.loadPlans, ldr.loadStatements}
+	steps := []func(context.Context) error{ldr.loadRenders, ldr.loadPlans, ldr.loadStatements, ldr.loadScanners, ldr.loadTelemetry}
 
 	for _, step := range steps {
 		if err := step(ctx); err != nil {
@@ -363,27 +362,34 @@ func Load(ctx context.Context, opts *Options) (*Evidence, error) {
 	return result, nil
 }
 
+func newLoader(result *Evidence, opts *Options) *loader {
+	getenv := opts.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+
+	run := opts.Run
+	if run == nil {
+		run = procexec.Run
+	}
+
+	return &loader{
+		ev:       result,
+		opts:     opts,
+		cfg:      opts.Assurance,
+		getenv:   getenv,
+		run:      run,
+		verifier: &statement.Verifier{Getenv: getenv},
+	}
+}
+
 // cosignVersion reads `GitVersion: v3.0.2` from the output of `cosign version`.
 var cosignVersion = regexp.MustCompile(`GitVersion:\s+v?(\S+)`)
 
 // finish sorts everything and records the toolchain.
 func (l *loader) finish(ctx context.Context) {
 	out := l.ev
-
-	slices.SortStableFunc(out.Statements, func(a, b StatementSummary) int {
-		return compareKeys([]string{a.Kind, a.Path, a.Digest}, []string{b.Kind, b.Path, b.Digest})
-	})
-	slices.SortStableFunc(out.Persisted, func(a, b statement.Persisted) int { return canonjson.CompareUTF16(a.Digest, b.Digest) })
-	out.Persisted = slices.CompactFunc(out.Persisted, func(a, b statement.Persisted) bool { return a.Digest == b.Digest })
-
-	slices.SortStableFunc(out.Globs, func(a, b Glob) int {
-		return compareKeys([]string{a.Kind, a.Pattern}, []string{b.Kind, b.Pattern})
-	})
-
-	slices.SortFunc(out.Toolchain.Renderers, func(a, b renderer.Identity) int {
-		return compareKeys([]string{a.Name, a.Version, a.SHA256}, []string{b.Name, b.Version, b.SHA256})
-	})
-	out.Toolchain.Renderers = slices.Compact(out.Toolchain.Renderers)
+	sortEvidenceOutputs(out)
 
 	if l.cosignUsed {
 		out.Toolchain.Cosign = l.probeCosign(ctx)
@@ -393,6 +399,23 @@ func (l *loader) finish(ctx context.Context) {
 	if out.Diagnostics == nil {
 		out.Diagnostics = []diag.Diagnostic{}
 	}
+}
+
+func sortEvidenceOutputs(out *Evidence) {
+	slices.SortStableFunc(out.Statements, func(a, b StatementSummary) int {
+		return compareKeys(sortKeys{[]string{a.Kind, a.Path, a.Digest}}, sortKeys{[]string{b.Kind, b.Path, b.Digest}})
+	})
+	slices.SortStableFunc(out.Persisted, func(a, b statement.Persisted) int { return canonjson.CompareUTF16(a.Digest, b.Digest) })
+	out.Persisted = slices.CompactFunc(out.Persisted, func(a, b statement.Persisted) bool { return a.Digest == b.Digest })
+
+	slices.SortStableFunc(out.Globs, func(a, b Glob) int {
+		return compareKeys(sortKeys{[]string{a.Kind, a.Pattern}}, sortKeys{[]string{b.Kind, b.Pattern}})
+	})
+
+	slices.SortFunc(out.Toolchain.Renderers, func(a, b renderer.Identity) int {
+		return compareKeys(sortKeys{[]string{a.Name, a.Version, a.SHA256}}, sortKeys{[]string{b.Name, b.Version, b.SHA256}})
+	})
+	out.Toolchain.Renderers = slices.Compact(out.Toolchain.Renderers)
 }
 
 // probeCosign asks the cosign that verified for its version. A cosign that does not answer gives "unknown": the
@@ -415,16 +438,17 @@ func (l *loader) probeCosign(ctx context.Context) string {
 	return unknownVersion
 }
 
+type sortKeys struct {
+	parts []string
+}
+
 // compareKeys orders two key lists element by element in UTF-16 order.
-func compareKeys(a, b []string) int {
-	for i := range a {
-		if c := canonjson.CompareUTF16(a[i], b[i]); c != 0 {
-			return c
+func compareKeys(left, right sortKeys) int {
+	for i := range left.parts {
+		if cmp := canonjson.CompareUTF16(left.parts[i], right.parts[i]); cmp != 0 {
+			return cmp
 		}
 	}
 
 	return 0
 }
-
-// trimDot removes the leading "./" of a declared path or glob.
-func trimDot(p string) string { return strings.TrimPrefix(p, "./") }

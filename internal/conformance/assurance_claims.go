@@ -10,6 +10,7 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/evidence"
 	"github.com/inclaro/concordia/internal/assurance/provenance"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/sarif"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/policy"
 )
@@ -59,7 +60,157 @@ func claimOutcomes(input *assuranceIn, plan *policy.RulePlan) ([]ExternalOutcome
 		return occurrenceOutcomes(input.assurance, environments, outcome), true
 	}
 
+	if outcomes, ok := sarifClaimOutcomes(input.assurance.ev, id, environments); ok {
+		return outcomes, true
+	}
+
 	return nil, false
+}
+
+func sarifClaimOutcomes(assurEv *evidence.Evidence, claimID claims.ID, environments []string) ([]ExternalOutcome, bool) {
+	matching := matchingSARIFReports(assurEv, string(claimID))
+	if len(matching) == 0 {
+		if claimID != claims.EncryptedInTransit {
+			return nil, false
+		}
+
+		out := make([]ExternalOutcome, 0, len(environments))
+		for _, env := range environments {
+			out = append(out, ExternalOutcome{
+				Environment: env,
+				Verdict:     VerdictUnknown,
+				Reason:      ReasonNoEvidenceSupplied,
+				Detail:      "no SARIF scanner in assurance.scanners maps to claim " + string(claimID),
+			})
+		}
+
+		return out, true
+	}
+
+	var outcomes []ExternalOutcome
+	for _, env := range environments {
+		outcomes = append(outcomes, sarifOutcomesForEnv(string(claimID), env, matching)...)
+	}
+
+	return outcomes, true
+}
+
+func matchingSARIFReports(assurEv *evidence.Evidence, claimID string) []*sarif.Report {
+	if assurEv == nil {
+		return nil
+	}
+
+	var out []*sarif.Report
+
+	for _, report := range assurEv.Scanners {
+		if report != nil && report.MapsToClaim == claimID {
+			out = append(out, report)
+		}
+	}
+
+	return out
+}
+
+func sarifOutcomesForEnv(claimID, env string, reports []*sarif.Report) []ExternalOutcome {
+	var scoped []*sarif.Report
+
+	for _, report := range reports {
+		if sarifReportCoversEnv(report, env) {
+			scoped = append(scoped, report)
+		}
+	}
+
+	if len(scoped) == 0 {
+		return []ExternalOutcome{{
+			Environment: env,
+			Verdict:     VerdictUnknown,
+			Reason:      ReasonNoEvidenceSupplied,
+			Detail:      fmt.Sprintf("no SARIF scanner in assurance.scanners covers %s for claim %s", environmentName(env), claimID),
+		}}
+	}
+
+	var out []ExternalOutcome
+
+	for _, report := range scoped {
+		out = append(out, sarifOutcomesForReport(env, report)...)
+	}
+
+	return out
+}
+
+func sarifReportCoversEnv(report *sarif.Report, env string) bool {
+	if env == "" || report.Environment == "" {
+		return true
+	}
+
+	return report.Environment == env
+}
+
+func sarifOutcomesForReport(env string, report *sarif.Report) []ExternalOutcome {
+	switch {
+	case report.Status == sarif.StatusUnknown:
+		return []ExternalOutcome{sarifUnknownOutcome(env, report)}
+	case len(report.Findings) > 0 || report.Status == sarif.StatusViolation:
+		return sarifViolationOutcomes(env, report)
+	default:
+		return []ExternalOutcome{{
+			Environment: env,
+			Verdict:     VerdictPass,
+			Occurrence:  report.ScannerID,
+			Location:    &Location{Path: report.File},
+		}}
+	}
+}
+
+func sarifUnknownOutcome(env string, report *sarif.Report) ExternalOutcome {
+	label := report.ScannerID
+	if report.Tool != "" {
+		label = fmt.Sprintf("%s (%s)", report.ScannerID, report.Tool)
+	}
+
+	detail := fmt.Sprintf("SARIF scanner %s reported unknown status", label)
+	if report.Error != "" {
+		detail = fmt.Sprintf("SARIF scanner %s failed: %s", label, report.Error)
+	}
+
+	return ExternalOutcome{
+		Environment: env,
+		Verdict:     VerdictUnknown,
+		Reason:      ReasonCoverageIncomplete,
+		Occurrence:  report.ScannerID,
+		Location:    &Location{Path: report.File},
+		Detail:      detail,
+	}
+}
+
+func sarifViolationOutcomes(env string, report *sarif.Report) []ExternalOutcome {
+	out := make([]ExternalOutcome, 0, len(report.Findings))
+	for i := range report.Findings {
+		out = append(out, sarifFindingOutcome(env, report, &report.Findings[i]))
+	}
+
+	return out
+}
+
+func sarifFindingOutcome(env string, report *sarif.Report, finding *sarif.Finding) ExternalOutcome {
+	subject := ""
+	if len(finding.CalmNodes) > 0 {
+		subject = finding.CalmNodes[0]
+	}
+
+	var loc *Location
+	if finding.FilePath != "" {
+		loc = &Location{Path: finding.FilePath, Line: finding.StartLine}
+	}
+
+	return ExternalOutcome{
+		Environment: env,
+		Subject:     subject,
+		Verdict:     VerdictViolation,
+		Occurrence:  fmt.Sprintf("%s:%s:%s:%d", report.Tool, finding.RuleID, finding.FilePath, finding.StartLine),
+		Location:    loc,
+		Detail:      finding.Message,
+	}
 }
 
 // hasAssuranceEvidence says whether the run loaded assurance evidence.

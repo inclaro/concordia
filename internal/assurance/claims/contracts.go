@@ -18,6 +18,7 @@ var Default = sync.OnceValue(func() *Registry {
 
 	contracts := []Contract{
 		renderingContract(), planContract(), provenanceContract(), verificationContract(), qualityContract(),
+		sarifContract(),
 		evaluatorContract(&networkPolicy, "internal/assurance/evaluate/netpol", assurance.IntegrityDigest),
 		evaluatorContract(&accessControl, "internal/assurance/evaluate/rbac", assurance.IntegrityDigest),
 		// A plan needs no signed statement: its digest is recorded with each evaluation, and the bundle copies it.
@@ -45,7 +46,7 @@ func renderingContract() Contract {
 	needs := requires(deployment.LevelRenderedOrEvaluated, assurance.IntegrityDigest)
 
 	return Contract{
-		ID: "rendering", Kind: KindAdapter, Version: contractVersion, Experimental: true,
+		ID: "rendering", Kind: KindAdapter, Version: contractVersion, Experimental: false,
 		Tools: []string{"helm 4", "kustomize 5"},
 		Inputs: []string{
 			"helm template of a chart directory with values files, offline, without hooks run",
@@ -166,7 +167,7 @@ func evaluatorContract(source *evaluate.Contract, dir string, integrity assuranc
 	}
 
 	return Contract{
-		ID: source.ID, Kind: KindEvaluator, Version: source.Version, Experimental: true,
+		ID: source.ID, Kind: KindEvaluator, Version: source.Version, Experimental: false,
 		Tools:      []string{},
 		Inputs:     source.Kinds,
 		Fixtures:   []string{dir},

@@ -47,8 +47,10 @@ func newWorkdir() (*workdir, error) {
 
 	work := &workdir{dir: dir, in: filepath.Join(dir, "in"), home: filepath.Join(dir, "home")}
 
-	for _, d := range []string{work.in, work.home, filepath.Join(work.home, "tmp"), filepath.Join(work.home, "cache"),
-		filepath.Join(work.home, "config"), filepath.Join(work.home, "data")} {
+	for _, d := range []string{
+		work.in, work.home, filepath.Join(work.home, "tmp"), filepath.Join(work.home, "cache"),
+		filepath.Join(work.home, "config"), filepath.Join(work.home, "data"),
+	} {
 		if err := os.MkdirAll(d, dirMode); err != nil {
 			_ = os.RemoveAll(dir)
 
@@ -75,17 +77,38 @@ type copier struct {
 	root  string
 	in    string
 	// copied are the workspace-relative paths that were copied whole.
-	copied []string
+	copied []copyTarget
+}
+
+// copyTarget pairs a confined filesystem path with its workspace-relative path.
+type copyTarget struct {
+	src string
+	rel string
+}
+
+func (target copyTarget) child(entry os.DirEntry) copyTarget {
+	return copyTarget{
+		src: filepath.Join(target.src, entry.Name()),
+		rel: path.Join(target.rel, entry.Name()),
+	}
+}
+
+func (target copyTarget) isCoveredBy(other copyTarget) bool {
+	if other.rel == "." || target.rel == other.rel {
+		return true
+	}
+
+	return strings.HasPrefix(target.rel, other.rel+"/")
 }
 
 func newCopier(root string, w *workdir) *copier {
 	return &copier{root: root, in: w.in, files: map[string]string{}}
 }
 
-// covered says that rel is inside a path that was copied already.
-func (c *copier) covered(rel string) bool {
-	for _, p := range c.copied {
-		if rel == p || p == "." || strings.HasPrefix(rel, p+"/") {
+// covered says that target is inside a path that was copied already.
+func (c *copier) covered(target copyTarget) bool {
+	for _, prior := range c.copied {
+		if target.isCoveredBy(prior) {
 			return true
 		}
 	}
@@ -120,63 +143,73 @@ func (c *copier) copy(rel string) *assurance.Gap {
 		return gap
 	}
 
-	if c.covered(cleaned) {
+	target := copyTarget{src: c.root, rel: cleaned}
+	if c.covered(target) {
 		return nil
 	}
 
 	// Walk the components from the root with Lstat: a link in any component is a link out of the declared paths.
-	cur := c.root
-
-	if cleaned != "." {
-		for _, part := range strings.Split(cleaned, "/") {
-			cur = filepath.Join(cur, part)
-
-			info, err := os.Lstat(cur)
-
-			switch {
-			case err != nil:
-				return &assurance.Gap{Kind: GapMissingSource, Detail: "the declared path " + cleaned + " does not exist", Path: cleaned}
-			case info.Mode()&fs.ModeSymlink != 0:
-				return &assurance.Gap{Kind: GapSymlink, Detail: "the path " + cleaned + " is or contains a symbolic link, which is not followed", Path: cleaned}
-			}
-		}
+	target, gap = c.resolveTarget(target)
+	if gap != nil {
+		return gap
 	}
 
-	if err := c.copyTree(cur, cleaned); err != nil {
+	if err := c.copyTree(target); err != nil {
 		return err
 	}
 
-	c.copied = append(c.copied, cleaned)
+	c.copied = append(c.copied, target)
 
 	return nil
 }
 
-func (c *copier) copyTree(src, rel string) *assurance.Gap {
-	info, err := os.Lstat(src)
+func (c *copier) resolveTarget(target copyTarget) (copyTarget, *assurance.Gap) {
+	if target.rel == "." {
+		return target, nil
+	}
+
+	for _, part := range strings.Split(target.rel, "/") {
+		target.src = filepath.Join(target.src, part)
+
+		info, err := os.Lstat(target.src)
+
+		switch {
+		case err != nil:
+			return copyTarget{}, &assurance.Gap{Kind: GapMissingSource, Detail: "the declared path " + target.rel + " does not exist", Path: target.rel}
+		case info.Mode()&fs.ModeSymlink != 0:
+			return copyTarget{}, &assurance.Gap{Kind: GapSymlink, Detail: "the path " + target.rel + " is or contains a symbolic link, which is not followed", Path: target.rel}
+		}
+	}
+
+	return target, nil
+}
+
+func (c *copier) copyTree(target copyTarget) *assurance.Gap {
+	info, err := os.Lstat(target.src)
 	if err != nil {
-		return &assurance.Gap{Kind: GapMissingSource, Detail: "the declared path " + rel + " does not exist", Path: rel}
+		return &assurance.Gap{Kind: GapMissingSource, Detail: "the declared path " + target.rel + " does not exist", Path: target.rel}
 	}
 
 	switch {
 	case info.Mode()&fs.ModeSymlink != 0:
-		return &assurance.Gap{Kind: GapSymlink, Detail: "the path " + rel + " is a symbolic link, which is not followed", Path: rel}
+		return &assurance.Gap{Kind: GapSymlink, Detail: "the path " + target.rel + " is a symbolic link, which is not followed", Path: target.rel}
 	case info.IsDir():
-		return c.copyDir(src, rel)
+		return c.copyDir(target)
 	case info.Mode().IsRegular():
-		return c.copyFile(src, rel)
+		return c.copyFile(target)
 	default:
-		return &assurance.Gap{Kind: GapSpecialFile, Detail: "the path " + rel + " is not a regular file or directory", Path: rel}
+		return &assurance.Gap{Kind: GapSpecialFile, Detail: "the path " + target.rel + " is not a regular file or directory", Path: target.rel}
 	}
 }
 
-func (c *copier) copyDir(src, rel string) *assurance.Gap {
-	entries, err := os.ReadDir(src)
+func (c *copier) copyDir(target copyTarget) *assurance.Gap {
+	entries, err := os.ReadDir(target.src)
 	if err != nil {
-		return &assurance.Gap{Kind: GapMissingSource, Detail: "the directory " + rel + " cannot be read: " + err.Error(), Path: rel}
+		return &assurance.Gap{Kind: GapMissingSource, Detail: "the directory " + target.rel + " cannot be read: " + err.Error(), Path: target.rel}
 	}
 
-	if err := os.MkdirAll(filepath.Join(c.in, filepath.FromSlash(rel)), dirMode); err != nil {
-		return &assurance.Gap{Kind: GapMissingSource, Detail: err.Error(), Path: rel}
+	if err := os.MkdirAll(filepath.Join(c.in, filepath.FromSlash(target.rel)), dirMode); err != nil {
+		return &assurance.Gap{Kind: GapMissingSource, Detail: err.Error(), Path: target.rel}
 	}
 
 	for _, entry := range entries {
@@ -184,7 +217,7 @@ func (c *copier) copyDir(src, rel string) *assurance.Gap {
 			continue
 		}
 
-		if gap := c.copyTree(filepath.Join(src, entry.Name()), path.Join(rel, entry.Name())); gap != nil {
+		if gap := c.copyTree(target.child(entry)); gap != nil {
 			return gap
 		}
 	}
@@ -192,29 +225,33 @@ func (c *copier) copyDir(src, rel string) *assurance.Gap {
 	return nil
 }
 
-// copyFile copies one regular file and records the digest of its content. src is below the declared path and was
+// copyFile copies one regular file and records the digest of its content. target.src is below the declared path and was
 // checked with Lstat on every component, so no link is followed.
-func (c *copier) copyFile(src, rel string) *assurance.Gap {
-	input, err := os.OpenInRoot(filepath.Dir(src), filepath.Base(src))
+func (c *copier) copyFile(target copyTarget) *assurance.Gap {
+	input, err := os.OpenInRoot(filepath.Dir(target.src), filepath.Base(target.src))
 	if err != nil {
-		return &assurance.Gap{Kind: GapMissingSource, Detail: "the file " + rel + " cannot be read: " + err.Error(), Path: rel}
+		return &assurance.Gap{Kind: GapMissingSource, Detail: "the file " + target.rel + " cannot be read: " + err.Error(), Path: target.rel}
 	}
 	defer func() { _ = input.Close() }()
 
-	dest := filepath.Join(c.in, filepath.FromSlash(rel))
+	return c.writeConfinedFile(target, input)
+}
+
+func (c *copier) writeConfinedFile(target copyTarget, input *os.File) *assurance.Gap {
+	dest := filepath.Join(c.in, filepath.FromSlash(target.rel))
 	if err := os.MkdirAll(filepath.Dir(dest), dirMode); err != nil {
-		return &assurance.Gap{Kind: GapMissingSource, Detail: err.Error(), Path: rel}
+		return &assurance.Gap{Kind: GapMissingSource, Detail: err.Error(), Path: target.rel}
 	}
 
 	root, err := os.OpenRoot(c.in)
 	if err != nil {
-		return &assurance.Gap{Kind: GapMissingSource, Detail: err.Error(), Path: rel}
+		return &assurance.Gap{Kind: GapMissingSource, Detail: err.Error(), Path: target.rel}
 	}
 	defer func() { _ = root.Close() }()
 
-	out, err := root.OpenFile(filepath.FromSlash(rel), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fileMode)
+	out, err := root.OpenFile(filepath.FromSlash(target.rel), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fileMode)
 	if err != nil {
-		return &assurance.Gap{Kind: GapMissingSource, Detail: err.Error(), Path: rel}
+		return &assurance.Gap{Kind: GapMissingSource, Detail: err.Error(), Path: target.rel}
 	}
 
 	hash := sha256.New()
@@ -222,14 +259,14 @@ func (c *copier) copyFile(src, rel string) *assurance.Gap {
 	closeErr := out.Close()
 
 	if copyErr != nil {
-		return &assurance.Gap{Kind: GapMissingSource, Detail: copyErr.Error(), Path: rel}
+		return &assurance.Gap{Kind: GapMissingSource, Detail: copyErr.Error(), Path: target.rel}
 	}
 
 	if closeErr != nil {
-		return &assurance.Gap{Kind: GapMissingSource, Detail: closeErr.Error(), Path: rel}
+		return &assurance.Gap{Kind: GapMissingSource, Detail: closeErr.Error(), Path: target.rel}
 	}
 
-	c.files[rel] = digest.Prefix + hex.EncodeToString(hash.Sum(nil))
+	c.files[target.rel] = digest.Prefix + hex.EncodeToString(hash.Sum(nil))
 
 	return nil
 }

@@ -63,7 +63,7 @@
   },
   "schemaVersion": "1.1",
   "toolchain": {
-    "claimsRegistryDigest": "sha256:3962dc21c4125417bfd19dfa14bb36fb68e91c8f77fa48cfe73b5ee77980a281",
+    "claimsRegistryDigest": "sha256:e27e0a9a750a76a48ac069bca576d8ec11ce3e3b8d78b4fcf5d7f4f311331211",
     "evaluators": [],
     "renderers": [],
     "trustContractDigest": "sha256:d38f6bef0660414d256368512d220f592dd7c8a05d3cd2ad27e78c54ecbe4a26"

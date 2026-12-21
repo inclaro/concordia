@@ -8,7 +8,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/admit"
@@ -18,7 +17,9 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/quality"
 	"github.com/inclaro/concordia/internal/assurance/render"
 	"github.com/inclaro/concordia/internal/assurance/renderer"
+	"github.com/inclaro/concordia/internal/assurance/sarif"
 	"github.com/inclaro/concordia/internal/assurance/statement"
+	"github.com/inclaro/concordia/internal/assurance/telemetry"
 	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/diag"
@@ -27,7 +28,7 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
-// paramPath is the parameter of the messages of CO-PRV-002 and CO-PRV-011.
+// paramPath is the parameter key for CO-PRV-002 and CO-PRV-011 diagnostics.
 const paramPath = "path"
 
 // loader is the state of one Load.
@@ -90,6 +91,111 @@ func (l *loader) configure() error {
 	return nil
 }
 
+// loadScanners ingests every declared SARIF 2.1.0 scanner artifact under
+// `assurance.scanners`, attributing findings to CALM nodes and recording
+// diagnostics for missing files, digest mismatches, or scanner violations.
+func (l *loader) loadScanners(ctx context.Context) error {
+	for i := range l.cfg.Scanners {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		scanner := &l.cfg.Scanners[i]
+		if _, err := fsutil.Confine(l.opts.Root, trimDot(scanner.File)); errors.Is(err, fsutil.ErrOutsideRoot) {
+			l.diags = append(l.diags, diag.New(diag.PRV002, diag.Params{paramPath: scanner.File}))
+			l.ev.Scanners = append(l.ev.Scanners, unknownScannerReport(scanner, err))
+
+			continue
+		}
+
+		report, err := sarif.IngestFile(l.opts.Root, scanner, l.opts.Bindings)
+		if err != nil {
+			l.ev.Scanners = append(l.ev.Scanners, unknownScannerReport(scanner, err))
+			l.diags = append(l.diags, evidenceReadDiag(evidenceSource{section: "scanners", id: scanner.ID, file: scanner.File}, err))
+
+			continue
+		}
+
+		l.ev.Scanners = append(l.ev.Scanners, report)
+
+		if report.Status == sarif.StatusViolation {
+			l.diags = append(l.diags, diag.New(diag.PRV013,
+				diag.Detail(fmt.Sprintf("assurance.scanners[%s] (%s) reported %d violation(s) for claim %s",
+					scanner.ID, report.Tool, len(report.Findings), scanner.MapsToClaim)),
+				diag.WithSource(diag.Source{URI: scanner.File}),
+			))
+		}
+	}
+
+	return nil
+}
+
+func unknownScannerReport(scanner *workspace.AssuranceScanner, err error) *sarif.Report {
+	return &sarif.Report{
+		ScannerID:   scanner.ID,
+		Tool:        scanner.Tool,
+		File:        scanner.File,
+		MapsToClaim: scanner.MapsToClaim,
+		Environment: scanner.Environment,
+		Status:      sarif.StatusUnknown,
+		Integrity:   assurance.IntegrityNotVerified,
+		Findings:    []sarif.Finding{},
+		Error:       err.Error(),
+	}
+}
+
+type evidenceSource struct {
+	section string
+	id      string
+	file    string
+}
+
+func evidenceReadDiag(src evidenceSource, err error) diag.Diagnostic {
+	source := diag.WithSource(diag.Source{URI: src.file})
+	if errors.Is(err, os.ErrNotExist) {
+		return diag.New(diag.PRV011, diag.Params{paramPath: src.file}, source)
+	}
+
+	return diag.New(diag.PRV009, diag.Detail(fmt.Sprintf("assurance.%s[%s]: %v", src.section, src.id, err)), source)
+}
+
+// loadTelemetry ingests every declared runtime topology snapshot under
+// `assurance.telemetry`, recording diagnostics for unreadable or malformed
+// exports and plaintext runtime edges.
+func (l *loader) loadTelemetry(ctx context.Context) error {
+	for i := range l.cfg.Telemetry {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		cfg := &l.cfg.Telemetry[i]
+		if _, err := fsutil.Confine(l.opts.Root, trimDot(cfg.File)); errors.Is(err, fsutil.ErrOutsideRoot) {
+			l.diags = append(l.diags, diag.New(diag.PRV002, diag.Params{paramPath: cfg.File}))
+
+			continue
+		}
+
+		snapshot, err := telemetry.IngestFile(l.opts.Root, cfg)
+		if err != nil {
+			l.diags = append(l.diags, evidenceReadDiag(evidenceSource{section: "telemetry", id: cfg.ID, file: cfg.File}, err))
+
+			continue
+		}
+
+		l.ev.Telemetry = append(l.ev.Telemetry, snapshot)
+
+		if plaintext := telemetry.InsecurePlaintextEdges(snapshot); len(plaintext) > 0 {
+			l.diags = append(l.diags, diag.New(diag.PRV013,
+				diag.Detail(fmt.Sprintf("assurance.telemetry[%s] observed %d plaintext runtime edge(s) with tls=false",
+					cfg.ID, len(plaintext))),
+				diag.WithSource(diag.Source{URI: cfg.File}),
+			))
+		}
+	}
+
+	return nil
+}
+
 // loadRenders renders every declared source. A source that fails is a failed result and a diagnostic; the sources of
 // the other environments are rendered all the same. Only a toolchain error or a canceled context stops the loop.
 func (l *loader) loadRenders(ctx context.Context) error {
@@ -100,7 +206,7 @@ func (l *loader) loadRenders(ctx context.Context) error {
 
 	sources := slices.Clone(cfg.Sources)
 	slices.SortStableFunc(sources, func(a, b workspace.RenderSource) int {
-		return compareKeys([]string{a.Environment, a.Path, a.Tool}, []string{b.Environment, b.Path, b.Tool})
+		return compareKeys(sortKeys{[]string{a.Environment, a.Path, a.Tool}}, sortKeys{[]string{b.Environment, b.Path, b.Tool}})
 	})
 
 	limits := render.LimitsFrom(cfg.Limits)
@@ -116,27 +222,45 @@ func (l *loader) loadRenders(ctx context.Context) error {
 			RequireOsSandbox: cfg.RequireOsSandbox,
 		}
 
-		res, err := render.Render(ctx, renderOpts)
-		if err != nil {
+		if err := l.renderSource(ctx, renderOpts); err != nil {
 			return err
 		}
-
-		if l.opts.RenderTwice {
-			again, err := render.Render(ctx, renderOpts)
-			if err != nil {
-				return err
-			}
-
-			l.diags = append(l.diags, render.CompareRenders(res, again)...)
-		}
-
-		l.diags = append(l.diags, res.Diagnostics...)
-		l.ev.Renders = append(l.ev.Renders, res)
-
-		if res.Renderer != nil {
-			l.ev.Toolchain.Renderers = append(l.ev.Toolchain.Renderers, *res.Renderer)
-		}
 	}
+
+	return nil
+}
+
+func (l *loader) renderSource(ctx context.Context, renderOpts *render.Options) error {
+	res, err := render.Render(ctx, renderOpts)
+	if err != nil {
+		return err
+	}
+
+	if err := l.compareSecondRender(ctx, renderOpts, res); err != nil {
+		return err
+	}
+
+	l.diags = append(l.diags, res.Diagnostics...)
+	l.ev.Renders = append(l.ev.Renders, res)
+
+	if res.Renderer != nil {
+		l.ev.Toolchain.Renderers = append(l.ev.Toolchain.Renderers, *res.Renderer)
+	}
+
+	return nil
+}
+
+func (l *loader) compareSecondRender(ctx context.Context, renderOpts *render.Options, first *render.Result) error {
+	if !l.opts.RenderTwice {
+		return nil
+	}
+
+	again, err := render.Render(ctx, renderOpts)
+	if err != nil {
+		return err
+	}
+
+	l.diags = append(l.diags, render.CompareRenders(first, again)...)
 
 	return nil
 }
@@ -158,12 +282,12 @@ func (l *loader) readFile(rel string) ([]byte, error) {
 	return data, nil
 }
 
-// readDeclared reads a file that the workspace names directly (a plan, a binding statement). A path outside the
-// root is a configuration error; a file that is missing is for the caller to report.
-func (l *loader) readDeclared(rel string) ([]byte, error) {
-	data, err := l.readFile(trimDot(rel))
+// readDeclaredPlan reads a declared plan file. A path outside the root is a configuration error; a file that is
+// missing is for the caller to report.
+func (l *loader) readDeclaredPlan(declared *workspace.AssurancePlan) ([]byte, error) {
+	data, err := l.readFile(trimDot(declared.File))
 	if errors.Is(err, fsutil.ErrOutsideRoot) {
-		return nil, diag.Fail(diag.PRV002, diag.Params{paramPath: rel})
+		return nil, diag.Fail(diag.PRV002, diag.Params{paramPath: declared.File})
 	}
 
 	return data, err
@@ -171,16 +295,47 @@ func (l *loader) readDeclared(rel string) ([]byte, error) {
 
 // verified is one statement file after parsing and signature verification.
 type verified struct {
+	kind         string
 	verification statement.Verification
 	loaded       statement.Loaded
 	persisted    statement.Persisted
 }
 
+type statementBatch struct {
+	kind       string
+	paths      []string
+	maxAgeDays int
+}
+
+type admitRequest struct {
+	item       *verified
+	facts      *admit.Facts
+	maxAgeDays int
+}
+
+type statedSpec[T any] struct {
+	parse   func(*statement.Statement) (T, error)
+	factsOf func(*T) (admit.Facts, string)
+	into    *[]Statement
+	batch   *statementBatch
+}
+
+type globGroup struct {
+	kind     string
+	patterns []string
+}
+
+type globExpansion struct {
+	paths    map[string][]string
+	declared []Glob
+	files    []string
+}
+
 // verifyAll reads the statement files, drops those that are malformed or of the wrong predicate type for the kind
 // (a CO-PRV-009 warning each), verifies the signature of the others, and persists their redacted form. A cosign that
 // is needed and missing is the only error.
-func (l *loader) verifyAll(ctx context.Context, kind string, paths []string) ([]verified, error) {
-	loaded, diags := statement.LoadAll(paths, l.readFile)
+func (l *loader) verifyAll(ctx context.Context, batch *statementBatch) ([]verified, error) {
+	loaded, diags := statement.LoadAll(batch.paths, l.readFile)
 	l.diags = append(l.diags, diags...)
 
 	out := make([]verified, 0, len(loaded))
@@ -192,8 +347,8 @@ func (l *loader) verifyAll(ctx context.Context, kind string, paths []string) ([]
 
 		item := &loaded[i]
 
-		if want := predicateTypes[kind]; item.Statement.PredicateType != want {
-			bad := &statement.MalformedError{Path: item.Path, Reason: fmt.Sprintf("the predicate type is %q, want %q for %s", item.Statement.PredicateType, want, kind)}
+		if want := predicateTypes[batch.kind]; item.Statement.PredicateType != want {
+			bad := &statement.MalformedError{Path: item.Path, Reason: fmt.Sprintf("the predicate type is %q, want %q for %s", item.Statement.PredicateType, want, batch.kind)}
 			l.diags = append(l.diags, bad.Diagnostic())
 
 			continue
@@ -221,16 +376,16 @@ func (l *loader) verifyAll(ctx context.Context, kind string, paths []string) ([]
 			continue
 		}
 
-		out = append(out, verified{loaded: *item, verification: ver, persisted: persisted})
+		out = append(out, verified{kind: batch.kind, loaded: *item, verification: ver, persisted: persisted})
 	}
 
 	return out, nil
 }
 
 // add records a statement in the lists that every kind shares.
-func (l *loader) add(kind string, item *verified, admission assurance.Admission) Statement {
+func (l *loader) add(item *verified, admission assurance.Admission) Statement {
 	st := Statement{
-		Kind: kind, Loaded: item.loaded, Verification: item.verification, Admission: admission, Persisted: item.persisted,
+		Kind: item.kind, Loaded: item.loaded, Verification: item.verification, Admission: admission, Persisted: item.persisted,
 	}
 
 	l.ev.Persisted = append(l.ev.Persisted, item.persisted)
@@ -254,16 +409,17 @@ func summarize(st *Statement) StatementSummary {
 }
 
 // inadmissible adds the CO-PRV-010 info of a statement that cannot support a claim.
-func (l *loader) inadmissible(path string, admission assurance.Admission) {
+func (l *loader) inadmissible(item *verified, admission assurance.Admission) {
 	if admission.Admissible {
 		return
 	}
 
 	reasons := make([]string, len(admission.Details))
-	for i, d := range admission.Details {
-		reasons[i] = string(d)
+	for i, detail := range admission.Details {
+		reasons[i] = string(detail)
 	}
 
+	path := item.loaded.Path
 	l.diags = append(l.diags, diag.New(diag.PRV010, diag.Detail(path+": "+strings.Join(reasons, ", ")),
 		diag.WithSource(diag.Source{URI: path})))
 }
@@ -277,37 +433,12 @@ func (l *loader) context() assurance.Context {
 	return ctx
 }
 
-func maxAge(days int) time.Duration { return verdict.MaxAge(days) }
-
 // expandGlobs expands every declared glob once and records each with its files. A glob that matches no file is a
 // CO-PRV-011 warning.
 func (l *loader) expandGlobs() (map[string][]string, error) {
-	var declared []Glob
-
-	collect := func(kind string, patterns []string) {
-		for _, p := range patterns {
-			declared = append(declared, Glob{Kind: kind, Pattern: p})
-		}
-	}
-
-	if p := l.cfg.Provenance; p != nil {
-		collect(KindProvenance, p.Statements)
-	}
-
-	if r := l.cfg.Records; r != nil {
-		collect(KindDeployment, r.Deployments)
-		collect(KindObservation, r.Observations)
-	}
-
-	if v := l.cfg.Verification; v != nil {
-		collect(KindCheckResult, v.Results)
-	}
-
-	if q := l.cfg.Quality; q != nil {
-		collect(KindMeasurement, q.Measurements)
-	}
-
+	declared := l.declaredGlobs()
 	paths := map[string][]string{}
+
 	if len(declared) == 0 {
 		return paths, nil
 	}
@@ -322,33 +453,82 @@ func (l *loader) expandGlobs() (map[string][]string, error) {
 		return nil, fmt.Errorf("expand evidence globs: %w", err)
 	}
 
-	for i := range declared {
-		match := fsutil.GlobMatcher([]string{declared[i].Pattern})
-
-		declared[i].Paths = []string{}
-
-		for _, f := range files {
-			if match(f) {
-				declared[i].Paths = append(declared[i].Paths, f)
-			}
-		}
-
-		if len(declared[i].Paths) == 0 {
-			l.diags = append(l.diags, diag.New(diag.PRV011, diag.Params{paramPath: declared[i].Pattern},
-				diag.WithSource(diag.Source{URI: declared[i].Pattern})))
-		}
-
-		paths[declared[i].Kind] = append(paths[declared[i].Kind], declared[i].Paths...)
-	}
-
-	for kind, list := range paths {
-		slices.SortFunc(list, canonjson.CompareUTF16)
-		paths[kind] = slices.Compact(list)
-	}
+	expansion := &globExpansion{declared: declared, files: files, paths: paths}
+	l.assignGlobMatches(expansion)
+	sortGlobPaths(paths)
 
 	l.ev.Globs = declared
 
 	return paths, nil
+}
+
+func (l *loader) declaredGlobs() []Glob {
+	var groups []globGroup
+
+	if prov := l.cfg.Provenance; prov != nil {
+		groups = append(groups, globGroup{kind: KindProvenance, patterns: prov.Statements})
+	}
+
+	if rec := l.cfg.Records; rec != nil {
+		groups = append(groups,
+			globGroup{kind: KindDeployment, patterns: rec.Deployments},
+			globGroup{kind: KindObservation, patterns: rec.Observations},
+		)
+	}
+
+	if ver := l.cfg.Verification; ver != nil {
+		groups = append(groups, globGroup{kind: KindCheckResult, patterns: ver.Results})
+	}
+
+	if qual := l.cfg.Quality; qual != nil {
+		groups = append(groups, globGroup{kind: KindMeasurement, patterns: qual.Measurements})
+	}
+
+	return flattenGlobGroups(groups)
+}
+
+func flattenGlobGroups(groups []globGroup) []Glob {
+	var declared []Glob
+
+	for _, group := range groups {
+		for _, pattern := range group.patterns {
+			declared = append(declared, Glob{Kind: group.kind, Pattern: pattern})
+		}
+	}
+
+	return declared
+}
+
+func (l *loader) assignGlobMatches(expansion *globExpansion) {
+	for i := range expansion.declared {
+		glob := &expansion.declared[i]
+		matchGlobPaths(glob, expansion)
+
+		if len(glob.Paths) == 0 {
+			l.diags = append(l.diags, diag.New(diag.PRV011, diag.Params{paramPath: glob.Pattern},
+				diag.WithSource(diag.Source{URI: glob.Pattern})))
+		}
+
+		expansion.paths[glob.Kind] = append(expansion.paths[glob.Kind], glob.Paths...)
+	}
+}
+
+func matchGlobPaths(glob *Glob, expansion *globExpansion) {
+	match := fsutil.GlobMatcher([]string{glob.Pattern})
+	glob.Paths = []string{}
+
+	for _, file := range expansion.files {
+		if match(file) {
+			glob.Paths = append(glob.Paths, file)
+		}
+	}
+}
+
+func sortGlobPaths(paths map[string][]string) {
+	for kind, list := range paths {
+		slices.SortFunc(list, canonjson.CompareUTF16)
+		paths[kind] = slices.Compact(list)
+	}
 }
 
 // loadStatements loads the statements of every declared glob.
@@ -373,7 +553,7 @@ func (l *loader) loadStatements(ctx context.Context) error {
 	}
 
 	steps := []struct {
-		fn   func(context.Context, []string, int) error
+		fn   func(context.Context, *statementBatch) error
 		kind string
 		age  int
 	}{
@@ -389,7 +569,8 @@ func (l *loader) loadStatements(ctx context.Context) error {
 			continue
 		}
 
-		if err := step.fn(ctx, paths[step.kind], step.age); err != nil {
+		batch := &statementBatch{kind: step.kind, paths: paths[step.kind], maxAgeDays: step.age}
+		if err := step.fn(ctx, batch); err != nil {
 			return err
 		}
 	}
@@ -398,10 +579,10 @@ func (l *loader) loadStatements(ctx context.Context) error {
 }
 
 // admitStatement runs the engine for a typed fact set of a statement kind.
-func (l *loader) admitStatement(kind string, item *verified, facts *admit.Facts, days int) assurance.Admission {
+func (l *loader) admitStatement(req *admitRequest) assurance.Admission {
 	return admit.Admit(&admit.Input{
-		Verification: item.verification, Kind: kind, Context: l.context(), Producers: l.cfg.Producers, Facts: *facts,
-		MaxAge: maxAge(days),
+		Verification: req.item.verification, Kind: req.item.kind, Context: l.context(), Producers: l.cfg.Producers,
+		Facts: *req.facts, MaxAge: verdict.MaxAge(req.maxAgeDays),
 	})
 }
 
@@ -411,8 +592,8 @@ func (l *loader) malformed(item *verified, err error) {
 	l.diags = append(l.diags, bad.Diagnostic())
 }
 
-func (l *loader) loadProvenance(ctx context.Context, paths []string, days int) error {
-	items, err := l.verifyAll(ctx, KindProvenance, paths)
+func (l *loader) loadProvenance(ctx context.Context, batch *statementBatch) error {
+	items, err := l.verifyAll(ctx, batch)
 	if err != nil {
 		return err
 	}
@@ -426,57 +607,61 @@ func (l *loader) loadProvenance(ctx context.Context, paths []string, days int) e
 		}
 
 		facts := admit.SLSAFacts(&slsa)
-		admission := l.admitStatement(KindProvenance, &items[i], &facts, days)
-		l.inadmissible(items[i].loaded.Path, admission)
-		l.ev.Provenance = append(l.ev.Provenance, l.add(KindProvenance, &items[i], admission))
+		admission := l.admitStatement(&admitRequest{item: &items[i], facts: &facts, maxAgeDays: batch.maxAgeDays})
+		l.inadmissible(&items[i], admission)
+		l.ev.Provenance = append(l.ev.Provenance, l.add(&items[i], admission))
 	}
 
 	return nil
 }
 
-func (l *loader) loadDeployments(ctx context.Context, paths []string, days int) error {
-	return loadStated(ctx, l, KindDeployment, paths, days, statement.ParseDeploymentRecord,
-		func(r *statement.DeploymentRecord) (admit.Facts, string) {
-			return admit.DeploymentRecordFacts(r), r.Digest
+func (l *loader) loadDeployments(ctx context.Context, batch *statementBatch) error {
+	return loadStated(ctx, l, &statedSpec[statement.DeploymentRecord]{
+		batch: batch,
+		parse: statement.ParseDeploymentRecord,
+		factsOf: func(rec *statement.DeploymentRecord) (admit.Facts, string) {
+			return admit.DeploymentRecordFacts(rec), rec.Digest
 		},
-		&l.ev.Deployments)
+		into: &l.ev.Deployments,
+	})
 }
 
-func (l *loader) loadObservations(ctx context.Context, paths []string, days int) error {
-	return loadStated(ctx, l, KindObservation, paths, days, statement.ParseWorkloadObservation,
-		func(o *statement.WorkloadObservation) (admit.Facts, string) {
-			return admit.WorkloadObservationFacts(o), o.Digest
+func (l *loader) loadObservations(ctx context.Context, batch *statementBatch) error {
+	return loadStated(ctx, l, &statedSpec[statement.WorkloadObservation]{
+		batch: batch,
+		parse: statement.ParseWorkloadObservation,
+		factsOf: func(obs *statement.WorkloadObservation) (admit.Facts, string) {
+			return admit.WorkloadObservationFacts(obs), obs.Digest
 		},
-		&l.ev.Observations)
+		into: &l.ev.Observations,
+	})
 }
 
 // loadStated verifies and admits deployment records or workload observations: statements whose predicate states the
 // digest of a container. A statement that names no subject with that digest is an integrity failure, the same check
 // as provenance.NewRecord and NewObservation, so both admissions of one statement agree.
-func loadStated[T any](ctx context.Context, run *loader, kind string, paths []string, days int,
-	parse func(*statement.Statement) (T, error), factsOf func(*T) (admit.Facts, string), into *[]Statement,
-) error {
-	items, err := run.verifyAll(ctx, kind, paths)
+func loadStated[T any](ctx context.Context, run *loader, spec *statedSpec[T]) error {
+	items, err := run.verifyAll(ctx, spec.batch)
 	if err != nil {
 		return err
 	}
 
 	for i := range items {
-		parsed, perr := parse(&items[i].loaded.Statement)
+		parsed, perr := spec.parse(&items[i].loaded.Statement)
 		if perr != nil {
 			run.malformed(&items[i], perr)
 
 			continue
 		}
 
-		facts, stated := factsOf(&parsed)
+		facts, stated := spec.factsOf(&parsed)
 		if items[i].loaded.Statement.Contradicts(stated) {
 			facts.Extra = append(facts.Extra, assurance.DetailIntegrityFailure)
 		}
 
-		admission := run.admitStatement(kind, &items[i], &facts, days)
-		run.inadmissible(items[i].loaded.Path, admission)
-		*into = append(*into, run.add(kind, &items[i], admission))
+		admission := run.admitStatement(&admitRequest{item: &items[i], facts: &facts, maxAgeDays: spec.batch.maxAgeDays})
+		run.inadmissible(&items[i], admission)
+		*spec.into = append(*spec.into, run.add(&items[i], admission))
 	}
 
 	return nil
@@ -484,8 +669,8 @@ func loadStated[T any](ctx context.Context, run *loader, kind string, paths []st
 
 // loadCheckResults admits the check results, then groups them by check and environment and gives each group its
 // verdict.
-func (l *loader) loadCheckResults(ctx context.Context, paths []string, days int) error {
-	items, err := l.verifyAll(ctx, KindCheckResult, paths)
+func (l *loader) loadCheckResults(ctx context.Context, batch *statementBatch) error {
+	items, err := l.verifyAll(ctx, batch)
 	if err != nil {
 		return err
 	}
@@ -502,11 +687,11 @@ func (l *loader) loadCheckResults(ctx context.Context, paths []string, days int)
 
 		admitted := verdict.Admit(&verdict.Input{
 			Result: &result, Verification: items[i].verification, Path: items[i].loaded.Path, Digest: items[i].loaded.Digest,
-			Context: l.context(), Producers: l.cfg.Producers, MaxAge: maxAge(days),
+			Context: l.context(), Producers: l.cfg.Producers, MaxAge: verdict.MaxAge(batch.maxAgeDays),
 		})
 
-		l.inadmissible(items[i].loaded.Path, admitted.Admission)
-		l.add(KindCheckResult, &items[i], admitted.Admission)
+		l.inadmissible(&items[i], admitted.Admission)
+		l.add(&items[i], admitted.Admission)
 		l.ev.CheckResults = append(l.ev.CheckResults, admitted)
 
 		if result.Check != "" {
@@ -543,7 +728,7 @@ func (l *loader) groupChecks() {
 	}
 
 	slices.SortFunc(keys, func(a, b key) int {
-		return compareKeys([]string{a.check, a.environment}, []string{b.check, b.environment})
+		return compareKeys(sortKeys{[]string{a.check, a.environment}}, sortKeys{[]string{b.check, b.environment}})
 	})
 
 	for _, k := range keys {
@@ -553,8 +738,8 @@ func (l *loader) groupChecks() {
 	}
 }
 
-func (l *loader) loadMeasurements(ctx context.Context, paths []string, _ int) error {
-	items, err := l.verifyAll(ctx, KindMeasurement, paths)
+func (l *loader) loadMeasurements(ctx context.Context, batch *statementBatch) error {
+	items, err := l.verifyAll(ctx, batch)
 	if err != nil {
 		return err
 	}
@@ -570,8 +755,8 @@ func (l *loader) loadMeasurements(ctx context.Context, paths []string, _ int) er
 		// The age and the criterion belong to the scenario, so the evaluation of the scenario decides them; the
 		// line in the results shows what the statement alone says (signature, producer trust, revision, run).
 		facts := admit.MeasurementFacts(&measurement.Predicate)
-		admission := l.admitStatement(KindMeasurement, &items[i], &facts, 0)
-		l.add(KindMeasurement, &items[i], admission)
+		admission := l.admitStatement(&admitRequest{item: &items[i], facts: &facts, maxAgeDays: 0})
+		l.add(&items[i], admission)
 		l.ev.Measurements = append(l.ev.Measurements, measurement)
 	}
 
@@ -582,7 +767,7 @@ func (l *loader) loadMeasurements(ctx context.Context, paths []string, _ int) er
 func (l *loader) loadPlans(ctx context.Context) error {
 	declared := slices.Clone(l.cfg.Plans)
 	slices.SortStableFunc(declared, func(a, b workspace.AssurancePlan) int {
-		return compareKeys([]string{a.Environment, a.File, a.Statement}, []string{b.Environment, b.File, b.Statement})
+		return compareKeys(sortKeys{[]string{a.Environment, a.File, a.Statement}}, sortKeys{[]string{b.Environment, b.File, b.Statement}})
 	})
 
 	for i := range declared {
@@ -608,24 +793,13 @@ func unbound() plan.Binding {
 
 func (l *loader) loadPlan(ctx context.Context, declared *workspace.AssurancePlan) (Plan, error) {
 	out := Plan{Declared: *declared, Coverage: assurance.CoverageFailed, Binding: unbound(), Gaps: []assurance.Gap{}}
-	source := diag.WithSource(diag.Source{URI: declared.File})
 
-	data, err := l.readDeclared(declared.File)
-
-	var configErr *diag.Error
-	if errors.As(err, &configErr) {
-		return Plan{}, configErr
+	data, err := l.readPlanBytes(declared, &out)
+	if err != nil {
+		return Plan{}, err
 	}
 
-	if err != nil {
-		detail := "the plan file cannot be read: " + err.Error()
-		if errors.Is(err, fs.ErrNotExist) {
-			detail = "the plan file does not exist"
-		}
-
-		out.Gaps = append(out.Gaps, assurance.Gap{Kind: GapPlanMissing, Detail: detail, Path: declared.File})
-		l.diags = append(l.diags, diag.New(diag.PRV008, diag.Detail(declared.File+": "+detail), source))
-
+	if data == nil {
 		return out, nil
 	}
 
@@ -638,44 +812,91 @@ func (l *loader) loadPlan(ctx context.Context, declared *workspace.AssurancePlan
 		return out, nil
 	}
 
+	if err := l.bindLoadedPlan(ctx, declared, read, &out); err != nil {
+		return Plan{}, err
+	}
+
+	return out, nil
+}
+
+func (l *loader) readPlanBytes(declared *workspace.AssurancePlan, out *Plan) ([]byte, error) {
+	data, err := l.readDeclaredPlan(declared)
+
+	var configErr *diag.Error
+	if errors.As(err, &configErr) {
+		return nil, configErr
+	}
+
+	if err == nil {
+		return data, nil
+	}
+
+	detail := "the plan file cannot be read: " + err.Error()
+	if errors.Is(err, fs.ErrNotExist) {
+		detail = "the plan file does not exist"
+	}
+
+	source := diag.WithSource(diag.Source{URI: declared.File})
+	out.Gaps = append(out.Gaps, assurance.Gap{Kind: GapPlanMissing, Detail: detail, Path: declared.File})
+	l.diags = append(l.diags, diag.New(diag.PRV008, diag.Detail(declared.File+": "+detail), source))
+
+	return nil, nil
+}
+
+func (l *loader) bindLoadedPlan(ctx context.Context, declared *workspace.AssurancePlan, read *plan.Plan, out *Plan) error {
 	out.Plan, out.Coverage = read, read.Coverage
 
 	bindCtx := l.context()
 	bindCtx.Environment = declared.Environment
 
 	input := &plan.BindInput{
-		Plan: read, File: declared.File, Context: bindCtx, Producers: l.cfg.Producers, MaxAge: maxAge(declared.MaxAgeDays),
+		Plan: read, File: declared.File, Context: bindCtx, Producers: l.cfg.Producers, MaxAge: verdict.MaxAge(declared.MaxAgeDays),
 	}
 
-	var bound *verified
+	bound, hasBound, err := l.verifyPlanStatement(ctx, declared)
+	if err != nil {
+		return err
+	}
 
-	if declared.Statement != "" {
-		if _, err := fsutil.Confine(l.opts.Root, trimDot(declared.Statement)); errors.Is(err, fsutil.ErrOutsideRoot) {
-			return Plan{}, diag.Fail(diag.PRV002, diag.Params{paramPath: declared.Statement})
-		}
-
-		// The subject is compared by Bind, which also gives the warning: the verification gets no expected digest, so
-		// a mismatch is not reported twice.
-		items, err := l.verifyAll(ctx, KindPlan, []string{trimDot(declared.Statement)})
-		if err != nil {
-			return Plan{}, err
-		}
-
-		if len(items) == 1 {
-			bound = &items[0]
-			input.Statement, input.Verification = &bound.loaded, bound.verification
-		}
+	if hasBound {
+		input.Statement, input.Verification = &bound.loaded, bound.verification
 	}
 
 	out.Binding = plan.Bind(input)
 	l.diags = append(l.diags, out.Binding.Diagnostics...)
 
-	if bound != nil {
-		l.inadmissible(bound.loaded.Path, out.Binding.Admission)
+	if hasBound {
+		l.inadmissible(bound, out.Binding.Admission)
 
-		st := l.add(KindPlan, bound, out.Binding.Admission)
-		out.Statement = &st
+		stmt := l.add(bound, out.Binding.Admission)
+		out.Statement = &stmt
 	}
 
-	return out, nil
+	return nil
 }
+
+func (l *loader) verifyPlanStatement(ctx context.Context, declared *workspace.AssurancePlan) (*verified, bool, error) {
+	if declared.Statement == "" {
+		return nil, false, nil
+	}
+
+	if _, err := fsutil.Confine(l.opts.Root, trimDot(declared.Statement)); errors.Is(err, fsutil.ErrOutsideRoot) {
+		return nil, false, diag.Fail(diag.PRV002, diag.Params{paramPath: declared.Statement})
+	}
+
+	// The subject is compared by Bind, which also gives the warning: the verification gets no expected digest, so
+	// a mismatch is not reported twice.
+	items, err := l.verifyAll(ctx, &statementBatch{kind: KindPlan, paths: []string{trimDot(declared.Statement)}})
+	if err != nil {
+		return nil, false, err
+	}
+
+	if len(items) == 1 {
+		return &items[0], true, nil
+	}
+
+	return nil, false, nil
+}
+
+// trimDot removes the leading "./" of a declared path or glob.
+func trimDot(path string) string { return strings.TrimPrefix(path, "./") }

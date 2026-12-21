@@ -1,6 +1,7 @@
 package quality_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -139,37 +140,106 @@ type invalidLoadCase struct { //nolint:govet // a test table.
 }
 
 func invalidLoadCases() []invalidLoadCase {
+	return slices.Concat(invalidScenarioLoadCases(), invalidReferenceAndFileLoadCases())
+}
+
+func invalidScenarioLoadCases() []invalidLoadCase {
 	return []invalidLoadCase{
-		{"missing owner names scenario and field", []string{"missing-owner.yaml"}, diag.QUA001, "missing-owner.yaml", 4,
-			[]string{"QS-NO-OWNER", "owner"}},
-		{"vague criterion is not measurable", []string{"vague-criterion.yaml"}, diag.QUA001, "vague-criterion.yaml", 14,
-			[]string{"QS-VAGUE", "not measurable"}},
-		{"measured criterion without threshold", []string{"measured-incomplete.yaml"}, diag.QUA001, "measured-incomplete.yaml", 14,
-			[]string{"QS-NO-THRESHOLD", "threshold"}},
-		{"comparison outside the five", []string{"bad-comparison.yaml"}, diag.QUA001, "bad-comparison.yaml", 14,
-			[]string{"QS-BAD-COMPARISON", "/criterion/comparison"}},
-		{"structural criterion in free text", []string{"structural-free-text.yaml"}, diag.QUA001, "structural-free-text.yaml", 14,
-			[]string{"QS-FREE-TEXT", "free text", "rules"}},
-		{"reviewed criterion without authority", []string{"reviewed-incomplete.yaml"}, diag.QUA001, "reviewed-incomplete.yaml", 14,
-			[]string{"QS-NO-AUTHORITY", "authority"}},
-		{"duplicate id across files names both locations", []string{"duplicate-a.yaml", "duplicate-b.yaml"}, diag.QUA001, "duplicate-b.yaml", 4,
-			[]string{"QS-SAME", "duplicate-a.yaml:4", "duplicate-b.yaml:4"}},
-		{"duplicate id in one file", []string{"duplicate-same-file.yaml"}, diag.QUA001, "duplicate-same-file.yaml", 15,
-			[]string{"QS-TWICE", "duplicate-same-file.yaml:4", "duplicate-same-file.yaml:15"}},
-		{"unknown CALM element", []string{"unknown-element.yaml"}, diag.QUA002, "unknown-element.yaml", 14,
-			[]string{"QS-UNKNOWN-ELEMENT", "ghost-service"}},
-		{"unresolved rule", []string{"unknown-rule.yaml"}, diag.QUA002, "unknown-rule.yaml", 17,
-			[]string{"QS-UNKNOWN-RULE", "no-such-rule"}},
-		{"finding without scenario", []string{"finding-no-scenario.yaml"}, diag.QUA001, "finding-no-scenario.yaml", 21,
-			[]string{"F-ORPHAN", "scenarios"}},
-		{"finding names an undeclared scenario", []string{"finding-unknown-scenario.yaml"}, diag.QUA002, "finding-unknown-scenario.yaml", 21,
-			[]string{"F-MISSING", "QS-NOT-DECLARED"}},
-		{"ADR identifier of the wrong form", []string{"adr-malformed.yaml"}, diag.QUA001, "adr-malformed.yaml", 17,
-			[]string{"ADR_7", "ADR-<number>"}},
-		{"document that is not a mapping", []string{"not-a-mapping.yaml"}, diag.QUA001, "not-a-mapping.yaml", 0,
-			[]string{"mapping"}},
-		{"pattern that matches no file", []string{"nothing-*.yaml"}, diag.QUA001, "nothing-*.yaml", 0,
-			[]string{"nothing-*.yaml"}},
+		{
+			"missing owner names scenario and field",
+			[]string{"missing-owner.yaml"},
+			diag.QUA001, "missing-owner.yaml", 4,
+			[]string{"QS-NO-OWNER", "owner"},
+		},
+		{
+			"vague criterion is not measurable",
+			[]string{"vague-criterion.yaml"},
+			diag.QUA001, "vague-criterion.yaml", 14,
+			[]string{"QS-VAGUE", "not measurable"},
+		},
+		{
+			"measured criterion without threshold",
+			[]string{"measured-incomplete.yaml"},
+			diag.QUA001, "measured-incomplete.yaml", 14,
+			[]string{"QS-NO-THRESHOLD", "threshold"},
+		},
+		{
+			"comparison outside the five",
+			[]string{"bad-comparison.yaml"},
+			diag.QUA001, "bad-comparison.yaml", 14,
+			[]string{"QS-BAD-COMPARISON", "/criterion/comparison"},
+		},
+		{
+			"structural criterion in free text",
+			[]string{"structural-free-text.yaml"},
+			diag.QUA001, "structural-free-text.yaml", 14,
+			[]string{"QS-FREE-TEXT", "free text", "rules"},
+		},
+		{
+			"reviewed criterion without authority",
+			[]string{"reviewed-incomplete.yaml"},
+			diag.QUA001, "reviewed-incomplete.yaml", 14,
+			[]string{"QS-NO-AUTHORITY", "authority"},
+		},
+		{
+			"duplicate id across files names both locations",
+			[]string{"duplicate-a.yaml", "duplicate-b.yaml"},
+			diag.QUA001, "duplicate-b.yaml", 4,
+			[]string{"QS-SAME", "duplicate-a.yaml:4", "duplicate-b.yaml:4"},
+		},
+		{
+			"duplicate id in one file",
+			[]string{"duplicate-same-file.yaml"},
+			diag.QUA001, "duplicate-same-file.yaml", 15,
+			[]string{"QS-TWICE", "duplicate-same-file.yaml:4", "duplicate-same-file.yaml:15"},
+		},
+	}
+}
+
+func invalidReferenceAndFileLoadCases() []invalidLoadCase {
+	return []invalidLoadCase{
+		{
+			"unknown CALM element",
+			[]string{"unknown-element.yaml"},
+			diag.QUA002, "unknown-element.yaml", 14,
+			[]string{"QS-UNKNOWN-ELEMENT", "ghost-service"},
+		},
+		{
+			"unresolved rule",
+			[]string{"unknown-rule.yaml"},
+			diag.QUA002, "unknown-rule.yaml", 17,
+			[]string{"QS-UNKNOWN-RULE", "no-such-rule"},
+		},
+		{
+			"finding without scenario",
+			[]string{"finding-no-scenario.yaml"},
+			diag.QUA001, "finding-no-scenario.yaml", 21,
+			[]string{"F-ORPHAN", "scenarios"},
+		},
+		{
+			"finding names an undeclared scenario",
+			[]string{"finding-unknown-scenario.yaml"},
+			diag.QUA002, "finding-unknown-scenario.yaml", 21,
+			[]string{"F-MISSING", "QS-NOT-DECLARED"},
+		},
+		{
+			"ADR identifier of the wrong form",
+			[]string{"adr-malformed.yaml"},
+			diag.QUA001, "adr-malformed.yaml", 17,
+			[]string{"ADR_7", "ADR-<number>"},
+		},
+		{
+			"document that is not a mapping",
+			[]string{"not-a-mapping.yaml"},
+			diag.QUA001, "not-a-mapping.yaml", 0,
+			[]string{"mapping"},
+		},
+		{
+			"pattern that matches no file",
+			[]string{"nothing-*.yaml"},
+			diag.QUA001, "nothing-*.yaml", 0,
+			[]string{"nothing-*.yaml"},
+		},
 	}
 }
 

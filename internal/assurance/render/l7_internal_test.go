@@ -17,7 +17,7 @@ func TestCopyLargeFileDigest(t *testing.T) {
 	mustWrite(t, filepath.Join(root, "large"), content)
 
 	c, w := newTestCopier(t, root)
-	if gap := c.copyFile(filepath.Join(root, "large"), "large"); gap != nil {
+	if gap := c.copyFile(copyTarget{src: filepath.Join(root, "large"), rel: "large"}); gap != nil {
 		t.Fatal(gap)
 	}
 

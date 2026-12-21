@@ -161,7 +161,7 @@ func loadAssuranceEvidence(ctx context.Context, env *runEnv, input *assuranceLoa
 
 	found, err := evidence.Load(ctx, &evidence.Options{
 		Assurance: cfg, Environments: environments, Pins: evidence.PinsFromLock(lock), Root: wspace.Root,
-		Context: input.loadContext, DeferScenarios: true, RenderTwice: input.renderTwice, Getenv: getenv, Locate: renderer.LocatorWith(getenv),
+		Bindings: input.bindings, Context: input.loadContext, DeferScenarios: true, RenderTwice: input.renderTwice, Getenv: getenv, Locate: renderer.LocatorWith(getenv),
 	})
 	if err != nil {
 		return assuranceOut{}, nil, err
@@ -241,6 +241,8 @@ func contractDeclared(cfg *workspace.Assurance, contractID string) bool {
 		return cfg.Verification != nil
 	case "quality":
 		return cfg.Quality != nil
+	case "sarif":
+		return len(cfg.Scanners) > 0
 	default:
 		// An evaluator contract is loaded when an environment enables the evaluator of that kind.
 		return slices.ContainsFunc(cfg.Evaluators, func(e workspace.AssuranceEvaluator) bool { return slices.Contains(e.Kinds, contractID) })

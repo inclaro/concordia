@@ -17,15 +17,16 @@ func TestEmbeddedSkillsExistAndHaveFrontmatter(t *testing.T) {
 		t.Fatalf("skills.Names: %v", err)
 	}
 
-	wantNames := []string{"concordia-calibrate", "concordia-dev", "concordia-setup"}
+	wantNames := []string{"concordia-calibrate", "concordia-connect-evidence", "concordia-dev", "concordia-setup"}
 	if !slices.Equal(names, wantNames) {
 		t.Fatalf("names = %v, want %v", names, wantNames)
 	}
 
 	checks := map[string][]string{
-		"concordia-setup":     {"name: concordia-setup", "concordia cbm align", "concordia check --auto-index", "<objective>", "<process>"},
-		"concordia-dev":       {"name: concordia-dev", "get_architecture_card", "PERM-PATH-001", "check_changed", "<objective>", "<process>"},
-		"concordia-calibrate": {"name: concordia-calibrate", "concordia summarize", "concordia calibrate", "concordia policy prove", "<objective>", "<process>"},
+		"concordia-setup":            {"name: concordia-setup", "concordia cbm align", "concordia check --auto-index", "<objective>", "<process>"},
+		"concordia-dev":              {"name: concordia-dev", "get_architecture_card", "PERM-PATH-001", "check_changed", "<objective>", "<process>"},
+		"concordia-calibrate":        {"name: concordia-calibrate", "concordia summarize", "concordia calibrate", "concordia policy prove", "<objective>", "<process>"},
+		"concordia-connect-evidence": {"name: concordia-connect-evidence", "assurance.scanners", "assurance.telemetry", "otel-service-graph", "<objective>", "<process>"},
 	}
 
 	for skillName, tokens := range checks {

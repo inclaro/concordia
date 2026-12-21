@@ -42,15 +42,35 @@ type reviewedCase struct {
 }
 
 func reviewedCases() []reviewedCase {
+	return slices.Concat(reviewedOutcomeCases(), reviewedCurrencyCases())
+}
+
+func reviewedOutcomeCases() []reviewedCase {
 	return []reviewedCase{
-		{"current and approved", []assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyCurrent, assessment.StateApproved)},
-			quality.VerdictPass, "", "", []string{"QA-1"}},
-		{"approved with conditions", []assessment.SubjectCurrency{approved("QA-1", assessment.OutcomeSatisfactoryWithConditions)},
-			quality.VerdictPass, "", "QA-1: satisfactory with conditions", []string{"QA-1"}},
-		{"approved but unsatisfactory", []assessment.SubjectCurrency{approved("QA-1", assessment.OutcomeUnsatisfactory)},
-			quality.VerdictViolation, "", "QA-1: unsatisfactory", []string{"QA-1"}},
-		{"approved but inconclusive", []assessment.SubjectCurrency{approved("QA-1", assessment.OutcomeInconclusive)},
-			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: inconclusive", []string{"QA-1"}},
+		{
+			"current and approved",
+			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyCurrent, assessment.StateApproved)},
+			quality.VerdictPass, "", "",
+			[]string{"QA-1"},
+		},
+		{
+			"approved with conditions",
+			[]assessment.SubjectCurrency{approved("QA-1", assessment.OutcomeSatisfactoryWithConditions)},
+			quality.VerdictPass, "", "QA-1: satisfactory with conditions",
+			[]string{"QA-1"},
+		},
+		{
+			"approved but unsatisfactory",
+			[]assessment.SubjectCurrency{approved("QA-1", assessment.OutcomeUnsatisfactory)},
+			quality.VerdictViolation, "", "QA-1: unsatisfactory",
+			[]string{"QA-1"},
+		},
+		{
+			"approved but inconclusive",
+			[]assessment.SubjectCurrency{approved("QA-1", assessment.OutcomeInconclusive)},
+			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: inconclusive",
+			[]string{"QA-1"},
+		},
 		{"satisfactory approval does not hide an unsatisfactory one", []assessment.SubjectCurrency{
 			approved("QA-1", assessment.OutcomeSatisfactory), approved("QA-2", assessment.OutcomeUnsatisfactory),
 		}, quality.VerdictViolation, "", "QA-2: unsatisfactory", []string{"QA-2"}},
@@ -60,34 +80,6 @@ func reviewedCases() []reviewedCase {
 		{"rejection beats an unsatisfactory approval", []assessment.SubjectCurrency{
 			approved("QA-1", assessment.OutcomeUnsatisfactory), currency("QA-2", assessment.CurrencyCurrent, assessment.StateRejected),
 		}, quality.VerdictViolation, "", "QA-2: rejected", []string{"QA-2"}},
-		{"review required",
-			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyReviewRequired, assessment.StateReviewRequired, assessment.DetailSubjectDigestMismatch)},
-			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: review-required", nil},
-		{"expired", []assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyExpired, assessment.StateExpired, assessment.DetailExpired)},
-			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: expired", nil},
-		{"revoked", []assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyRevoked, assessment.StateRevoked, assessment.DetailRevoked)},
-			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: revoked", nil},
-		{"unknown keeps the currency reason", []assessment.SubjectCurrency{{
-			ID: "QA-1", Type: assessment.TypeQuality, State: assessment.CurrencyUnknown, ReviewState: assessment.StateApproved,
-			UnknownReason: assessment.ReasonCoverageIncomplete,
-		}}, quality.VerdictUnknown, assessment.ReasonCoverageIncomplete, "QA-1: unknown", nil},
-		{"draft is not approved", []assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyReviewRequired, assessment.StateDraft, assessment.DetailNoApproval)},
-			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: review-required", nil},
-		{"current but not approved", []assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyCurrent, assessment.StateReadyForReview)},
-			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: current (not approved: ready-for-review)", nil},
-		{"current rejected", []assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyCurrent, assessment.StateRejected)},
-			quality.VerdictViolation, "", "QA-1: rejected", []string{"QA-1"}},
-		{"rejection as the evaluation reports it",
-			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyReviewRequired, assessment.StateReviewRequired, assessment.DetailApprovalRejected)},
-			quality.VerdictViolation, "", "QA-1: rejected", []string{"QA-1"}},
-		{"rejected state without a rejection reason stays unknown",
-			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyReviewRequired, assessment.StateRejected, assessment.DetailSubjectDigestMismatch)},
-			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: review-required", nil},
-		{"no assessment covers the scenario", []assessment.SubjectCurrency{},
-			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "no quality assessment covers the scenario", nil},
-		{"a security assessment never counts", []assessment.SubjectCurrency{{
-			ID: "SA-1", Type: assessment.TypeSecurity, State: assessment.CurrencyCurrent, ReviewState: assessment.StateApproved,
-		}}, quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "no quality assessment covers the scenario", nil},
 		{"one approved assessment does not hide a rejection", []assessment.SubjectCurrency{
 			currency("QA-1", assessment.CurrencyCurrent, assessment.StateApproved),
 			currency("QA-2", assessment.CurrencyCurrent, assessment.StateRejected),
@@ -96,6 +88,65 @@ func reviewedCases() []reviewedCase {
 			currency("QA-1", assessment.CurrencyReviewRequired, assessment.StateReviewRequired),
 			currency("QA-2", assessment.CurrencyCurrent, assessment.StateApproved),
 		}, quality.VerdictPass, "", "", []string{"QA-2"}},
+	}
+}
+
+func reviewedCurrencyCases() []reviewedCase {
+	return []reviewedCase{
+		{
+			"review required",
+			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyReviewRequired, assessment.StateReviewRequired, assessment.DetailSubjectDigestMismatch)},
+			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: review-required", nil,
+		},
+		{
+			"expired",
+			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyExpired, assessment.StateExpired, assessment.DetailExpired)},
+			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: expired", nil,
+		},
+		{
+			"revoked",
+			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyRevoked, assessment.StateRevoked, assessment.DetailRevoked)},
+			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: revoked", nil,
+		},
+		{"unknown keeps the currency reason", []assessment.SubjectCurrency{{
+			ID: "QA-1", Type: assessment.TypeQuality, State: assessment.CurrencyUnknown, ReviewState: assessment.StateApproved,
+			UnknownReason: assessment.ReasonCoverageIncomplete,
+		}}, quality.VerdictUnknown, assessment.ReasonCoverageIncomplete, "QA-1: unknown", nil},
+		{
+			"draft is not approved",
+			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyReviewRequired, assessment.StateDraft, assessment.DetailNoApproval)},
+			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: review-required", nil,
+		},
+		{
+			"current but not approved",
+			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyCurrent, assessment.StateReadyForReview)},
+			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: current (not approved: ready-for-review)", nil,
+		},
+		{
+			"current rejected",
+			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyCurrent, assessment.StateRejected)},
+			quality.VerdictViolation, "", "QA-1: rejected",
+			[]string{"QA-1"},
+		},
+		{
+			"rejection as the evaluation reports it",
+			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyReviewRequired, assessment.StateReviewRequired, assessment.DetailApprovalRejected)},
+			quality.VerdictViolation, "", "QA-1: rejected",
+			[]string{"QA-1"},
+		},
+		{
+			"rejected state without a rejection reason stays unknown",
+			[]assessment.SubjectCurrency{currency("QA-1", assessment.CurrencyReviewRequired, assessment.StateRejected, assessment.DetailSubjectDigestMismatch)},
+			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "QA-1: review-required", nil,
+		},
+		{
+			"no assessment covers the scenario",
+			[]assessment.SubjectCurrency{},
+			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "no quality assessment covers the scenario", nil,
+		},
+		{"a security assessment never counts", []assessment.SubjectCurrency{{
+			ID: "SA-1", Type: assessment.TypeSecurity, State: assessment.CurrencyCurrent, ReviewState: assessment.StateApproved,
+		}}, quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, "no quality assessment covers the scenario", nil},
 	}
 }
 
