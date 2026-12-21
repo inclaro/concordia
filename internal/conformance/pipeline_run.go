@@ -14,6 +14,7 @@ import (
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/exceptions"
 	"github.com/inclaro/concordia/internal/fsutil"
+	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -180,6 +181,7 @@ func buildRun(input *reportIn) (*Run, error) {
 		Exceptions:     exc.runExceptions(),
 		Diagnostics:    nonNilDiagnostics(diag.Sort(allDiagnostics)),
 		Coverage:       input.obligations.runCov,
+		IntentCoverage: ComputeIntentCoverage(inp.model),
 		Observability:  observabilityOf(result, &input.obligations.runCov, input.metrics.conflicts+occurrenceConflicts(evaluated.RuleResults), input.metrics.cacheHits),
 	}
 
@@ -243,7 +245,6 @@ func optionalRevision(revision string) *string {
 	return &revision
 }
 
-// runProjectsOf gives the project records of a multi-project run, or nil for a single project.
 func cbmProfileMode(conn *observation.Connection) string {
 	if conn == nil {
 		return ""
@@ -264,6 +265,50 @@ func cbmProfileMode(conn *observation.Connection) string {
 	return ""
 }
 
+// ComputeIntentCoverage tallies human-ratified, agent-inferred, and unmarked CALM
+// nodes and relationships. Returns nil when no provenance metadata is declared so
+// runs without provenance stay byte-identical to prior releases.
+func ComputeIntentCoverage(model *intent.ArchitectureModel) *IntentCoverage {
+	if model == nil {
+		return nil
+	}
+
+	var nodes, rels IntentProvenanceCounts
+
+	for i := range model.Nodes {
+		tallyProvenance(&nodes, model.Nodes[i].Provenance)
+	}
+
+	for i := range model.Relationships {
+		tallyProvenance(&rels, model.Relationships[i].Provenance)
+	}
+
+	if nodes.Ratified+nodes.Inferred+rels.Ratified+rels.Inferred == 0 {
+		return nil
+	}
+
+	return &IntentCoverage{Nodes: nodes, Relationships: rels}
+}
+
+func tallyProvenance(counts *IntentProvenanceCounts, prov *intent.IntentProvenance) {
+	counts.Total++
+	if prov == nil {
+		counts.Unmarked++
+
+		return
+	}
+
+	switch prov.Origin {
+	case intent.OriginHumanRatified:
+		counts.Ratified++
+	case intent.OriginAgentInferred:
+		counts.Inferred++
+	default:
+		counts.Unmarked++
+	}
+}
+
+// runProjectsOf gives the project records of a multi-project run, or nil for a single project.
 func runProjectsOf(state *frozen) []RunProject {
 	if !state.multi() {
 		return nil

@@ -834,6 +834,31 @@ concordia skills install --agent claude|cursor|codex|antigravity|generic [--scop
 
 With `--mcp` and `--hooks`, Concordia merges `concordia mcp` and `pre-edit`/`post-edit` hook entries into the agent's JSON configuration without overwriting existing entries.
 
+## summarize
+
+Compresses observed code/infrastructure facts and recent Git co-change history into 10–25 risk-ranked architectural strata (dependency cycles, API-boundary bypasses, secret/storage accessors, ArchLint co-change outliers, and cross-module edges).
+
+```text
+concordia summarize [--format pretty|json] [--git-commits 200] [--max-strata 25]
+```
+
+## calibrate
+
+Active oracle specification synthesis: generates Predict-Then-Reveal multiple-choice calibration plans (`--plan`) and deterministically compiles architect answers (`--apply`) into a `PolicyPack` and canonical `ScenarioAttestation`.
+
+```text
+concordia calibrate --plan [--from-summary <summary.json>] [--max-questions 10] [--format pretty|json]
+concordia calibrate --plan-file <plan.json> --apply <answers.json> [--ratified-by <id>] [--policy-out <path>] [--attestation-out <path>]
+```
+
+## policy prove
+
+Clones an in-memory graph (never modifying repository files), injects targeted synthetic breach mutants against each compiled policy rule, and emits a deterministic Guardrail Proof Card classifying every rule as `proven`, `weak`, or `unverifiable`.
+
+```text
+concordia policy prove [--rule <id>...] [--format pretty|json]
+```
+
 ## clean
 
 Removes caches, generated files, or the CBM project.

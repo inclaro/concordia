@@ -566,8 +566,10 @@ func TestControlConfigAcceptsCheckIDs(t *testing.T) {
 			{"checks only", map[string]any{"engine": "concordia", "check-ids": []any{"unit-tests"}}, nil, []string{"unit-tests"}},
 			{"rules only", map[string]any{"engine": "concordia", "rule-ids": []any{"CO-BND-001"}}, []string{"CO-BND-001"}, nil},
 			{
-				"both", map[string]any{"engine": "concordia", "rule-ids": []any{"CO-BND-001"}, "check-ids": []any{"unit-tests", "sast"}},
-				[]string{"CO-BND-001"}, []string{"unit-tests", "sast"},
+				"both",
+				map[string]any{"engine": "concordia", "rule-ids": []any{"CO-BND-001"}, "check-ids": []any{"unit-tests", "sast"}},
+				[]string{"CO-BND-001"},
+				[]string{"unit-tests", "sast"},
 			},
 		} {
 			t.Run(release+"/"+tc.name, func(t *testing.T) {

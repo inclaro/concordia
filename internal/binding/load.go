@@ -27,6 +27,7 @@ type rawBinding struct {
 	Required        *bool       `json:"required"`
 	Projection      *Projection `json:"projection"`
 	Trust           *rawTrust   `json:"trust"`
+	Provenance      *Provenance `json:"provenance"`
 	ID              string      `json:"id"`
 	ArchitectureRef string      `json:"architectureRef"`
 	Cardinality     string      `json:"cardinality"`
@@ -208,6 +209,7 @@ func fromRaw(raw *rawBinding, nodeIDs map[string]struct{}, site matchSite) Bindi
 		Match:           matches,
 		Projection:      raw.Projection,
 		Trust:           trustOf(raw.Trust, site.at("/trust")),
+		Provenance:      raw.Provenance,
 		Source:          site.source,
 		rejected:        len(raw.Match.Any) > 0 && len(matches) == 0,
 	}

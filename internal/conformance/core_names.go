@@ -76,6 +76,8 @@ type (
 	HistoryLink              = core.HistoryLink
 	IndexResultState         = core.IndexResultState
 	InputRef                 = core.InputRef
+	IntentCoverage           = core.IntentCoverage
+	IntentProvenanceCounts   = core.IntentProvenanceCounts
 	LimitBreach              = core.LimitBreach
 	LineageDeployment        = core.LineageDeployment
 	LineageEntry             = core.LineageEntry

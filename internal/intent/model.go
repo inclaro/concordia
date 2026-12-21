@@ -44,6 +44,20 @@ type ExtBinding struct {
 	Authority   string `json:"authority,omitempty"`
 }
 
+// Origin values for IntentProvenance.
+const (
+	OriginAgentInferred = "agent-inferred"
+	OriginHumanRatified = "human-ratified"
+)
+
+// IntentProvenance records whether a CALM element was inferred by an agent or
+// ratified by an architect via ScenarioAttestation.
+type IntentProvenance struct {
+	Origin         string `json:"origin"`
+	RatifiedBy     string `json:"ratifiedBy,omitempty"`
+	AttestationRef string `json:"attestationRef,omitempty"`
+}
+
 // NodeDeclaration is a CALM node. Pointer is a JSON Pointer into the CALM document;
 // Tags and Bindings are never nil.
 type NodeDeclaration struct {
@@ -58,6 +72,8 @@ type NodeDeclaration struct {
 	Bindings    []ExtBinding `json:"bindings"`
 	// Trust is the `concordia.trust` declaration (authority dimensions and data classification); nil when none.
 	Trust *trust.Declaration `json:"trust,omitempty"`
+	// Provenance is the `concordia.provenance` annotation (agent-inferred vs human-ratified); nil when unmarked.
+	Provenance *IntentProvenance `json:"provenance,omitempty"`
 	// Interfaces are the unique IDs of the interfaces the node declares, unique, in declaration order. Never nil.
 	Interfaces []string `json:"interfaces"`
 }
@@ -90,15 +106,17 @@ type RelationshipObservation struct {
 type RelationshipDeclaration struct {
 	Observation *RelationshipObservation `json:"observation,omitempty"`
 	// Trust is the `concordia.trust` declaration (authority dimensions and data classification); nil when none.
-	Trust       *trust.Declaration `json:"trust,omitempty"`
-	ID          string             `json:"id"`
-	Kind        RelationshipKind   `json:"kind"`
-	Source      string             `json:"source,omitempty"`
-	Container   string             `json:"container,omitempty"`
-	Protocol    string             `json:"protocol,omitempty"`
-	Description string             `json:"description,omitempty"`
-	Pointer     string             `json:"pointer"`
-	Targets     []string           `json:"targets"`
+	Trust *trust.Declaration `json:"trust,omitempty"`
+	// Provenance is the `concordia.provenance` annotation (agent-inferred vs human-ratified); nil when unmarked.
+	Provenance  *IntentProvenance `json:"provenance,omitempty"`
+	ID          string            `json:"id"`
+	Kind        RelationshipKind  `json:"kind"`
+	Source      string            `json:"source,omitempty"`
+	Container   string            `json:"container,omitempty"`
+	Protocol    string            `json:"protocol,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Pointer     string            `json:"pointer"`
+	Targets     []string          `json:"targets"`
 }
 
 // FlowTransition is one step of a CALM flow. Direction is `source-to-destination`

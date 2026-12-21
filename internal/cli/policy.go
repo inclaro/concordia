@@ -84,7 +84,19 @@ func newPolicyCmd(host *Host) *cobra.Command {
 		}),
 	}
 
-	group.AddCommand(list, add, verify)
+	var proveRules []string
+
+	proveCmd := &cobra.Command{
+		Use:   "prove",
+		Short: "Verify compiled policy rules against synthetic in-memory breach mutants (Guardrail Proof Card)",
+		Args:  cobra.NoArgs,
+		RunE: host.Action(func(ctx context.Context, app *Context, _ []string) (int, error) {
+			return diag.OK, policyProve(ctx, app, proveRules)
+		}),
+	}
+	proveCmd.Flags().StringArrayVar(&proveRules, "rule", nil, "prove only this rule ID; repeatable")
+
+	group.AddCommand(list, add, verify, proveCmd)
 
 	return group
 }

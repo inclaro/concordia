@@ -11,7 +11,9 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/evaluate/cloudfw"
 	"github.com/inclaro/concordia/internal/assurance/evaluate/netpol"
 	"github.com/inclaro/concordia/internal/assurance/evaluate/rbac"
+	"github.com/inclaro/concordia/internal/assurance/evidence"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/policy"
@@ -90,6 +92,67 @@ func accessKind(access *policy.EffectiveAccess) string {
 	}
 
 	return workspace.EvaluatorNetworkPolicy
+}
+
+// isEffectiveAccessPlan reports whether plan is an effective-access rule with its predicate populated.
+func isEffectiveAccessPlan(plan *policy.RulePlan) bool {
+	if plan == nil {
+		return false
+	}
+
+	return plan.Predicate.Family == policy.FamilyEffectiveAccess && plan.Predicate.EffectiveAccess != nil
+}
+
+// evaluatorEnvironments returns the distinct environment names declared in evaluators, preserving order.
+func evaluatorEnvironments(evaluators []workspace.AssuranceEvaluator) []string {
+	var (
+		environments []string
+		seen         = make(map[string]struct{}, len(evaluators))
+	)
+
+	for i := range evaluators {
+		env := evaluators[i].Environment
+		if _, ok := seen[env]; ok {
+			continue
+		}
+
+		seen[env] = struct{}{}
+		environments = append(environments, env)
+	}
+
+	return environments
+}
+
+// EvaluateEffectiveAccess runs the effective-access evaluators (network-policy, rbac,
+// cloud-firewall) against an in-memory assurance evidence set across every environment
+// declared in cfg.Evaluators.
+func EvaluateEffectiveAccess(
+	plan *policy.RulePlan, cfg *workspace.Assurance, assurEv *evidence.Evidence, bindings []binding.Binding,
+) ([]ExternalOutcome, bool) {
+	if !isEffectiveAccessPlan(plan) {
+		return nil, false
+	}
+
+	if cfg == nil || assurEv == nil {
+		return nil, false
+	}
+
+	run := &assuranceRun{
+		cfg:      cfg,
+		ev:       assurEv,
+		bindings: bindings,
+		report:   newAssuranceReport(),
+	}
+
+	kind := accessKind(plan.Predicate.EffectiveAccess)
+
+	var outcomes []ExternalOutcome
+
+	for _, environment := range evaluatorEnvironments(cfg.Evaluators) {
+		outcomes = append(outcomes, run.accessIn(plan, evaluatorScope{kind: kind, environment: environment})...)
+	}
+
+	return outcomes, true
 }
 
 // evaluatorScope is one evaluator kind in one environment.

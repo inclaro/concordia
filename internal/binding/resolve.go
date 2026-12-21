@@ -44,7 +44,18 @@ const (
 	AgreementAny    = "any"
 	StatusActive    = "active"
 	StatusProposed  = "proposed"
+
+	// ProvenanceOrigin values record whether a binding was inferred by an agent or ratified by a human.
+	ProvenanceAgentInferred = "agent-inferred"
+	ProvenanceHumanRatified = "human-ratified"
 )
+
+// Provenance records the origin and optional ratification metadata of a binding.
+type Provenance struct {
+	Origin         string `json:"origin" yaml:"origin"`
+	RatifiedBy     string `json:"ratifiedBy,omitempty" yaml:"ratifiedBy,omitempty"`
+	AttestationRef string `json:"attestationRef,omitempty" yaml:"attestationRef,omitempty"`
+}
 
 // Match is one selector of a binding. The five as-built kinds use Value; the
 // deployed-resource kinds use the identity fields.
@@ -76,17 +87,19 @@ type Binding struct {
 	Projection *Projection `json:"projection,omitempty"`
 	// Trust is the trust context (authority dimensions and data classification) that the
 	// entry declares for the entities it binds; nil when none.
-	Trust           *trust.Declaration `json:"trust,omitempty"`
-	ID              string             `json:"id"`
-	ArchitectureRef string             `json:"architectureRef"`
-	Source          string             `json:"source"`
-	Cardinality     string             `json:"cardinality,omitempty"`
-	Agreement       string             `json:"agreement,omitempty"`
-	Status          string             `json:"status,omitempty"`
-	Authority       string             `json:"authority,omitempty"`
-	Match           []Match            `json:"match"`
-	Exclusive       bool               `json:"exclusive"`
-	Required        bool               `json:"required"`
+	Trust *trust.Declaration `json:"trust,omitempty"`
+	// Provenance records whether the binding was agent-inferred or human-ratified; nil when omitted.
+	Provenance      *Provenance `json:"provenance,omitempty"`
+	ID              string      `json:"id"`
+	ArchitectureRef string      `json:"architectureRef"`
+	Source          string      `json:"source"`
+	Cardinality     string      `json:"cardinality,omitempty"`
+	Agreement       string      `json:"agreement,omitempty"`
+	Status          string      `json:"status,omitempty"`
+	Authority       string      `json:"authority,omitempty"`
+	Match           []Match     `json:"match"`
+	Exclusive       bool        `json:"exclusive"`
+	Required        bool        `json:"required"`
 	rejected        bool
 }
 

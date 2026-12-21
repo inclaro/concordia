@@ -43,6 +43,7 @@ type bindOptions struct {
 	projects     []string
 	strict       bool
 	showUnbound  bool
+	hierarchical bool
 }
 
 func newBindCmd(host *Host) *cobra.Command {
@@ -74,6 +75,7 @@ func newBindCmd(host *Host) *cobra.Command {
 	discoverCmd.Flags().StringVar(&discoverOpts.architecture, "architecture", "", "CALM architecture file")
 	discoverCmd.Flags().StringArrayVar(&discoverOpts.projects, "project", nil, "workspace project name; repeatable (default: all projects)")
 	discoverCmd.Flags().StringVar(&discoverOpts.strategy, "strategy", discover.StrategyPath+","+discover.StrategyPackage, "comma-separated: path,package,build,route,cluster,deployment")
+	discoverCmd.Flags().BoolVar(&discoverOpts.hierarchical, "hierarchical", false, "collapse uniquely owned top-level directories and drill down only on split-responsibility prefixes (InMap pattern)")
 
 	bind.AddCommand(validate, discoverCmd)
 
@@ -496,6 +498,10 @@ func bindDiscover(ctx context.Context, app *Context, opts *bindOptions) (int, er
 		Model: bind.model, Files: bind.files, Nodes: bind.nodes, Links: bind.links,
 		Include: bind.scope.include, Strategies: strategies,
 	})
+	if opts.hierarchical {
+		candidates = discover.Hierarchical(candidates)
+	}
+
 	if candidates == nil {
 		candidates = []discover.Candidate{}
 	}

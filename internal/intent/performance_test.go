@@ -12,18 +12,21 @@ func BenchmarkIntentSchemas2000(b *testing.B) {
 		run()
 	}
 }
+
 func BenchmarkIntentPatterns2000(b *testing.B) {
 	run := intent.PerformanceInputs()[1]
 	for b.Loop() {
 		run()
 	}
 }
+
 func BenchmarkIntentInterfaces2000(b *testing.B) {
 	run := intent.PerformanceInputs()[2]
 	for b.Loop() {
 		run()
 	}
 }
+
 func BenchmarkIntentDescendants2000(b *testing.B) {
 	run := intent.PerformanceInputs()[3]
 	for b.Loop() {

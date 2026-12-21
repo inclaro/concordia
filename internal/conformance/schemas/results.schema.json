@@ -121,6 +121,33 @@
       "description": "How the review evaluation ran and how complete it was. Left out with assessmentCurrency (additive).",
       "$ref": "#/$defs/analysis"
     },
+    "intentCoverage": {
+      "description": "Counts of human-ratified, agent-inferred, and unmarked CALM nodes and relationships. Omitted when no provenance annotation is declared.",
+      "type": "object",
+      "required": ["nodes", "relationships"],
+      "properties": {
+        "nodes": {
+          "type": "object",
+          "required": ["total", "ratified", "inferred", "unmarked"],
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "ratified": { "type": "integer", "minimum": 0 },
+            "inferred": { "type": "integer", "minimum": 0 },
+            "unmarked": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "relationships": {
+          "type": "object",
+          "required": ["total", "ratified", "inferred", "unmarked"],
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "ratified": { "type": "integer", "minimum": 0 },
+            "inferred": { "type": "integer", "minimum": 0 },
+            "unmarked": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
     "assurance": {
       "description": "The rendered sources, plans, statements, lineage, effective-policy evaluations, check results, and quality scenarios of the run. Left out without an `assurance` key in the workspace (additive, schemaVersion stays 1.1). Every list is sorted.",
       "type": "object",

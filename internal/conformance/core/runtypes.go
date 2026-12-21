@@ -224,6 +224,21 @@ type AppliedWaiver struct {
 	State string `json:"state"`
 }
 
+// IntentProvenanceCounts summarizes ratified vs inferred vs unmarked CALM elements.
+type IntentProvenanceCounts struct {
+	Total    int `json:"total"`
+	Ratified int `json:"ratified"`
+	Inferred int `json:"inferred"`
+	Unmarked int `json:"unmarked"`
+}
+
+// IntentCoverage reports how much of the CALM architecture model has human-ratified
+// vs agent-inferred provenance annotations. Omitted when no provenance metadata exists.
+type IntentCoverage struct {
+	Nodes         IntentProvenanceCounts `json:"nodes"`
+	Relationships IntentProvenanceCounts `json:"relationships"`
+}
+
 // RunExceptions describes how the exception registers were used.
 type RunExceptions struct {
 	// ResolvedBaselineEntries are baseline fingerprints with no current finding (only rules that ran). Sorted.
@@ -294,7 +309,10 @@ type Run struct {
 	DecisionRedactions []redact.Record `json:"-"`
 	// Coverage is the coverage section of the run: predicate records, failed scopes, index results, skipped facts, limits.
 	Coverage RunCoverage `json:"coverage"`
-	Summary  RunSummary  `json:"summary"`
+	// IntentCoverage summarizes human-ratified vs agent-inferred intent elements.
+	// Omitted when no element carries provenance metadata so unmarked runs stay identical.
+	IntentCoverage *IntentCoverage `json:"intentCoverage,omitempty"`
+	Summary        RunSummary      `json:"summary"`
 	// Observability holds the counters of the run: plain integers with fixed names, no text of the repository.
 	Observability Observability `json:"observability"`
 }
