@@ -234,6 +234,7 @@ concordia check [options]
 | `--rollout-report` | path (`--rollout-report=<path>`) | `build/concordia/rollout-report.json` | Write the [rollout report](#rollout-report) as canonical JSON and print a text summary on stderr. Without a value, the default path. A path must be given as `--rollout-report=<path>`. The path is relative to the working directory. The flag changes no result and no exit code. |
 | `--incremental` | none | off | Reuse the review evaluation of an earlier run from the derived cache `.concordia/cache/impact/`, and write it. The result equals the result of a full evaluation; see [incremental evaluation](../explanation/review-currency.md#incremental-evaluation). A damaged cache or a cache of another key is not used: Concordia evaluates in full and reports the note `CO-ASM-010`. Without the flag, `check` reads and writes nothing in the cache directory. |
 | `--auto-index` | flag | off (or `CONCORDIA_AUTO_INDEX=1` locally) | When a local run hits a stale graph (`CO-OBS-008`), automatically run `concordia index` and retry the check once. Disabled in CI (`CI=true`) to preserve frozen-index reproducibility. |
+| `--scope-files` | path list | none | Restrict rule compilation and changed-file reduction to rules whose bound CALM nodes touch these repository-relative file paths (repeatable or comma-separated). |
 
 `--format` accepts `pretty` (default), `json`, `junit`, and `sarif`. Any other value gives `CO-WRK-010`.
 
@@ -790,6 +791,49 @@ concordia watch [--rules changed|all] [--debounce <ms>] [--render]
 
 Exit codes: 130 when interrupted; 2 when the workspace is not valid.
 
+## context
+
+Prints a compact Architecture Card for one or more repository-relative files, directories, or CALM node IDs. Runs offline without requiring a CBM index.
+
+```text
+concordia context [--format pretty|json] <path-or-node>...
+```
+
+The Architecture Card summarizes bound CALM nodes, allowed outbound relationships, governing policy constraints, public API boundaries, governing ADRs, watched assessments, and protected governance paths.
+
+## mcp
+
+Starts Concordia's stdio JSON-RPC 2.0 Model Context Protocol (MCP) server for AI coding agents.
+
+```text
+concordia mcp
+```
+
+Exposed tools: `get_architecture_card`, `check_changed`, `explain_finding`, and `list_protected_paths`.
+
+## hook
+
+Executable runtime hooks for AI coding agent harnesses (`PreToolUse` and `PostToolUse`).
+
+```text
+concordia hook pre-edit [--file <path>...]
+concordia hook post-edit [--file <path>...] [--block]
+```
+
+- `pre-edit` reads `--file` or a stdin JSON hook payload and exits `2` (`PERM-PATH-001`) if any target path is a protected governance file, unless `CONCORDIA_ARCHITECT_MODE=1` is set.
+- `post-edit` runs a fast scoped check on edited non-protected source files, failing open on adapter errors or `unknown` verdicts and reporting active architectural violations with remediation guidance (exiting `2` only when `--block` is set).
+
+## skills
+
+Lists and installs the user-facing AI agent skills embedded in Concordia (also shipped at repo root `skills/<name>/SKILL.md` for `skills.sh` and marketplace installation).
+
+```text
+concordia skills list [--format pretty|json]
+concordia skills install --agent claude|cursor|codex|antigravity|generic [--scope project|user] [--dir <dir>] [--skill <name>...] [--mcp] [--hooks] [--dry-run]
+```
+
+With `--mcp` and `--hooks`, Concordia merges `concordia mcp` and `pre-edit`/`post-edit` hook entries into the agent's JSON configuration without overwriting existing entries.
+
 ## clean
 
 Removes caches, generated files, or the CBM project.
@@ -836,7 +880,10 @@ The exit code of `check` is computed in this order: 7 if any rule has the verdic
 | `HELM`, `KUSTOMIZE` | Path to the Helm or Kustomize executable that renders an `assurance.rendering` source. Without it, the tool is searched on the `PATH`. The render needs a pin in the lock (`lock update`). |
 | `COSIGN` | Path to the cosign executable that verifies statements and signatures. Without it, cosign is searched on the `PATH`. |
 | `NO_COLOR` | Turns off color. |
-| `CI` | When set, `baseline update --accept` is refused (`CO-EXC-008`). |
+| `CI` | When set, `baseline update --accept` is refused (`CO-EXC-008`), `--auto-index` is disabled, and local CBM daemon auto-reuse is disabled. |
+| `CONCORDIA_AUTO_INDEX` | When `1` locally (with `CI` unset), `concordia check` automatically re-indexes once on `CO-OBS-008`. |
+| `CONCORDIA_ARCHITECT_MODE` | When `1`, `concordia hook pre-edit` permits edits to protected governance paths. |
+| `CONCORDIA_HOOK_SKIP` | When `1`, `concordia hook pre-edit` and `post-edit` exit `0` without evaluating. |
 
 ## Related
 

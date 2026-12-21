@@ -33,5 +33,9 @@ func commandConstructors() []func(host *Host) *cobra.Command {
 		newAssessmentCmd,
 		newAssuranceCmd,
 		newCbmCmd,
+		newContextCmd,
+		newMcpCmd,
+		newHookCmd,
+		newSkillsCmd,
 	}
 }

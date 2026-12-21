@@ -2,24 +2,48 @@ package skills_test
 
 import (
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/inclaro/concordia/skills"
 )
 
-func TestEmbeddedSetupSkillExistsAndHasFrontmatter(t *testing.T) {
+func TestEmbeddedSkillsExistAndHaveFrontmatter(t *testing.T) {
 	t.Parallel()
 
-	data, err := fs.ReadFile(skills.FS, "concordia-setup/SKILL.md")
+	names, err := skills.Names()
 	if err != nil {
-		t.Fatalf("read embedded concordia-setup skill: %v", err)
+		t.Fatalf("skills.Names: %v", err)
+	}
+
+	wantNames := []string{"concordia-dev", "concordia-setup"}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("names = %v, want %v", names, wantNames)
+	}
+
+	checks := map[string][]string{
+		"concordia-setup": {"name: concordia-setup", "concordia cbm align", "concordia check --auto-index", "<objective>", "<process>"},
+		"concordia-dev":   {"name: concordia-dev", "get_architecture_card", "PERM-PATH-001", "check_changed", "<objective>", "<process>"},
+	}
+
+	for skillName, tokens := range checks {
+		assertEmbeddedSkillContains(t, skillName, tokens)
+	}
+}
+
+func assertEmbeddedSkillContains(t *testing.T, skillName string, tokens []string) {
+	t.Helper()
+
+	data, err := fs.ReadFile(skills.FS, skillName+"/SKILL.md")
+	if err != nil {
+		t.Fatalf("read embedded %s skill: %v", skillName, err)
 	}
 
 	text := string(data)
-	for _, want := range []string{"name: concordia-setup", "concordia cbm align", "concordia check --auto-index", "<objective>", "<process>"} {
+	for _, want := range tokens {
 		if !strings.Contains(text, want) {
-			t.Errorf("concordia-setup/SKILL.md missing %q", want)
+			t.Errorf("%s/SKILL.md missing %q", skillName, want)
 		}
 	}
 }

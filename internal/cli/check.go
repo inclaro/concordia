@@ -67,6 +67,7 @@ type checkOptions struct {
 	changed         string
 	rolloutReport   string
 	environment     []string
+	scopeFiles      []string
 	incremental     bool
 	autoIndex       bool
 	frozen          bool
@@ -124,6 +125,8 @@ func newCheckCmd(host *Host) *cobra.Command {
 	flags.StringVar(&opts.changed, "changed", "",
 		"limit reporting to findings that touch files changed since the merge base of <git-ref> and HEAD (default: working-tree changes)")
 	flags.Lookup("changed").NoOptDefVal = changedWithoutRef
+	flags.StringSliceVar(&opts.scopeFiles, "scope-files", nil,
+		"limit evaluation and changed-file reporting to rules whose bound nodes touch these file paths (repeatable or comma-separated)")
 	flags.StringVar(&opts.rolloutReport, "rollout-report", "",
 		"write the rollout report (canonical JSON, text summary on stderr) to this path, "+
 			"default "+conformance.DefaultRolloutReportPath+"; give a path as --rollout-report=<path>")
@@ -254,6 +257,7 @@ func runCheckWithAutoIndex(ctx context.Context, app *Context, opts *checkOptions
 		Controls:        opts.control,
 		Environments:    opts.environment,
 		Changed:         opts.changed,
+		ScopeFiles:      opts.scopeFiles,
 		Incremental:     opts.incremental,
 	}
 
@@ -347,10 +351,10 @@ func enforcePinnedExecutable(app *Context, wsp *workspace.Workspace) error {
 	}
 
 	return diag.Fail(diag.OBS005, diag.Params{
-		keyPath:   identity.Path,
-		"found":   identity.SHA256,
-		"version": pin.Version(),
-		"pinned":  asset.BinarySHA256,
+		keyPath:    identity.Path,
+		"found":    identity.SHA256,
+		keyVersion: pin.Version(),
+		"pinned":   asset.BinarySHA256,
 	})
 }
 

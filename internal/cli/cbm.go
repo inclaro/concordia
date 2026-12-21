@@ -217,10 +217,10 @@ const cbmAgentsNote = "This command only installs the binary. It does not run `c
 func cbmAlreadyInstalled(app *Context, pin *cbmpin.Pin, asset *cbmpin.Asset, found *cbmFile) error {
 	if found.SHA256 != asset.BinarySHA256 {
 		return diag.Fail(diag.OBS005, diag.Params{
-			keyPath:   found.Path,
-			"found":   found.SHA256,
-			"version": pin.Version(),
-			"pinned":  asset.BinarySHA256,
+			keyPath:    found.Path,
+			"found":    found.SHA256,
+			keyVersion: pin.Version(),
+			"pinned":   asset.BinarySHA256,
 		})
 	}
 

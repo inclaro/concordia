@@ -26,8 +26,9 @@ import (
 )
 
 const (
-	keyPath   = "path"
-	keyDetail = "detail"
+	keyPath    = "path"
+	keyDetail  = "detail"
+	keyVersion = "version"
 
 	// edgeKindImports is the native CBM kind of an import edge.
 	edgeKindImports = "IMPORTS"

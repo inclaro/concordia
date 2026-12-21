@@ -510,7 +510,11 @@ func (doc *chkViewsDoc) presenceActions(t *testing.T) map[string]string {
 func (doc *chkViewsDoc) requireViewsViolated(t *testing.T) {
 	t.Helper()
 
-	if len(doc.Views) != 2 || doc.Views[0].ID != "payments-context" || doc.Views[1].ID != "view-a" {
+	if len(doc.Views) != 2 {
+		t.Fatalf("views = %+v", doc.Views)
+	}
+
+	if doc.Views[0].ID != "payments-context" || doc.Views[1].ID != "view-a" {
 		t.Fatalf("views = %+v", doc.Views)
 	}
 
@@ -588,4 +592,113 @@ func TestCheckPresenceIsUnknownOutsideAGitRepository(t *testing.T) {
 			t.Errorf("VIEW-PRES-001 = %s, want unknown", r.Verdict)
 		}
 	}
+}
+
+type chkScopedRule struct {
+	RuleID      string `json:"ruleId"`
+	Verdict     string `json:"verdict"`
+	Enforcement string `json:"enforcement"`
+}
+
+func reviewCurrencyScopeSetup(t *testing.T) *chkSetup {
+	t.Helper()
+
+	wsYAML := strings.Replace(chkWorkspaceText(`policies:
+  files: [policies/demo.policy.yaml]
+  packs:
+    - use: builtin:review-currency
+environments:
+  - {id: prod, sources: ["k8s/prod/**"]}
+assessments:
+  paths: [assessments]
+  trustAnchor: {ref: origin/main}
+  authorities:
+    - {id: sec, role: reviewer, mechanism: protected-review, reviewers: [alice@example.com], paths: ["assessments/**"]}
+  required:
+    - {id: REQ-BILL, assessment: ASM-BILL, type: security, environment: prod, authority: sec}
+check:
+  minimumCoverage: 0.5
+  unknown: fail
+  failOn: error
+  enforcement:
+    - {pack: review-currency, mode: mandatory}
+`), "check: {minimumCoverage: 0.5, unknown: fail, failOn: error}\n", "", 1)
+
+	s := newChkSetup(t, map[string]string{
+		"concordia.yaml": wsYAML,
+		"assessments/ASM-BILL/v1.yaml": `apiVersion: concordia.io/v1alpha1
+kind: Assessment
+id: ASM-BILL
+version: 1
+type: security
+title: Billing review
+scope:
+  calmNodes: [billing-service]
+environment: prod
+subject:
+  summary: The billing service
+  dependencies:
+    - kind: protocol
+      selector:
+        calmNodes: [billing-service]
+assumptions: []
+evidence: []
+outcome: satisfactory
+state: ready-for-review
+`,
+	}, nil)
+	s.cfg.Deps.NewGit = func(string) workspace.GitPort {
+		return &workspace.FakeGit{
+			Rev:       "abc123",
+			Files:     []string{chkBillingFile, chkStoreFile, chkLegacyFile},
+			Refs:      map[string]string{"origin/main": "anchor1"},
+			Ancestors: map[[2]string]bool{{"anchor1", "abc123"}: true},
+			FilesAt:   map[string]map[string]string{"anchor1": {"concordia.yaml": wsYAML}},
+		}
+	}
+
+	return s
+}
+
+func findRevApr001Rule(rules []chkScopedRule) (chkScopedRule, bool) {
+	for _, r := range rules {
+		if r.RuleID == "REV-APR-001" {
+			return r, true
+		}
+	}
+
+	return chkScopedRule{}, false
+}
+
+func requireMandatoryRevApr001Violation(t *testing.T, stdout string) {
+	t.Helper()
+
+	var doc struct {
+		Rules []chkScopedRule `json:"rules"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("decode json: %v\n%s", err, stdout)
+	}
+
+	rule, found := findRevApr001Rule(doc.Rules)
+	if !found {
+		t.Fatalf("REV-APR-001 missing from scoped check rules: %+v", doc.Rules)
+	}
+
+	if rule.Verdict != "violation" || rule.Enforcement != "mandatory" {
+		t.Fatalf("REV-APR-001 = %+v, want mandatory violation", rule)
+	}
+}
+
+func TestCheckScopeFilesPreservesMandatoryReviewCurrency(t *testing.T) {
+	t.Parallel()
+
+	s := reviewCurrencyScopeSetup(t)
+
+	res := s.run(t, "check", "--scope-files", "README.md", "--format", "json")
+	if res.Code != 1 {
+		t.Fatalf("exit code = %d, want 1 (stdout=%q stderr=%q)", res.Code, res.Stdout, res.Stderr)
+	}
+
+	requireMandatoryRevApr001Violation(t, res.Stdout)
 }

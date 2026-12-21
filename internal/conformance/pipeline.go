@@ -99,7 +99,9 @@ type CheckOptions struct {
 	Environments []string
 	// Controls is `--control`: keep only the rules of these controls.
 	Controls []string
-	Env      Env
+	// ScopeFiles is `--scope-files`: limit rule selection and changed-file reduction to these repository paths.
+	ScopeFiles []string
+	Env        Env
 	// SkipReports writes no files. `explain`, `render` and `baseline` set it.
 	// Otherwise RunCheck writes `report.outputs` (and always the canonical JSON),
 	// the evidence files and the run manifest.
@@ -616,6 +618,10 @@ func prepareFrozen(ctx context.Context, opts *CheckOptions, wspace *workspace.Wo
 		if err := freezeChanged(ctx, state, opts.Changed); err != nil {
 			return err
 		}
+	}
+
+	if len(opts.ScopeFiles) > 0 {
+		applyScopeFiles(wspace, state, opts.ScopeFiles)
 	}
 
 	if wspace.Observation.Runtime != nil && !slices.Contains(state.caps.SupportedCanonicalKinds, observation.KindCallsService) {

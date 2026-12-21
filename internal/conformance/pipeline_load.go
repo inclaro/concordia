@@ -184,7 +184,15 @@ func (c *inputLoader) loadInputs(ctx context.Context, wspace *workspace.Workspac
 			return loadScenarios(&scenariosIn{assurance: c.assurance, workspace: wspace, model: inp.model, ruleIDs: inp.compiled.RuleIDs})
 		},
 		// The lock check needs the packs, so it follows the policy compile.
-		func() error { return c.verifyLock(wspace, inp, state.conn, caps.Profile, resources) },
+		func() error {
+			return c.verifyLock(&verifyLockIn{
+				workspace: wspace,
+				inputs:    inp,
+				conn:      state.conn,
+				profile:   caps.Profile,
+				resources: resources,
+			})
+		},
 		// Baseline and waivers are loaded before any query, so an invalid file stops the run early.
 		func() error { return c.loadExceptions(wspace, inp) },
 		// A scoped waiver counts only when its approver is verified at the trust anchor.
@@ -200,23 +208,31 @@ func (c *inputLoader) loadInputs(ctx context.Context, wspace *workspace.Workspac
 	return inp, nil
 }
 
+type verifyLockIn struct {
+	workspace *workspace.Workspace
+	inputs    *inputs
+	conn      *observation.Connection
+	profile   *observation.ProfileRef
+	resources []workspace.ResourceRef
+}
+
 // verifyLock checks the lockfile against the toolchain, the url-mapped
 // resources and the policy packs of this run. The packs of `policies.packs`
 // are locked; with `--policy` there are none.
-func (c *inputLoader) verifyLock(wspace *workspace.Workspace, inp *inputs, conn *observation.Connection, profile *observation.ProfileRef, resources []workspace.ResourceRef) error {
-	lock, _, err := workspace.ReadLock(inp.lockPath)
+func (c *inputLoader) verifyLock(req *verifyLockIn) error {
+	lock, _, err := workspace.ReadLock(req.inputs.lockPath)
 	if err != nil {
 		return err
 	}
 
 	if lock != nil && lock.Resolved.CBM.Profile != nil {
-		inp.lockProfile = &observation.ProfileRef{ID: lock.Resolved.CBM.Profile.ID, Digest: lock.Resolved.CBM.Profile.Digest}
+		req.inputs.lockProfile = &observation.ProfileRef{ID: lock.Resolved.CBM.Profile.ID, Digest: lock.Resolved.CBM.Profile.Digest}
 	}
 
 	_, warnings, err := workspace.VerifyLock(lock, &workspace.VerifyContext{
-		Root: wspace.Root, LockPath: inp.lockPath, Offline: c.opts.Env.Offline, CBMProfile: lockProfileOf(profile), Resources: resources, Packs: lockPacksOf(inp.compiled.Packs),
-		CBMVersion: conn.Version, CBMExecutable: conn.Executable, CBMSHA256: conn.SHA256,
-		CalmSchemaVersion: inp.model.SchemaVersion,
+		Root: req.workspace.Root, LockPath: req.inputs.lockPath, Offline: c.opts.Env.Offline, CBMProfile: lockProfileOf(req.profile), Resources: req.resources, Packs: lockPacksOf(req.inputs.compiled.Packs),
+		CBMVersion: req.conn.Version, CBMExecutable: req.conn.Executable, CBMSHA256: req.conn.SHA256,
+		CalmSchemaVersion: req.inputs.model.SchemaVersion,
 	})
 	if err != nil {
 		return err
@@ -350,6 +366,16 @@ func (c *inputLoader) compilePolicies(wspace *workspace.Workspace, inp *inputs, 
 	}
 
 	c.diags = append(c.diags, selected.Diagnostics...)
+	if len(opts.ScopeFiles) > 0 {
+		selected.Plans = FilterPlansForFiles(&PlanFilterInput{
+			Workspace: wspace,
+			Model:     inp.model,
+			Bindings:  inp.bindings.Bindings,
+			Plans:     selected.Plans,
+			Paths:     opts.ScopeFiles,
+		})
+	}
+
 	inp.selected = selected
 
 	return nil
