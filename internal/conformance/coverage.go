@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/inclaro/concordia/internal/canonjson"
+	"github.com/inclaro/concordia/internal/conformance/core"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
@@ -28,39 +29,67 @@ func unsupportedKind(kind observation.CanonicalEdgeKind) int {
 	return 0
 }
 
+type skipCounter struct {
+	input    *ReconcileInput
+	excluded func(string) bool
+	counts   SkipCounts
+}
+
+func (c *skipCounter) countEdge(edge *observation.EvidenceEdge) {
+	if isPrunedEdge(edge) {
+		return
+	}
+
+	if unsupportedKind(edge.Kind) == 1 {
+		c.counts.Unsupported++
+
+		return
+	}
+
+	if IsStructuralKind(edge.Kind) {
+		return
+	}
+
+	c.countEndpointSkip(edge)
+}
+
+func (c *skipCounter) countEndpointSkip(edge *observation.EvidenceEdge) {
+	from, okFrom := c.input.Evidence.Nodes[edge.From]
+	dest, okTo := c.input.Evidence.Nodes[edge.To]
+
+	if !okFrom || !okTo {
+		c.counts.EndpointMissing++
+
+		return
+	}
+
+	if isNodeExcluded(&from, c.excluded) || isNodeExcluded(&dest, c.excluded) {
+		c.counts.OutOfScope++
+
+		return
+	}
+
+	if len(c.input.BindingSet.ByObserved[edge.From]) == 0 || len(c.input.BindingSet.ByObserved[edge.To]) == 0 {
+		c.counts.Unbound++
+	}
+}
+
 // RunSkipCounts counts, over the facts of every kind (structure aside), the edges that no evaluation can read:
 // an endpoint with no binding, an endpoint missing from the graph, an endpoint outside the coverage scope,
 // and facts of unsupported kinds. unsupportedFacts is the number of provider facts that the adapter kept as
 // unsupported evidence. Nothing is removed from the evidence.
 func RunSkipCounts(input *ReconcileInput, unsupportedFacts int) SkipCounts {
-	excluded := excludedFile(input)
-	counts := SkipCounts{Unsupported: unsupportedFacts}
-
-	for _, edge := range input.Evidence.Edges {
-		if unsupportedKind(edge.Kind) == 1 {
-			counts.Unsupported++
-
-			continue
-		}
-
-		if IsStructuralKind(edge.Kind) {
-			continue
-		}
-
-		from, okFrom := input.Evidence.Nodes[edge.From]
-		dest, okTo := input.Evidence.Nodes[edge.To]
-
-		switch {
-		case !okFrom || !okTo:
-			counts.EndpointMissing++
-		case (from.FilePath != "" && excluded(from.FilePath)) || (dest.FilePath != "" && excluded(dest.FilePath)):
-			counts.OutOfScope++
-		case len(input.BindingSet.ByObserved[edge.From]) == 0 || len(input.BindingSet.ByObserved[edge.To]) == 0:
-			counts.Unbound++
-		}
+	counter := skipCounter{
+		input:    input,
+		excluded: excludedFile(input),
+		counts:   SkipCounts{Unsupported: unsupportedFacts},
 	}
 
-	return counts
+	for _, edge := range input.Evidence.Edges {
+		counter.countEdge(edge)
+	}
+
+	return counter.counts
 }
 
 // CheckGraphLimits compares the size of the evidence of a run with the graph and
@@ -135,24 +164,41 @@ func scopeFailureReason(f observation.ScopeFailure) Reason {
 // PredicatesOf gives the project-scope coverage records of the families of edge kinds
 // in the projects, sorted as the records are. The result is never nil.
 func PredicatesOf(records []observation.PredicateCoverage, kinds []observation.CanonicalEdgeKind, projects []string) []observation.PredicateCoverage {
-	families := map[string]struct{}{}
-
-	for _, k := range kinds {
-		if name, ok := observation.FamilyForKind(k); ok {
-			families[name] = struct{}{}
-		}
-	}
-
+	families := edgeKindFamilies(kinds)
 	out := []observation.PredicateCoverage{}
 
 	for i := range records {
 		rec := &records[i]
-		if _, ok := families[rec.Predicate]; ok && rec.Scope.Environment == "" && slices.Contains(projects, rec.Scope.Project) {
+		if matchesProjectPredicate(rec, families, projects) {
 			out = append(out, *rec)
 		}
 	}
 
 	return out
+}
+
+func edgeKindFamilies(kinds []observation.CanonicalEdgeKind) map[string]struct{} {
+	families := map[string]struct{}{}
+
+	for _, kind := range kinds {
+		if name, ok := observation.FamilyForKind(kind); ok {
+			families[name] = struct{}{}
+		}
+	}
+
+	return families
+}
+
+func matchesProjectPredicate(rec *observation.PredicateCoverage, families map[string]struct{}, projects []string) bool {
+	if rec.Scope.Environment != "" {
+		return false
+	}
+
+	if _, ok := families[rec.Predicate]; !ok {
+		return false
+	}
+
+	return slices.Contains(projects, rec.Scope.Project)
 }
 
 // predicateReasons gives the rule reasons of the records that are not complete (CO-CON-032), and
@@ -266,4 +312,9 @@ func (r *planRun) noteTraversal(t *traversal) {
 		breach := t.breach()
 		r.breach = &breach
 	}
+}
+
+// UnobservedFingerprint computes the fingerprint of an unobserved relationship finding.
+func UnobservedFingerprint(ruleID, sourceID string, targetIDs []string, relationshipID string) string {
+	return core.UnobservedFingerprint(ruleID, sourceID, targetIDs, relationshipID)
 }

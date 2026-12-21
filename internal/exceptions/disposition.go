@@ -24,11 +24,13 @@ const (
 // waiver reads RuleID and the scope keys that it lists, and never reads Fingerprint. An empty Subject,
 // Environment, or ObligationID means the finding has none, so a scope key that names one does not match it.
 type Key struct {
-	Fingerprint  string
-	RuleID       string
-	Subject      string
-	Environment  string
-	ObligationID string
+	Fingerprint        string
+	PartialFingerprint string
+	RuleID             string
+	Subject            string
+	Environment        string
+	ObligationID       string
+	LegacyFingerprints []string
 }
 
 // Assignment is the disposition of one finding. Ref is the waiver ID, or
@@ -53,80 +55,197 @@ type Result struct {
 	Diagnostics []diag.Diagnostic
 }
 
+// DispositionInput holds the inputs to ApplyDispositions.
+type DispositionInput struct {
+	Findings []Key
+	Baseline *Baseline
+	Waivers  []Waiver
+	Now      time.Time
+	RulesRun []string
+}
+
 // ApplyDispositions gives the disposition of each finding: a waiver that matches and is active, else such a waiver that expired, else the baseline (fingerprint), else active. A finding waiver matches by fingerprint and rule. A scoped waiver matches by rule and each scope key that it lists, never by fingerprint. The caller passes only waivers whose approver it has verified. When two or more waivers match, an active waiver wins, then the later expiry, then the smaller ID. It never removes a finding.
 //
-// rulesRun limits the resolved-baseline detection to the rules that ran. A nil
-// rulesRun means the rules of the findings; an empty one means no rule.
-// A nil baseline or nil waivers means no register.
-func ApplyDispositions(findings []Key, baseline *Baseline, waivers []Waiver, now time.Time, rulesRun []string) Result {
-	active, expired := baselineFingerprints(baseline, now)
-
-	run := dispositionRun{
-		waivers:     prepareWaivers(waivers, now),
-		byRule:      waiverRules(waivers),
-		baselineSet: active,
-		used:        make(map[string]struct{}),
-		diagnostics: make([]diag.Diagnostic, 0),
-	}
-	for _, entry := range expired {
-		run.diagnostics = append(run.diagnostics, diag.New(diag.EXC012, diag.Params{idKey: entry.Fingerprint, expiresKey: entry.ExpiresAt}))
+// RulesRun limits the resolved-baseline detection to the rules that ran. A nil
+// RulesRun means the rules of the findings; an empty one means no rule.
+// A nil input, nil Baseline, or nil Waivers means no register.
+func ApplyDispositions(input *DispositionInput) Result {
+	if input == nil {
+		input = &DispositionInput{}
 	}
 
-	assignments := make([]Assignment, 0, len(findings))
-
-	for i := range findings {
-		assignments = append(assignments, run.assign(&findings[i]))
-	}
-
-	orphaned := orphanedWaivers(waivers, run.used)
+	run := newDispositionRun(input.Baseline, input.Waivers, input.Now)
+	assignments := run.assignFindings(input.Findings)
+	orphaned := orphanedWaivers(input.Waivers, run.used)
 
 	return Result{
 		Assignments:             assignments,
-		ResolvedBaselineEntries: resolvedEntries(findings, baseline, rulesRun),
+		ResolvedBaselineEntries: resolvedEntries(input.Findings, input.Baseline, input.RulesRun, run.allocated),
 		OrphanedWaivers:         orphaned,
-		Diagnostics:             append(run.diagnostics, orphanDiagnostics(waivers, orphaned)...),
+		Diagnostics:             append(run.diagnostics, orphanDiagnostics(input.Waivers, orphaned)...),
 	}
 }
 
 // dispositionRun holds the registers and the state that ApplyDispositions builds while it walks the findings.
 type dispositionRun struct {
-	waivers     []waiverCandidate
-	byRule      map[string][]int
-	baselineSet map[string]struct{}
+	waivers       []waiverCandidate
+	byRule        map[string][]int
+	baselineExact map[string]struct{}
+	partialQueues map[string][]string
+	allocated     map[string]struct{}
 	// used has the ID of each waiver that matched a finding.
 	used map[string]struct{}
 	// diagnostics holds expired baseline and waiver warnings.
 	diagnostics []diag.Diagnostic
 }
 
-// assign gives the disposition of one finding and records the waivers that it used.
-func (r *dispositionRun) assign(found *Key) Assignment {
+func newDispositionRun(baseline *Baseline, waivers []Waiver, now time.Time) dispositionRun {
+	exact, partialQueues, expired := baselineFingerprints(baseline, now)
+
+	run := dispositionRun{
+		waivers:       prepareWaivers(waivers, now),
+		byRule:        waiverRules(waivers),
+		baselineExact: exact,
+		partialQueues: partialQueues,
+		allocated:     make(map[string]struct{}),
+		used:          make(map[string]struct{}),
+		diagnostics:   make([]diag.Diagnostic, 0, len(expired)),
+	}
+	for _, entry := range expired {
+		run.diagnostics = append(run.diagnostics, diag.New(diag.EXC012, diag.Params{idKey: entry.Fingerprint, expiresKey: entry.ExpiresAt}))
+	}
+
+	return run
+}
+
+func (r *dispositionRun) assignFindings(findings []Key) []Assignment {
+	assignments := make([]Assignment, len(findings))
+	pendingPartial := make([]int, 0)
+
+	// Pass 1: assign waivers and exact baseline matches first, reserving each
+	// exact baseline entry even when a waiver takes precedence so it cannot
+	// also suppress another finding via partial-fingerprint fallback.
+	for i := range findings {
+		assign, matchedExact := r.assignPrimary(&findings[i])
+		assignments[i] = assign
+
+		if needsPartialFallback(matchedExact, assign, &findings[i]) {
+			pendingPartial = append(pendingPartial, i)
+		}
+	}
+
+	// Pass 2: allow each unallocated active baseline entry to match at most one
+	// remaining finding with the same PartialFingerprint.
+	r.applyPartialFallbacks(findings, pendingPartial, assignments)
+
+	return assignments
+}
+
+func (r *dispositionRun) applyPartialFallbacks(findings []Key, pending []int, assignments []Assignment) {
+	for _, idx := range pending {
+		if r.allocatePartial(findings[idx].PartialFingerprint) {
+			assignments[idx] = Assignment{Disposition: DispositionBaselined, Ref: baselineRef}
+		}
+	}
+}
+
+func needsPartialFallback(matchedExact bool, assign Assignment, found *Key) bool {
+	if matchedExact {
+		return false
+	}
+
+	if assign.Disposition != DispositionActive {
+		return false
+	}
+
+	return found.PartialFingerprint != ""
+}
+
+// assignPrimary resolves waivers and exact (or legacy) baseline fingerprints,
+// returning true when a baseline entry handled the finding.
+func (r *dispositionRun) assignPrimary(found *Key) (assignment Assignment, matchedExact bool) {
+	_, hasExact := r.baselineExact[found.Fingerprint]
+	if hasExact {
+		// Reserve the active baseline entry regardless of whether a waiver wins.
+		r.allocated[found.Fingerprint] = struct{}{}
+	}
+
+	legacyMatch := ""
+	if !hasExact {
+		legacyMatch = r.reserveLegacyBaseline(found.LegacyFingerprints)
+	}
+
+	matchedBaseline := hasExact || legacyMatch != ""
+
 	matched, matchedActive := r.selectWaiver(found)
 
 	switch {
 	case matched != nil && matchedActive:
-		return Assignment{Disposition: DispositionWaived, Ref: matched.ID}
+		return Assignment{Disposition: DispositionWaived, Ref: matched.ID}, matchedBaseline
 	case matched != nil:
 		r.diagnostics = append(r.diagnostics, diag.New(diag.EXC006, diag.Params{idKey: matched.ID, expiresKey: matched.Expires}))
 
-		return Assignment{Disposition: DispositionExpiredWaiver, Ref: matched.ID}
+		return Assignment{Disposition: DispositionExpiredWaiver, Ref: matched.ID}, matchedBaseline
 	}
 
-	if _, ok := r.baselineSet[found.Fingerprint]; ok {
-		return Assignment{Disposition: DispositionBaselined, Ref: baselineRef}
+	if matchedBaseline {
+		return Assignment{Disposition: DispositionBaselined, Ref: baselineRef}, true
 	}
 
-	return Assignment{Disposition: DispositionActive}
+	return Assignment{Disposition: DispositionActive}, false
 }
 
-// baselineFingerprints separates active fingerprints from expired entries. A nil baseline gives an empty set.
-func baselineFingerprints(baseline *Baseline, now time.Time) (map[string]struct{}, []BaselineEntry) {
-	active := make(map[string]struct{})
+func (r *dispositionRun) reserveLegacyBaseline(legacy []string) string {
+	for _, candidate := range legacy {
+		if candidate == "" {
+			continue
+		}
 
-	var expired []BaselineEntry
+		if _, ok := r.baselineExact[candidate]; !ok {
+			continue
+		}
+
+		if _, used := r.allocated[candidate]; used {
+			continue
+		}
+
+		r.allocated[candidate] = struct{}{}
+
+		return candidate
+	}
+
+	return ""
+}
+
+// allocatePartial consumes the next unallocated active baseline entry with partialFP.
+func (r *dispositionRun) allocatePartial(partialFP string) bool {
+	queue := r.partialQueues[partialFP]
+	for len(queue) > 0 {
+		fp := queue[0]
+		queue = queue[1:]
+
+		if _, used := r.allocated[fp]; used {
+			continue
+		}
+
+		r.allocated[fp] = struct{}{}
+		r.partialQueues[partialFP] = queue
+
+		return true
+	}
+
+	delete(r.partialQueues, partialFP)
+
+	return false
+}
+
+// baselineFingerprints separates active fingerprints from expired entries. A nil baseline gives empty maps.
+func baselineFingerprints(baseline *Baseline, now time.Time) (exact map[string]struct{}, partialQueues map[string][]string, expired []BaselineEntry) {
+	exact = make(map[string]struct{})
+	partialQueues = make(map[string][]string)
 
 	if baseline == nil {
-		return active, expired
+		return exact, partialQueues, expired
 	}
 
 	for _, entry := range baseline.Findings {
@@ -136,10 +255,13 @@ func baselineFingerprints(baseline *Baseline, now time.Time) (map[string]struct{
 			continue
 		}
 
-		active[entry.Fingerprint] = struct{}{}
+		exact[entry.Fingerprint] = struct{}{}
+		if entry.PartialFingerprint != "" {
+			partialQueues[entry.PartialFingerprint] = append(partialQueues[entry.PartialFingerprint], entry.Fingerprint)
+		}
 	}
 
-	return active, expired
+	return exact, partialQueues, expired
 }
 
 // orphanDiagnostics gives the OrphanDiagnostic of each waiver whose ID is in orphaned, in the order of orphaned.
@@ -181,14 +303,35 @@ func (w *Waiver) Covers(found *Key) bool {
 		return false
 	}
 
-	s := w.Scope
-	if s == nil {
-		return w.Finding == found.Fingerprint
+	if w.Scope == nil {
+		return w.matchesFinding(found)
 	}
 
-	return (s.Subject == "" || s.Subject == found.Subject) &&
-		(s.Environment == "" || s.Environment == found.Environment) &&
-		(s.Obligation == "" || s.Obligation == found.ObligationID)
+	return w.Scope.matchesFinding(found)
+}
+
+func (w *Waiver) matchesFinding(found *Key) bool {
+	if w.Finding == found.Fingerprint {
+		return true
+	}
+
+	return slices.Contains(found.LegacyFingerprints, w.Finding)
+}
+
+func (s *Scope) matchesFinding(found *Key) bool {
+	if s.Subject != "" && s.Subject != found.Subject {
+		return false
+	}
+
+	if s.Environment != "" && s.Environment != found.Environment {
+		return false
+	}
+
+	if s.Obligation != "" && s.Obligation != found.ObligationID {
+		return false
+	}
+
+	return true
 }
 
 // betterWaiver says whether candidate beats best: active first, then the later
@@ -210,40 +353,42 @@ func betterWaiver(candidate, best *waiverCandidate) bool {
 }
 
 // resolvedEntries gives the sorted fingerprints of baseline entries that no
-// current finding has, for the rules that ran.
-func resolvedEntries(findings []Key, baseline *Baseline, rulesRun []string) []string {
+// current finding matched (by exact fingerprint or Pass 1/Pass 2 allocation),
+// for the rules that ran.
+func resolvedEntries(findings []Key, baseline *Baseline, rulesRun []string, allocated map[string]struct{}) []string {
 	out := make([]string, 0)
 
 	if baseline == nil {
 		return out
 	}
 
-	current := currentFingerprints(findings)
+	exactCurrent := make(map[string]struct{}, len(findings))
+	for i := range findings {
+		exactCurrent[findings[i].Fingerprint] = struct{}{}
+	}
+
 	ran := rulesThatRan(findings, rulesRun)
 
-	for _, b := range baseline.Findings {
-		_, ruleRan := ran[b.RuleID]
-		_, isCurrent := current[b.Fingerprint]
-
-		if ruleRan && !isCurrent {
-			out = append(out, b.Fingerprint)
+	for _, entry := range baseline.Findings {
+		_, ruleRan := ran[entry.RuleID]
+		if !ruleRan {
+			continue
 		}
+
+		if _, isExact := exactCurrent[entry.Fingerprint]; isExact {
+			continue
+		}
+
+		if _, isAllocated := allocated[entry.Fingerprint]; isAllocated {
+			continue
+		}
+
+		out = append(out, entry.Fingerprint)
 	}
 
 	slices.SortFunc(out, canonjson.CompareUTF16)
 
 	return out
-}
-
-// currentFingerprints gives the set of fingerprints of the findings.
-func currentFingerprints(findings []Key) map[string]struct{} {
-	current := make(map[string]struct{}, len(findings))
-
-	for i := range findings {
-		current[findings[i].Fingerprint] = struct{}{}
-	}
-
-	return current
 }
 
 // rulesThatRan gives the set of rules that ran. A nil rulesRun means the rules of the findings.

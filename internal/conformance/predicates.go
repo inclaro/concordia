@@ -8,6 +8,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/intent"
+	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
 )
 
@@ -17,7 +18,9 @@ import (
 func composedRelated(model *intent.ArchitectureModel) func(a, b string) bool {
 	parent := composedParents(model)
 
-	return func(a, b string) bool { return isComposedAncestor(parent, a, b) || isComposedAncestor(parent, b, a) }
+	return func(a, b string) bool {
+		return isComposedAncestor(parent, [2]string{a, b}) || isComposedAncestor(parent, [2]string{b, a})
+	}
 }
 
 // composedParents maps each CALM ID to the container that is composed of it.
@@ -38,13 +41,13 @@ func composedParents(model *intent.ArchitectureModel) map[string]string {
 	return parent
 }
 
-// isComposedAncestor says whether candidate is on the chain of containers above node. A loop in the
+// isComposedAncestor says whether pair[1] is on the chain of containers above pair[0]. A loop in the
 // chain ends the walk.
-func isComposedAncestor(parent map[string]string, node, candidate string) bool {
+func isComposedAncestor(parent map[string]string, pair [2]string) bool {
 	seen := map[string]struct{}{}
 
-	for cur, ok := parent[node]; ok; cur, ok = parent[cur] {
-		if cur == candidate {
+	for cur, ok := parent[pair[0]]; ok; cur, ok = parent[cur] {
+		if cur == pair[1] {
 			return true
 		}
 
@@ -60,20 +63,25 @@ func isComposedAncestor(parent map[string]string, node, candidate string) bool {
 
 // pairCandidates makes one candidate for each bound edge pair of CALM IDs that pick accepts.
 // Pairs of CALM nodes that contain each other are skipped.
-func (r *planRun) pairCandidates(kind FindingKind, pick func(src, dst string, bound *BoundEdge) (string, bool)) []candidate {
+func (r *planRun) pairCandidates(kind FindingKind, pick func(pair [2]string, bound *BoundEdge) (string, bool)) []candidate {
 	related := composedRelated(r.input.Model)
 
 	var out []candidate
 
 	for _, bound := range r.bound {
 		for _, pair := range edgePairs(bound) {
-			src, dst := pair[0], pair[1]
-			if related(src, dst) {
+			if related(pair[0], pair[1]) {
 				continue
 			}
 
-			if message, ok := pick(src, dst, bound); ok {
-				out = append(out, r.edgeCandidate(kind, src, dst, bound, message))
+			if message, ok := pick(pair, bound); ok {
+				out = append(out, r.edgeCandidate(&edgeCandidateSpec{
+					kind:    kind,
+					src:     pair[0],
+					dst:     pair[1],
+					bound:   bound,
+					message: message,
+				}))
 			}
 		}
 	}
@@ -82,30 +90,30 @@ func (r *planRun) pairCandidates(kind FindingKind, pick func(src, dst string, bo
 }
 
 func (r *planRun) allowOnly() []candidate {
-	return r.pairCandidates(KindDisallowedDep, func(src, dst string, _ *BoundEdge) (string, bool) {
-		if !hasKey(r.subjects, src) || hasKey(r.targets, dst) {
+	return r.pairCandidates(KindDisallowedDep, func(pair [2]string, _ *BoundEdge) (string, bool) {
+		if !hasKey(r.subjects, pair[0]) || hasKey(r.targets, pair[1]) {
 			return "", false
 		}
 
-		return fmt.Sprintf("dependency %s -> %s is outside the allowed targets", src, dst), true
+		return fmt.Sprintf("dependency %s -> %s is outside the allowed targets", pair[0], pair[1]), true
 	})
 }
 
 func (r *planRun) independent() []candidate {
-	return r.pairCandidates(KindPeerDependency, func(src, dst string, _ *BoundEdge) (string, bool) {
-		if !hasKey(r.subjects, src) || !hasKey(r.subjects, dst) {
+	return r.pairCandidates(KindPeerDependency, func(pair [2]string, _ *BoundEdge) (string, bool) {
+		if !hasKey(r.subjects, pair[0]) || !hasKey(r.subjects, pair[1]) {
 			return "", false
 		}
 
-		return fmt.Sprintf("peer dependency %s -> %s", src, dst), true
+		return fmt.Sprintf("peer dependency %s -> %s", pair[0], pair[1]), true
 	})
 }
 
 func (r *planRun) publicAPIOnly() []candidate {
 	isAPI := fsutil.GlobMatcher(r.plan.Predicate.APISourceRoots)
 
-	return r.pairCandidates(KindNonPublicAPI, func(src, dst string, bound *BoundEdge) (string, bool) {
-		if !hasKey(r.subjects, src) || !hasKey(r.targets, dst) {
+	return r.pairCandidates(KindNonPublicAPI, func(pair [2]string, bound *BoundEdge) (string, bool) {
+		if !hasKey(r.subjects, pair[0]) || !hasKey(r.targets, pair[1]) {
 			return "", false
 		}
 
@@ -114,19 +122,19 @@ func (r *planRun) publicAPIOnly() []candidate {
 			return "", false
 		}
 
-		return fmt.Sprintf("%s uses %s outside its public API: %s", src, dst, file), true
+		return fmt.Sprintf("%s uses %s outside its public API: %s", pair[0], pair[1], file), true
 	})
 }
 
 func (r *planRun) ownership() []candidate {
 	owners := strings.Join(r.plan.Targets, ", ")
 
-	return r.pairCandidates(KindOwnershipViolation, func(src, dst string, _ *BoundEdge) (string, bool) {
-		if !hasKey(r.subjects, dst) || r.isOwnerOrSubject(src) {
+	return r.pairCandidates(KindOwnershipViolation, func(pair [2]string, _ *BoundEdge) (string, bool) {
+		if !hasKey(r.subjects, pair[1]) || r.isOwnerOrSubject(pair[0]) {
 			return "", false
 		}
 
-		return fmt.Sprintf("%s accesses %s, which only %s may access", src, dst, owners), true
+		return fmt.Sprintf("%s accesses %s, which only %s may access", pair[0], pair[1], owners), true
 	})
 }
 
@@ -170,20 +178,23 @@ func (r *planRun) budget() ([]candidate, error) {
 		}
 	}
 
+	budgetParts := Parts{
+		RuleID:               r.plan.RuleID,
+		SourceArchitectureID: strings.Join(r.plan.Subjects, ","),
+		TargetArchitectureID: strings.Join(r.plan.Targets, ","),
+		CanonicalEdgeKind:    "budget:" + budget.Measure,
+	}
+
 	return []candidate{{
-		fingerprint: Fingerprint(Parts{
-			RuleID:               r.plan.RuleID,
-			SourceArchitectureID: strings.Join(r.plan.Subjects, ","),
-			TargetArchitectureID: strings.Join(r.plan.Targets, ","),
-			CanonicalEdgeKind:    "budget:" + budget.Measure,
-		}),
-		kind:           KindBudgetExceeded,
-		sourceID:       first.Source.ArchitectureID,
-		targetID:       first.Target.ArchitectureID,
-		message:        fmt.Sprintf("%s count %d exceeds the budget %d", budget.Measure, len(found), budget.Max),
-		evidencePath:   first.EvidencePath,
-		location:       first.Location,
-		extraLocations: extra,
+		fingerprint:        Fingerprint(budgetParts),
+		legacyFingerprints: []string{LegacyFingerprint(budgetParts)},
+		kind:               KindBudgetExceeded,
+		sourceID:           first.Source.ArchitectureID,
+		targetID:           first.Target.ArchitectureID,
+		message:            fmt.Sprintf("%s count %d exceeds the budget %d", budget.Measure, len(found), budget.Max),
+		evidencePath:       first.EvidencePath,
+		location:           first.Location,
+		extraLocations:     extra,
 	}}, nil
 }
 
@@ -216,11 +227,12 @@ func (r *planRun) requireEdge() []candidate {
 		}
 
 		out = append(out, r.missingCandidate(&candidate{
-			fingerprint: UnobservedFingerprint(r.plan.RuleID, subject, r.plan.Targets, "require-edge"),
-			kind:        KindMissingEdge,
-			sourceID:    subject,
-			targetID:    r.plan.Targets[0],
-			message:     fmt.Sprintf("no %s edge from %s to any of %s", strings.Join(kinds, "/"), subject, strings.Join(r.plan.Targets, ", ")),
+			fingerprint:        UnobservedFingerprint(r.plan.RuleID, subject, r.plan.Targets, "require-edge"),
+			legacyFingerprints: []string{LegacyUnobservedFingerprint(r.plan.RuleID, subject, r.plan.Targets, "require-edge")},
+			kind:               KindMissingEdge,
+			sourceID:           subject,
+			targetID:           r.plan.Targets[0],
+			message:            fmt.Sprintf("no %s edge from %s to any of %s", strings.Join(kinds, "/"), subject, strings.Join(r.plan.Targets, ", ")),
 		}))
 	}
 
@@ -269,11 +281,12 @@ func (r *planRun) requireEntity() ([]candidate, error) {
 		}
 
 		out = append(out, r.missingCandidate(&candidate{
-			fingerprint: UnobservedFingerprint(r.plan.RuleID, subject, []string{}, "require-entity"),
-			kind:        KindMissingEntity,
-			sourceID:    subject,
-			targetID:    subject,
-			message:     fmt.Sprintf("no observed %s entity bound to %s", strings.Join(pred.EntityLabels, "/"), subject),
+			fingerprint:        UnobservedFingerprint(r.plan.RuleID, subject, []string{}, "require-entity"),
+			legacyFingerprints: []string{LegacyUnobservedFingerprint(r.plan.RuleID, subject, []string{}, "require-entity")},
+			kind:               KindMissingEntity,
+			sourceID:           subject,
+			targetID:           subject,
+			message:            fmt.Sprintf("no observed %s entity bound to %s", strings.Join(pred.EntityLabels, "/"), subject),
 		}))
 	}
 
@@ -300,7 +313,8 @@ func (r *planRun) entitySubjects(nameMatches func(string) bool) map[string]struc
 	labels := r.plan.Predicate.EntityLabels
 
 	for id := range r.input.Evidence.Nodes {
-		if !matchesEntity(r.input.Evidence.Nodes[id].Label, r.input.Evidence.Nodes[id].QualifiedName, labels, nameMatches) {
+		node := r.input.Evidence.Nodes[id]
+		if !matchesEntity(&node, labels, nameMatches) {
 			continue
 		}
 
@@ -313,6 +327,6 @@ func (r *planRun) entitySubjects(nameMatches func(string) bool) map[string]struc
 }
 
 // matchesEntity says whether a node has one of the labels and a name that the matcher accepts.
-func matchesEntity(label, qualifiedName string, labels []string, nameMatches func(string) bool) bool {
-	return slices.Contains(labels, label) && nameMatches(qualifiedName)
+func matchesEntity(node *observation.ObservedNode, labels []string, nameMatches func(string) bool) bool {
+	return slices.Contains(labels, node.Label) && nameMatches(node.QualifiedName)
 }

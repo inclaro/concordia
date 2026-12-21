@@ -41,6 +41,7 @@
           "properties": {
             "executableVersion": { "type": "string" },
             "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+            "profileMode": { "enum": ["pinned", "probed"] },
             "adapterSchema": { "type": "string" },
             "profile": { "$ref": "#/$defs/cbmProfile" }
           }

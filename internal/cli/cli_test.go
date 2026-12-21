@@ -53,7 +53,7 @@ func TestVersionPrintsFourLines(t *testing.T) {
 		t.Errorf("line 3 = %q", lines[2])
 	}
 
-	if !regexp.MustCompile(`^cbm (\d+\.\d+\.\d+|missing)$`).MatchString(lines[3]) {
+	if !regexp.MustCompile(`^cbm (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?|missing)$`).MatchString(lines[3]) {
 		t.Errorf("line 4 = %q", lines[3])
 	}
 }

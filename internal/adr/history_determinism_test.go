@@ -31,12 +31,18 @@ func mixedHistory() ([]adr.EvidenceDecision, []adr.SupersedesEdge, []string) {
 		dec("z/0090.md", "ADR-90", "accepted", ""), dec("z/0091.md", "ADR-91", "accepted", ""),
 	}
 	edges := []adr.SupersedesEdge{
-		{From: "a/0002.md", To: "a/0001.md"}, {From: "a/0003.md", To: "a/0002.md"},
-		{From: "b/0011.md", To: "b/0010.md"}, {From: "b/0012.md", To: "b/0010.md"},
-		{From: "c/0020.md", To: "c/0021.md"}, {From: "c/0021.md", To: "c/0022.md"}, {From: "c/0022.md", To: "c/0020.md"},
+		{From: "a/0002.md", To: "a/0001.md"},
+		{From: "a/0003.md", To: "a/0002.md"},
+		{From: "b/0011.md", To: "b/0010.md"},
+		{From: "b/0012.md", To: "b/0010.md"},
+		{From: "c/0020.md", To: "c/0021.md"},
+		{From: "c/0021.md", To: "c/0022.md"},
+		{From: "c/0022.md", To: "c/0020.md"},
 		{From: "d/0033.md", To: "d/0031.md"},
-		{From: "f/0051.md", To: "f/0050.md"}, {From: "f/0052.md", To: "f/0050.md"},
-		{From: "z/0090.md", To: "z/0091.md"}, {From: "z/0091.md", To: "z/0090.md"},
+		{From: "f/0051.md", To: "f/0050.md"},
+		{From: "f/0052.md", To: "f/0050.md"},
+		{From: "z/0090.md", To: "z/0091.md"},
+		{From: "z/0091.md", To: "z/0090.md"},
 	}
 	registered := []string{"a/0001.md", "a/0003.md", "b/0010.md", "c/0021.md", "d/0030.md", "d/0031.md", "e/0040.md", "f/0050.md", "f/0051.md"}
 
@@ -146,48 +152,83 @@ func TestPresenceDeterminismUnderShuffle(t *testing.T) {
 	}
 }
 
+func chainStepPath(i int) string {
+	return fmt.Sprintf("docs/adr/%06d-step.md", i)
+}
+
+func chainDecision(i, n int) adr.EvidenceDecision {
+	status := "superseded"
+	if i == n-1 {
+		status = "accepted"
+	}
+
+	decision := dec(chainStepPath(i), fmt.Sprintf("ADR-%d", i+1), status, "")
+	if i+1 < n && i%2 == 0 {
+		decision.SupersededBy = fmt.Sprintf("%06d-step.md", i+1)
+	}
+
+	return decision
+}
+
+func chainEdges(n int) []adr.SupersedesEdge {
+	edges := make([]adr.SupersedesEdge, 0, n/2)
+	for i := 2; i < n; i += 2 {
+		edges = append(edges, adr.SupersedesEdge{From: chainStepPath(i), To: chainStepPath(i - 1)})
+	}
+
+	return edges
+}
+
 // chainEvidence gives n decisions where decision i supersedes decision i-1: the link of an even i is an edge,
 // the link of an odd i is `superseded_by` metadata of the predecessor; the head is accepted.
 func chainEvidence(n int) *adr.DecisionEvidence {
 	decs := make([]adr.EvidenceDecision, n)
-	path := func(i int) string { return fmt.Sprintf("docs/adr/%06d-step.md", i) }
-
-	var edges []adr.SupersedesEdge
-
 	for i := range n {
-		status := "superseded"
-		if i == n-1 {
-			status = "accepted"
-		}
-
-		decs[i] = dec(path(i), fmt.Sprintf("ADR-%d", i+1), status, "")
-
-		if i+1 < n && i%2 == 0 {
-			decs[i].SupersededBy = fmt.Sprintf("%06d-step.md", i+1)
-		}
-	}
-
-	for i := 1; i < n; i++ {
-		if i%2 == 0 {
-			edges = append(edges, adr.SupersedesEdge{From: path(i), To: path(i - 1)})
-		}
+		decs[i] = chainDecision(i, n)
 	}
 
 	ev := supportedEvidence(decs...)
-	ev.Supersedes = edges
+	ev.Supersedes = chainEdges(n)
 
 	return ev
+}
+
+func findCycleAnomaly(anomalies []adr.Anomaly) *adr.Anomaly {
+	var cycle *adr.Anomaly
+
+	for i := range anomalies {
+		if anomalies[i].Kind == adr.ReasonCycle {
+			cycle = &anomalies[i]
+		}
+	}
+
+	return cycle
 }
 
 func TestHistoryChainOf20000DecisionsDoesNotOverflow(t *testing.T) {
 	const n = 20000
 
+	type chainCounts struct {
+		anomalies  int
+		nodes      int
+		links      int
+		components int
+	}
+
 	ev := chainEvidence(n)
 	first, last := ev.Decisions[0].Path, ev.Decisions[n-1].Path
 
 	h := adr.BuildHistory(ev, nil, nil, []string{first, last})
-	if len(h.Anomalies) != 0 || len(h.Nodes) != n || len(h.Links) != n-1 || len(h.Components) != 1 {
-		t.Fatalf("chain: %d anomalies, %d nodes, %d links, %d components", len(h.Anomalies), len(h.Nodes), len(h.Links), len(h.Components))
+	got := chainCounts{
+		anomalies:  len(h.Anomalies),
+		nodes:      len(h.Nodes),
+		links:      len(h.Links),
+		components: len(h.Components),
+	}
+	want := chainCounts{anomalies: 0, nodes: n, links: n - 1, components: 1}
+
+	if got != want {
+		t.Fatalf("chain: %d anomalies, %d nodes, %d links, %d components", got.anomalies, got.nodes, got.links, got.components)
 	}
 
 	if state, _, _ := h.Applicability(first); state != adr.ApplicabilitySuperseded {
@@ -207,15 +248,16 @@ func TestHistoryChainClosedIntoOneCycleIsFoundIteratively(t *testing.T) {
 
 	h := adr.BuildHistory(ev, nil, nil, []string{ev.Decisions[5].Path})
 
-	var cycle *adr.Anomaly
-
-	for i := range h.Anomalies {
-		if h.Anomalies[i].Kind == adr.ReasonCycle {
-			cycle = &h.Anomalies[i]
-		}
+	cycle := findCycleAnomaly(h.Anomalies)
+	if cycle == nil {
+		t.Fatalf("expected one cycle of %d decisions, got anomalies %d", n, len(h.Anomalies))
 	}
 
-	if cycle == nil || len(cycle.Paths) != n || !h.Ambiguous(ev.Decisions[5].Path) {
+	if len(cycle.Paths) != n {
+		t.Fatalf("expected one cycle of %d decisions, got anomalies %d", n, len(h.Anomalies))
+	}
+
+	if !h.Ambiguous(ev.Decisions[5].Path) {
 		t.Fatalf("expected one cycle of %d decisions, got anomalies %d", n, len(h.Anomalies))
 	}
 }

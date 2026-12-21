@@ -316,7 +316,7 @@ func resolveBindings(bind *bindContext) (loaded binding.Loaded, set binding.Set,
 		return loaded, set, fmt.Errorf("load bindings: %w", err)
 	}
 
-	set = binding.Resolve(loaded.Bindings, bind.nodes, binding.BuildFiles(bind.files))
+	set = binding.Resolve(loaded.Bindings, bind.nodes, binding.BuildFiles(bind.files), binding.WithClusterOf(bindClusterOf(bind.ws)))
 
 	if err = policy.ThrowOnErrors(binding.Problems(&loaded, &set)); err != nil {
 		return loaded, set, fmt.Errorf("resolve bindings: %w", err)
@@ -333,9 +333,75 @@ func bindValidate(ctx context.Context, app *Context, opts *bindOptions) (int, er
 	return validateBindings(ctx, app, opts)
 }
 
-func validateBindings(ctx context.Context, app *Context, opts *bindOptions) (int, error) {
-	bind, err := prepareBind(ctx, app, opts, nil)
+func bindClusterOf(wsp *workspace.Workspace) func(env string) string {
+	return func(env string) string {
+		for _, e := range wsp.Environments {
+			if e.ID == env {
+				return e.Cluster
+			}
+		}
+
+		return ""
+	}
+}
+
+func hasAssuranceBindingSources(wsp *workspace.Workspace) bool {
+	if wsp.Assurance == nil {
+		return false
+	}
+
+	if wsp.Assurance.Rendering != nil {
+		return true
+	}
+
+	return len(wsp.Assurance.Plans) > 0
+}
+
+func appendAssuranceObservedNodes(ctx context.Context, app *Context, bind *bindContext, opts *bindOptions) error {
+	if !hasAssuranceBindingSources(bind.ws) {
+		return nil
+	}
+
+	loadedAssurance, err := conformance.LoadAssurance(ctx, &conformance.CheckOptions{
+		Env:          checkEnv(app),
+		Deps:         checkDeps(app),
+		Architecture: opts.architecture,
+	}, false)
 	if err != nil {
+		return err
+	}
+
+	if loadedAssurance != nil {
+		bind.nodes = append(bind.nodes, conformance.AssuranceObservedNodes(loadedAssurance.Evidence, bind.nodes)...)
+	}
+
+	return nil
+}
+
+func reportUnboundWarnings(app *Context, summary *bindValidateSummary, warnings []diag.Diagnostic, show bool) {
+	if !show {
+		return
+	}
+
+	summary.Warnings = warnings
+
+	for _, warning := range warnings {
+		app.Err(diag.FormatDiagnostic(warning) + "\n")
+	}
+}
+
+func validateBindings(ctx context.Context, app *Context, opts *bindOptions) (int, error) {
+	strategies := map[string]bool{
+		discover.StrategyDeployment: true,
+		discover.StrategyRoute:      true,
+	}
+
+	bind, err := prepareBind(ctx, app, opts, strategies)
+	if err != nil {
+		return diag.Internal, err
+	}
+
+	if err := appendAssuranceObservedNodes(ctx, app, bind, opts); err != nil {
 		return diag.Internal, err
 	}
 
@@ -350,13 +416,7 @@ func validateBindings(ctx context.Context, app *Context, opts *bindOptions) (int
 		ObservedNodes: len(bind.nodes), BoundNodes: len(set.ByObserved), UnboundFiles: len(warnings), Warnings: []diag.Diagnostic{},
 	}
 
-	if opts.showUnbound {
-		summary.Warnings = warnings
-
-		for _, d := range warnings {
-			app.Err(diag.FormatDiagnostic(d) + "\n")
-		}
-	}
+	reportUnboundWarnings(app, &summary, warnings, opts.showUnbound)
 
 	if writeErr := writeBindSummary(app, &summary); writeErr != nil {
 		return diag.Internal, writeErr

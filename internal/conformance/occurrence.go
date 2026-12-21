@@ -131,7 +131,7 @@ func decidesFact(class OccurrenceClass) bool {
 var workloadKinds = []string{"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob", "Pod"}
 
 func isWorkload(n *observation.ObservedNode) bool {
-	return n.Label == "Resource" && slices.Contains(workloadKinds, observation.ResourceKindOf(n))
+	return n.Label == labelResource && slices.Contains(workloadKinds, observation.ResourceKindOf(n))
 }
 
 // obligationRun is the evaluation of one obligation.
@@ -263,9 +263,17 @@ func nextActionFor(reason UnknownReason) string {
 
 func (r *obligationRun) add(occ OccurrenceResult) { r.out = append(r.out, occ) } //nolint:gocritic // the results are built as values and kept in a slice of values.
 
+// occurrenceOutcome holds the classification, verdict, reason, and detail of a fact result.
+type occurrenceOutcome struct {
+	class  OccurrenceClass
+	result RuleVerdict
+	reason UnknownReason
+	detail string
+}
+
 // occurrenceOf makes a result for one fact. anchor is the observed entity of the subject.
-func (r *obligationRun) occurrenceOf(anchor string, bound *BoundEdge, class OccurrenceClass, result RuleVerdict, reason UnknownReason, detail string) OccurrenceResult {
-	occ := r.entity(class, result, reason, detail)
+func (r *obligationRun) occurrenceOf(anchor string, bound *BoundEdge, outcome occurrenceOutcome) OccurrenceResult {
+	occ := r.entity(outcome.class, outcome.result, outcome.reason, outcome.detail)
 	loc := edgeLocation(bound)
 	occ.Bound, occ.Anchor = bound, anchor
 	occ.Key = observation.EdgeKeyOf(bound.Edge).String()

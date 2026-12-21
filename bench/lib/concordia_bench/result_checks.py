@@ -13,12 +13,13 @@ from .runner import CheckRun
 from .workspace_checks import _untracked_problems
 
 
-def check_options(check: dict) -> CheckRun:
+def check_options(check: dict, index_check: str | None = None) -> CheckRun:
     return CheckRun(
         offline=check.get("offline", False),
         index=check.get("index", True),
         args=tuple(str(a) for a in check.get("args") or ()),
         env=check.get("env"),
+        index_check=index_check,
     )
 
 
@@ -110,7 +111,7 @@ def _missing_results_problems(doc: dict, done, check: dict) -> list[str]:
 
 def results(ctx, check):
     with prepared(ctx, check):
-        done, doc = ctx.concordia_run(check_options(check))
+        done, doc = ctx.concordia_run(check_options(check, index_check=check.get("id")))
     problems = _missing_results_problems(doc, done, check) + expectation_problems(doc, done, check)
     return result(problems, f"results as expected (exit {done.exit})", findings.summarize(doc))
 

@@ -292,8 +292,10 @@ func (a *accessAsk) rendered(pairs [][2]string) []ExternalOutcome {
 	}
 
 	if !a.model.usable() {
-		return a.unknownAll(pairs, unknownCause{ReasonRenderedEvidenceMissing,
-			fmt.Sprintf("environment %s has no rendered resources (assurance.rendering.sources)", a.model.environment)})
+		return a.unknownAll(pairs, unknownCause{
+			ReasonRenderedEvidenceMissing,
+			fmt.Sprintf("environment %s has no rendered resources (assurance.rendering.sources)", a.model.environment),
+		})
 	}
 
 	if a.kind == workspace.EvaluatorRBAC {

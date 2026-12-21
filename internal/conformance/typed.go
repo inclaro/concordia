@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/inclaro/concordia/internal/canonjson"
+	"github.com/inclaro/concordia/internal/conformance/core"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/exceptions"
 	"github.com/inclaro/concordia/internal/intent"
@@ -155,17 +156,24 @@ func applyPrecedenceReport(results []ObligationResult, report policy.ConflictRep
 		index[results[i].ID] = i
 	}
 
-	for _, loss := range report.Losses {
+	applyPrecedenceLosses(results, index, report.Losses)
+	applyPrecedenceConflicts(results, index, report.Conflicts)
+}
+
+func applyPrecedenceLosses(results []ObligationResult, index map[string]int, losses []policy.Loss) {
+	for _, loss := range losses {
 		if i, ok := index[loss.ObligationID]; ok {
 			results[i].SupersededBy = append(results[i].SupersededBy, loss.By)
 		}
 	}
+}
 
-	for i := range report.Conflicts {
-		c := &report.Conflicts[i]
-		text := conflictText([]policy.Conflict{*c})
+func applyPrecedenceConflicts(results []ObligationResult, index map[string]int, conflicts []policy.Conflict) {
+	for i := range conflicts {
+		conflict := &conflicts[i]
+		text := conflictText([]policy.Conflict{*conflict})
 
-		for _, id := range []string{c.AffirmativeObligation, c.NegativeObligation} {
+		for _, id := range []string{conflict.AffirmativeObligation, conflict.NegativeObligation} {
 			if j, ok := index[id]; ok && results[j].Verdict != VerdictError {
 				results[j].Verdict, results[j].Reason, results[j].Detail = VerdictError, "", diag.New(diag.POL017, diag.Detail(text)).Message
 			}
@@ -317,11 +325,19 @@ func (t *typedEvaluation) findings(plan *policy.RulePlan, res *ObligationResult,
 		}
 	}
 
-	if res.Verdict == VerdictUnknown && !gap && plan.EvidenceRequirements.OnUnknown != policy.UnknownIgnore {
+	if needsUnknownFinding(plan, res, gap) {
 		out = append(out, unknownFinding(plan, res, nodesByID))
 	}
 
 	return out
+}
+
+func needsUnknownFinding(plan *policy.RulePlan, res *ObligationResult, hasGap bool) bool {
+	if res.Verdict != VerdictUnknown || hasGap {
+		return false
+	}
+
+	return plan.EvidenceRequirements.OnUnknown != policy.UnknownIgnore
 }
 
 // isDecisiveViolation says whether the occurrence result is a violation that decides the verdict.
@@ -358,13 +374,16 @@ func unknownFinding(plan *policy.RulePlan, res *ObligationResult, nodesByID map[
 		}
 	}
 
-	finding.Fingerprint = TypedFingerprint(&TypedParts{
+	tp := TypedParts{
 		Parts: Parts{
 			RuleID: plan.RuleID, SourceArchitectureID: res.Subject, TargetArchitectureID: target,
 			CanonicalEdgeKind: "unknown:" + string(res.Reason) + ":" + string(res.Relation.Kind),
 		},
 		Environment: res.Environment,
-	})
+	}
+
+	finding.Fingerprint = TypedFingerprint(&tp)
+	finding.LegacyFingerprints = []string{LegacyTypedFingerprint(&tp)}
 
 	return finding
 }
@@ -404,7 +423,9 @@ func typedFinding(plan *policy.RulePlan, res *ObligationResult, occ *OccurrenceR
 		parts.NormalizedRepositoryPath = occ.Location.Path
 	}
 
-	finding.Fingerprint = TypedFingerprint(&TypedParts{Parts: parts, Environment: res.Environment, Occurrence: occ.Occurrence})
+	tp := TypedParts{Parts: parts, Environment: res.Environment, Occurrence: occ.Occurrence}
+	finding.Fingerprint = TypedFingerprint(&tp)
+	finding.LegacyFingerprints = []string{LegacyTypedFingerprint(&tp)}
 	finding.Expected = obligationExpected(res)
 	finding.Observed = occurrenceObserved(occ)
 
@@ -522,4 +543,14 @@ func isNewRelatedLocation(kept *Finding, loc *Location) bool {
 	}
 
 	return !slices.Contains(kept.RelatedLocations, *loc)
+}
+
+// PartialFingerprint computes the partial fallback fingerprint of a finding.
+func PartialFingerprint(parts Parts, environment, obligationID string) string { //nolint:gocritic // mirrors Fingerprint.
+	return core.PartialFingerprint(parts, environment, obligationID)
+}
+
+// TypedPartialFingerprint computes the partial fallback fingerprint of a typed finding.
+func TypedPartialFingerprint(parts Parts, environment, obligationID, occurrence string) string { //nolint:gocritic // mirrors PartialFingerprint.
+	return core.TypedPartialFingerprint(parts, environment, obligationID, occurrence)
 }

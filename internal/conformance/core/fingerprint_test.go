@@ -197,3 +197,139 @@ func TestFingerprintUsesSemanticKind(t *testing.T) {
 		t.Fatal("two semantic kinds give one fingerprint")
 	}
 }
+
+func TestPartialFingerprintSurvivesQualificationPrefixShift(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		srcBefore string
+		dstBefore string
+		srcAfter  string
+		dstAfter  string
+	}{
+		{
+			name:      "dot-separated",
+			srcBefore: "billing.Invoice",
+			dstBefore: "store.Save",
+			srcAfter:  "repo.services.billing.Invoice",
+			dstAfter:  "repo.services.store.Save",
+		},
+		{
+			name:      "rust-colons",
+			srcBefore: "billing::Invoice",
+			dstBefore: "nu_engine::Value",
+			srcAfter:  "crates::billing::Invoice",
+			dstAfter:  "ws::nu_engine::Value",
+		},
+		{
+			name:      "slash-separated",
+			srcBefore: "apps/Deployment/prod/api",
+			dstBefore: "registry.example.com/shop/image",
+			srcAfter:  "k8s::apps/Deployment/cluster-a/api",
+			dstAfter:  "mirror.internal/team/image",
+		},
+		{
+			name:      "single-colon",
+			srcBefore: "svc:Handle",
+			dstBefore: "db:Query",
+			srcAfter:  "http:Handle",
+			dstAfter:  "pg:Query",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			before := core.Parts{
+				RuleID:                   "CO-BND-001",
+				SourceArchitectureID:     "billing",
+				TargetArchitectureID:     "fulfillment",
+				CanonicalEdgeKind:        "imports",
+				SourceQualifiedName:      tc.srcBefore,
+				TargetQualifiedName:      tc.dstBefore,
+				NormalizedRepositoryPath: "services/billing/src/invoice.rs",
+			}
+			after := before
+			after.SourceQualifiedName = tc.srcAfter
+			after.TargetQualifiedName = tc.dstAfter
+
+			fpBefore := core.PartialFingerprint(before, "prod", "ob-1")
+			fpAfter := core.PartialFingerprint(after, "prod", "ob-1")
+
+			if fpBefore != fpAfter {
+				t.Fatalf("expected qualification-prefix shift to preserve partial fingerprint: %s vs %s", fpBefore, fpAfter)
+			}
+		})
+	}
+}
+
+func TestPartialFingerprintSeparatesDifferentLeafSymbolsInSameFile(t *testing.T) {
+	t.Parallel()
+
+	base := core.Parts{
+		RuleID:                   "CO-BND-001",
+		SourceArchitectureID:     "billing",
+		TargetArchitectureID:     "fulfillment",
+		CanonicalEdgeKind:        "imports",
+		SourceQualifiedName:      "billing.Invoice",
+		TargetQualifiedName:      "store.Save",
+		NormalizedRepositoryPath: "services/billing/src/invoice.ts",
+	}
+
+	diffSource := base
+	diffSource.SourceQualifiedName = "billing.Refund"
+
+	diffTarget := base
+	diffTarget.TargetQualifiedName = "store.Delete"
+
+	fpBase := core.PartialFingerprint(base, "", "")
+	if fpSrc := core.PartialFingerprint(diffSource, "", ""); fpSrc == fpBase {
+		t.Fatalf("different source symbols in same file collided: %s", fpBase)
+	}
+
+	if fpDst := core.PartialFingerprint(diffTarget, "", ""); fpDst == fpBase {
+		t.Fatalf("different target symbols in same file collided: %s", fpBase)
+	}
+}
+
+func TestTypedPartialFingerprintSeparatesOccurrences(t *testing.T) {
+	t.Parallel()
+
+	parts := core.Parts{
+		RuleID:                   "CO-POL-020",
+		SourceArchitectureID:     "api",
+		TargetArchitectureID:     "image",
+		CanonicalEdgeKind:        "uses-image",
+		SourceQualifiedName:      "k8s::apps/Deployment/prod/api",
+		TargetQualifiedName:      "registry.example.com/shop/api",
+		NormalizedRepositoryPath: "k8s/prod/deployment.yaml",
+	}
+
+	untyped := core.PartialFingerprint(parts, "prod", "ob-1")
+
+	emptyOcc := core.TypedPartialFingerprint(parts, "prod", "ob-1", "")
+	if emptyOcc != untyped {
+		t.Fatalf("empty occurrence must match PartialFingerprint: %s vs %s", emptyOcc, untyped)
+	}
+
+	occAPI := core.TypedPartialFingerprint(parts, "prod", "ob-1", "container=api")
+
+	occSidecar := core.TypedPartialFingerprint(parts, "prod", "ob-1", "container=sidecar")
+	if occAPI == occSidecar {
+		t.Fatalf("different occurrences collided: %s", occAPI)
+	}
+
+	if occAPI == untyped {
+		t.Fatalf("non-empty occurrence collided with empty occurrence: %s", occAPI)
+	}
+
+	shifted := parts
+	shifted.SourceQualifiedName = "cluster.k8s.Deployment.api"
+	shifted.TargetQualifiedName = "mirror.example.com/api"
+
+	if got := core.TypedPartialFingerprint(shifted, "prod", "ob-1", "container=api"); got != occAPI {
+		t.Fatalf("qualification-prefix shift changed typed partial fingerprint: %s vs %s", got, occAPI)
+	}
+}

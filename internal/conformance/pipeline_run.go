@@ -167,6 +167,7 @@ func buildRun(input *reportIn) (*Run, error) {
 			CalmSchema: inp.model.SchemaVersion,
 			Cbm: CbmToolchain{
 				ExecutableVersion: state.caps.ExecutableVersion, SHA256: state.conn.SHA256,
+				ProfileMode:   cbmProfileMode(state.conn),
 				AdapterSchema: state.caps.AdapterSchema, Profile: NewCbmProfile(state.caps.Profile),
 			},
 		},
@@ -243,6 +244,26 @@ func optionalRevision(revision string) *string {
 }
 
 // runProjectsOf gives the project records of a multi-project run, or nil for a single project.
+func cbmProfileMode(conn *observation.Connection) string {
+	if conn == nil {
+		return ""
+	}
+
+	if conn.Assessment.Probed {
+		return "probed"
+	}
+
+	if conn.Assessment.Profile == nil {
+		return ""
+	}
+
+	if conn.Executable != "" || conn.SHA256 != "" {
+		return "pinned"
+	}
+
+	return ""
+}
+
 func runProjectsOf(state *frozen) []RunProject {
 	if !state.multi() {
 		return nil

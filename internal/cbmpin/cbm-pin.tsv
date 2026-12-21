@@ -2,14 +2,13 @@
 # Read by the concordia binary (embedded: `concordia cbm install` and `doctor`) and by the mise task tools:cbm.
 # Linux uses the fully static "-portable" build, as the upstream installer does.
 # Regenerate with: mise run cbm:pin <tag>
-# Rows: "version <tag>", "repository <owner/name>", then one row per platform (fields are separated by tabs):
+# Rows: "version <tag>", "repository <owner/name>", then one row per platform:
 # <goos-goarch> <archive> <archive sha256> <binary in archive> <binary sha256>
-# A digest is 64 lower-case hex digits, without a "sha256:" prefix. A malformed file fails `go test ./internal/cbmpin`.
-version	v0.12.1
+version	v0.13.0
 repository	DeusData/codebase-memory-mcp
-linux-amd64	codebase-memory-mcp-linux-amd64-portable.tar.gz	8c3d0341064301e78ecc84cf7348d4e2c6562a0f57448243ea560aaa34de36c1	codebase-memory-mcp	77745491f0a9c346d6da23eed4d92b5feaa31a27a883c9faa4fa9f47c8183705
-linux-arm64	codebase-memory-mcp-linux-arm64-portable.tar.gz	ed0f1f548cd79b121c401c2e9f7841c189a001af26d3768368088c24f6a53533	codebase-memory-mcp	6a64e20e2ca8dc15b4a412e981e5aea60804ed3e952d693ab491c93ccd36ed45
-darwin-amd64	codebase-memory-mcp-darwin-amd64.tar.gz	ca6e64397a8ae80cec898a8205a6aa16750ac798acc05a0c3ed983837944a581	codebase-memory-mcp	f3ba4d7dd462be868eff85f0dccb7375405f58084da800826065df2312b028ab
-darwin-arm64	codebase-memory-mcp-darwin-arm64.tar.gz	9bfcbe38414b47969a3e1d1c1999f5357409387c86fa3d24221b5458267660d2	codebase-memory-mcp	a36cfa1f5d10d8c4762501d63feef082711aae4704b9e8f9066db52779a8601e
-windows-amd64	codebase-memory-mcp-windows-amd64.zip	4e4e0f16b45233af5c757a1fcbe3c3b16e9056375b1fbe2ce020b6de75dedcc0	codebase-memory-mcp.exe	39f6a789cd858d7428561ac5afaefb9a47b018dcba0ad6fa41ae71a45e0ed656
-windows-arm64	codebase-memory-mcp-windows-arm64.zip	934ab6bd67a76c6ebd9e110d87b7090ffd629919bedaeddabe5a19175038b063	codebase-memory-mcp.exe	b19816bb88ef3145a0f4b81856665c67a684cc038e06ae696e76960277c67b41
+linux-amd64	codebase-memory-mcp-linux-amd64-portable.tar.gz	1d5faa15a19db9237fc5ccba5820f9c8c097b9e5001e28e99df7af98614c7681	codebase-memory-mcp	5de0b8c9dcf511fe1960c5f42f1b06f3bb9426a3a1beb5e7b3c7bb12567b090e
+linux-arm64	codebase-memory-mcp-linux-arm64-portable.tar.gz	499af48ba7988bb32c5a416bb7eadf1d199224fa9f0f05133d83bb6da300e558	codebase-memory-mcp	3760b10a83dc2a1589f829088da74f2b236f52b864e5fa010c98d6d57f70f4d3
+darwin-amd64	codebase-memory-mcp-darwin-amd64.tar.gz	b09ecd25a5c48c2488372cb499ede085375eb3fd5832b6eb4560051234eab2ca	codebase-memory-mcp	4fb55ff65d71e8393e17c22049cbd723bd112d2340cd3a966d504d80733a5507
+darwin-arm64	codebase-memory-mcp-darwin-arm64.tar.gz	c4ec889c02b6d002173090ac12edd4e4070186b09375650bdf42336be63093ba	codebase-memory-mcp	df8711411e27b5b5c9898f7a4a24e44327e082f333152e6fddb0c6de8265e9a3
+windows-amd64	codebase-memory-mcp-windows-amd64.zip	8b73424bf60e94f74ab8a87476d69f999c6285400ef9e3e42cf391e7ad5f5f1e	codebase-memory-mcp.exe	cff0f3e761b3ac63200447f3673be7f087de87393c0e671978b22efb3ecc68dd
+windows-arm64	codebase-memory-mcp-windows-arm64.zip	5408391ec265530c1bd7c6f50a7f913ab9db9aafdc69ad8a2968c65d20377a27	codebase-memory-mcp.exe	4320f994ab781eebf14816f838be32fdabf5e4780e83ca8deeae7e37aa4b1ab1

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/inclaro/concordia/internal/conformance/core"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/exceptions"
 	"github.com/inclaro/concordia/internal/fsutil"
@@ -33,7 +34,13 @@ type dispositionsIn struct {
 func applyDispositions(input *dispositionsIn) (*disposed, []diag.Diagnostic, error) {
 	ran := ranRuleIDs(input.evaluated.RuleResults)
 	findings := input.evaluated.Findings
-	result := exceptions.ApplyDispositions(findingKeys(findings), input.baseline, input.scoped.applicable(input.waivers), input.when, ran)
+	result := exceptions.ApplyDispositions(&exceptions.DispositionInput{
+		Findings: findingKeys(findings),
+		Baseline: input.baseline,
+		Waivers:  input.scoped.applicable(input.waivers),
+		Now:      input.when,
+		RulesRun: ran,
+	})
 
 	for i := range findings {
 		findings[i].Disposition = result.Assignments[i].Disposition
@@ -79,12 +86,45 @@ func findingKeys(findings []Finding) []exceptions.Key {
 
 	for i := range findings {
 		keys[i] = exceptions.Key{
-			Fingerprint: findings[i].Fingerprint, RuleID: findings[i].RuleID,
-			Subject: findings[i].Subject, Environment: findings[i].Environment, ObligationID: findings[i].ObligationID,
+			Fingerprint: findings[i].Fingerprint, PartialFingerprint: partialFingerprintOf(&findings[i]),
+			RuleID: findings[i].RuleID, Subject: findings[i].Subject, Environment: findings[i].Environment,
+			ObligationID: findings[i].ObligationID, LegacyFingerprints: findings[i].LegacyFingerprints,
 		}
 	}
 
 	return keys
+}
+
+func partialFingerprintOf(finding *Finding) string {
+	edgeKind := string(finding.Kind)
+	if finding.Edge != nil && finding.Edge.Kind != "" {
+		edgeKind = string(finding.Edge.Kind)
+	}
+
+	locPath := ""
+	if finding.Location != nil {
+		locPath = finding.Location.Path
+	}
+
+	srcQN := ""
+	if finding.Source.Observed != nil {
+		srcQN = finding.Source.Observed.QualifiedName
+	}
+
+	dstQN := ""
+	if finding.Target.Observed != nil {
+		dstQN = finding.Target.Observed.QualifiedName
+	}
+
+	return core.TypedPartialFingerprint(Parts{
+		RuleID:                   finding.RuleID,
+		SourceArchitectureID:     finding.Source.ArchitectureID,
+		TargetArchitectureID:     finding.Target.ArchitectureID,
+		CanonicalEdgeKind:        edgeKind,
+		SourceQualifiedName:      srcQN,
+		TargetQualifiedName:      dstQN,
+		NormalizedRepositoryPath: locPath,
+	}, finding.Environment, finding.ObligationID, finding.Occurrence)
 }
 
 // orphanedWaiverIDs keeps the orphaned waivers of the rules that ran.

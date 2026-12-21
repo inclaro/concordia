@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -78,22 +79,22 @@ func (s matchSite) reject(detail string) {
 	s.report(diag.BND002, diag.Detail(detail), s.withSource())
 }
 
-// isRootedPath says whether value starts at the file system root: a leading `/`, a drive letter, or a backslash.
-func isRootedPath(value string) bool {
-	return strings.HasPrefix(value, "/") || driveLetter.MatchString(value) || strings.Contains(value, `\`)
+// hasRootedValue says whether m.Value starts at the file system root: a leading `/`, a drive letter, or a backslash.
+func (m *Match) hasRootedValue() bool {
+	return strings.HasPrefix(m.Value, "/") || driveLetter.MatchString(m.Value) || strings.Contains(m.Value, `\`)
 }
 
-// validSourceRoot says whether value is a relative POSIX glob: no leading `/`,
+// validSourceRoot says whether m.Value is a relative POSIX glob: no leading `/`,
 // no drive letter, no backslash, no `..` segment.
 //
 // A leading `@<name>/` selects the project <name> of the workspace. The second
 // result is the unknown project name, when there is one.
-func validSourceRoot(value string, projects map[string]struct{}) (ok bool, unknown string) {
-	if isRootedPath(value) || slices.Contains(strings.Split(value, "/"), "..") {
+func (m *Match) validSourceRoot(projects map[string]struct{}) (ok bool, unknown string) {
+	if m.hasRootedValue() || slices.Contains(strings.Split(m.Value, "/"), "..") {
 		return false, ""
 	}
 
-	if name, _ := workspace.SplitProjectPath(value); name != "" {
+	if name, _ := workspace.SplitProjectPath(m.Value); name != "" {
 		if _, known := projects[name]; !known {
 			return false, name
 		}
@@ -102,16 +103,44 @@ func validSourceRoot(value string, projects map[string]struct{}) (ok bool, unkno
 	return true, ""
 }
 
+func (m *Match) missingRequiredField() string {
+	for _, name := range deployKinds[m.Kind].required {
+		if m.field(name) == "" {
+			return string(m.Kind) + " match needs '" + name + "'"
+		}
+	}
+
+	return ""
+}
+
+func (m *Match) infraAddressProblem() string {
+	if m.Kind != MatchInfraResource {
+		return ""
+	}
+
+	if !strings.Contains(m.strippedAddress(), "/") {
+		return ""
+	}
+
+	if _, err := observation.ParseObjKey(m.Address); err != nil {
+		return "infraResource address '" + m.Address + "' is not a valid <group>/<Kind>/<namespace>/<name> key (" + err.Error() + "); use '_' for cluster-scoped kinds and '?' for an undeclared namespace"
+	}
+
+	return ""
+}
+
 // deployMatchProblem says what is wrong with a deployed-resource match; it is empty for a valid one.
 func deployMatchProblem(match *Match, scp *scope) string {
-	for _, name := range deployKinds[match.Kind].required {
-		if match.field(name) == "" {
-			return string(match.Kind) + " match needs '" + name + "'"
-		}
+	if detail := match.missingRequiredField(); detail != "" {
+		return detail
 	}
 
 	if match.Value != "" {
 		return string(match.Kind) + " match does not take 'value'"
+	}
+
+	if detail := match.infraAddressProblem(); detail != "" {
+		return detail
 	}
 
 	if match.Environment == "" {
@@ -137,8 +166,8 @@ func deployMatchOf(match *Match, site matchSite) (Match, bool) {
 }
 
 // sourceRootProblem says what is wrong with a sourceRoot value; it is empty for a valid one.
-func sourceRootProblem(value string, projects map[string]struct{}) string {
-	ok, unknown := validSourceRoot(value, projects)
+func (m *Match) sourceRootProblem(projects map[string]struct{}) string {
+	ok, unknown := m.validSourceRoot(projects)
 	if ok {
 		return ""
 	}
@@ -147,26 +176,44 @@ func sourceRootProblem(value string, projects map[string]struct{}) string {
 		return "unknown project '" + unknown + "' in sourceRoot"
 	}
 
-	return "sourceRoot '" + value + "' must be a relative POSIX glob"
+	return "sourceRoot '" + m.Value + "' must be a relative POSIX glob"
 }
 
-// matchProblem says what is wrong with the value of an as-built match; it is empty for a valid one.
-func matchProblem(kind MatchKind, value string, projects map[string]struct{}) string {
-	switch kind {
+func (m *Match) buildTargetProblem() string {
+	if _, _, ok := parseLabel(m.Value); !ok {
+		return "buildTarget '" + m.Value + "' is not a label //path, //path:name or //path/..."
+	}
+
+	return ""
+}
+
+func (m *Match) otelServiceProblem() string {
+	if m.Value == "" {
+		return "otelService must not be empty"
+	}
+
+	return ""
+}
+
+func (m *Match) packageProblem() string {
+	if !packagePattern.MatchString(m.Value) {
+		return "package '" + m.Value + "' must end with '..' (for example com.acme.billing..)"
+	}
+
+	return ""
+}
+
+// asBuiltProblem says what is wrong with the value of an as-built match; it is empty for a valid one.
+func (m *Match) asBuiltProblem(projects map[string]struct{}) string {
+	switch m.Kind {
 	case MatchBuildTarget:
-		if _, _, ok := parseLabel(value); !ok {
-			return "buildTarget '" + value + "' is not a label //path, //path:name or //path/..."
-		}
+		return m.buildTargetProblem()
 	case MatchOtelService:
-		if value == "" {
-			return "otelService must not be empty"
-		}
+		return m.otelServiceProblem()
 	case MatchPackage:
-		if !packagePattern.MatchString(value) {
-			return "package '" + value + "' must end with '..' (for example com.acme.billing..)"
-		}
+		return m.packageProblem()
 	case MatchSourceRoot:
-		return sourceRootProblem(value, projects)
+		return m.sourceRootProblem(projects)
 	case MatchQualifiedName, MatchWorkload, MatchImage, MatchRoute, MatchInfraResource, MatchComposeService:
 	}
 
@@ -176,13 +223,14 @@ func matchProblem(kind MatchKind, value string, projects map[string]struct{}) st
 // matchOf turns one `match.any` item into a Match. A bad item adds a
 // diagnostic and gives false.
 func matchOf(kind, value string, site matchSite) (Match, bool) {
-	if detail := matchProblem(MatchKind(kind), value, site.scp.projects); detail != "" {
+	candidate := Match{Kind: MatchKind(kind), Value: value}
+	if detail := candidate.asBuiltProblem(site.scp.projects); detail != "" {
 		site.reject(detail)
 
 		return Match{}, false
 	}
 
-	return Match{Kind: MatchKind(kind), Value: value}, true
+	return candidate, true
 }
 
 // itemMatch turns one raw `match.any` item into a Match. The item is either
@@ -212,4 +260,30 @@ func structuredMatch(kind MatchKind, item map[string]string) *Match {
 		Name: item[fieldName], Repository: item[fieldRepository], Digest: item[fieldDigest],
 		Address: item[fieldAddress], File: item[fieldFile], Service: item[fieldService], Value: item["value"],
 	}
+}
+
+// strippedAddress removes bracketed Terraform for_each/count index keys
+// (e.g. `["images/logo.png"]`) so slashes inside Terraform map keys are not
+// misclassified as Kubernetes `<group>/<Kind>/<namespace>/<name>` object keys.
+func (m *Match) strippedAddress() string {
+	var out strings.Builder
+
+	depth := 0
+
+	for i := range len(m.Address) {
+		switch m.Address[i] {
+		case '[':
+			depth++
+		case ']':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 {
+				out.WriteByte(m.Address[i])
+			}
+		}
+	}
+
+	return out.String()
 }

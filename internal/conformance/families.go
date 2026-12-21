@@ -131,24 +131,29 @@ func (r *planRun) forbiddenEdgeCandidates(allow *boundaryAllow, bound *BoundEdge
 	var out []candidate
 
 	for _, pair := range edgePairs(bound) {
-		src, dst := pair[0], pair[1]
-		if !r.isForbiddenPair(allow, src, dst) {
+		if !r.isForbiddenPair(allow, pair) {
 			continue
 		}
 
-		out = append(out, r.edgeCandidate(KindForbiddenDependency, src, dst, bound, fmt.Sprintf("forbidden dependency %s -> %s", src, dst)))
+		out = append(out, r.edgeCandidate(&edgeCandidateSpec{
+			kind:    KindForbiddenDependency,
+			src:     pair[0],
+			dst:     pair[1],
+			bound:   bound,
+			message: fmt.Sprintf("forbidden dependency %s -> %s", pair[0], pair[1]),
+		}))
 	}
 
 	return out
 }
 
-// isForbiddenPair says whether src is a subject, dst is a target, and the allow clause allows dst nowhere.
-func (r *planRun) isForbiddenPair(allow *boundaryAllow, src, dst string) bool {
-	if !hasKey(r.subjects, src) || !hasKey(r.targets, dst) {
+// isForbiddenPair says whether pair[0] is a subject, pair[1] is a target, and the allow clause allows pair[1] nowhere.
+func (r *planRun) isForbiddenPair(allow *boundaryAllow, pair [2]string) bool {
+	if !hasKey(r.subjects, pair[0]) || !hasKey(r.targets, pair[1]) {
 		return false
 	}
 
-	return !allow.allowsTarget(dst, r.nodesByID[dst])
+	return !allow.allowsTarget(pair[1], r.nodesByID[pair[1]])
 }
 
 func hasKey(set map[string]struct{}, key string) bool {
@@ -173,12 +178,12 @@ func layerIndex(layers [][]string) map[string]int {
 }
 
 // edgePairCandidates makes the candidate that pick gives for each bound edge pair of CALM IDs.
-func (r *planRun) edgePairCandidates(pick func(src, dst string, bound *BoundEdge) (candidate, bool)) []candidate {
+func (r *planRun) edgePairCandidates(pick func(pair [2]string, bound *BoundEdge) (candidate, bool)) []candidate {
 	var out []candidate
 
 	for _, bound := range r.bound {
 		for _, pair := range edgePairs(bound) {
-			if c, ok := pick(pair[0], pair[1], bound); ok {
+			if c, ok := pick(pair, bound); ok {
 				out = append(out, c)
 			}
 		}
@@ -190,36 +195,51 @@ func (r *planRun) edgePairCandidates(pick func(src, dst string, bound *BoundEdge
 func (r *planRun) layer() []candidate {
 	layerOf := layerIndex(r.plan.Layers)
 
-	return r.edgePairCandidates(func(src, dst string, bound *BoundEdge) (candidate, bool) {
-		i, okSrc := layerOf[src]
-		j, okDst := layerOf[dst]
+	return r.edgePairCandidates(func(pair [2]string, bound *BoundEdge) (candidate, bool) {
+		srcLayer, okSrc := layerOf[pair[0]]
+		dstLayer, okDst := layerOf[pair[1]]
 
-		if !okSrc || !okDst || j >= i {
+		if !okSrc || !okDst {
 			return candidate{}, false
 		}
 
-		return r.edgeCandidate(KindLayerViolation, src, dst, bound,
-			fmt.Sprintf("layer violation: %s (layer %d) depends on %s (layer %d)", src, i, dst, j)), true
+		if dstLayer >= srcLayer {
+			return candidate{}, false
+		}
+
+		return r.edgeCandidate(&edgeCandidateSpec{
+			kind:    KindLayerViolation,
+			src:     pair[0],
+			dst:     pair[1],
+			bound:   bound,
+			message: fmt.Sprintf("layer violation: %s (layer %d) depends on %s (layer %d)", pair[0], srcLayer, pair[1], dstLayer),
+		}), true
 	})
 }
 
 func (r *planRun) declaredOnly() []candidate {
 	permitting := permittingRelationships(r.input.Model)
 
-	return r.edgePairCandidates(func(src, dst string, bound *BoundEdge) (candidate, bool) {
-		if !hasKey(r.subjects, src) || !hasKey(r.subjects, dst) {
+	return r.edgePairCandidates(func(pair [2]string, bound *BoundEdge) (candidate, bool) {
+		if !hasKey(r.subjects, pair[0]) || !hasKey(r.subjects, pair[1]) {
 			return candidate{}, false
 		}
 
-		return r.declaredOnlyCandidate(permitting[pairKey(src, dst)], src, dst, bound)
+		return r.declaredOnlyCandidate(permitting[pairKey(pair[0], pair[1])], pair, bound)
 	})
 }
 
 // declaredOnlyCandidate judges one edge pair against the relationships that permit it. An edge of an
 // allowed kind with too little confidence is sub-threshold evidence, not a finding.
-func (r *planRun) declaredOnlyCandidate(rels []*intent.RelationshipDeclaration, src, dst string, bound *BoundEdge) (candidate, bool) {
+func (r *planRun) declaredOnlyCandidate(rels []*intent.RelationshipDeclaration, pair [2]string, bound *BoundEdge) (candidate, bool) {
 	if len(rels) == 0 {
-		return r.edgeCandidate(KindUndeclared, src, dst, bound, fmt.Sprintf("undeclared dependency %s -> %s", src, dst)), true
+		return r.edgeCandidate(&edgeCandidateSpec{
+			kind:    KindUndeclared,
+			src:     pair[0],
+			dst:     pair[1],
+			bound:   bound,
+			message: fmt.Sprintf("undeclared dependency %s -> %s", pair[0], pair[1]),
+		}), true
 	}
 
 	if slices.ContainsFunc(rels, func(x *intent.RelationshipDeclaration) bool {
@@ -234,8 +254,13 @@ func (r *planRun) declaredOnlyCandidate(rels []*intent.RelationshipDeclaration, 
 		return candidate{}, false
 	}
 
-	return r.edgeCandidate(KindContradiction, src, dst, bound,
-		fmt.Sprintf("edge kind %s not allowed by declared relationship %s", bound.Edge.Kind, rels[0].ID)), true
+	return r.edgeCandidate(&edgeCandidateSpec{
+		kind:    KindContradiction,
+		src:     pair[0],
+		dst:     pair[1],
+		bound:   bound,
+		message: fmt.Sprintf("edge kind %s not allowed by declared relationship %s", bound.Edge.Kind, rels[0].ID),
+	}), true
 }
 
 // observedQualifies says whether an observed edge satisfies a required relationship toward target.
@@ -350,10 +375,11 @@ func (r *planRun) unobservedCandidate(rel *intent.RelationshipDeclaration, targe
 	model := r.input.Model
 
 	return candidate{
-		fingerprint: UnobservedFingerprint(r.plan.RuleID, rel.Source, []string{target}, rel.ID),
-		kind:        KindUnobserved,
-		sourceID:    rel.Source,
-		targetID:    target,
+		fingerprint:        UnobservedFingerprint(r.plan.RuleID, rel.Source, []string{target}, rel.ID),
+		legacyFingerprints: []string{LegacyUnobservedFingerprint(r.plan.RuleID, rel.Source, []string{target}, rel.ID)},
+		kind:               KindUnobserved,
+		sourceID:           rel.Source,
+		targetID:           target,
 		message: fmt.Sprintf("declared relationship %s (%s -> %s) is not observed (%s#%s)",
 			rel.ID, rel.Source, target, model.SourceURI, rel.Pointer),
 		evidencePath: []EvidenceStep{},
@@ -361,9 +387,9 @@ func (r *planRun) unobservedCandidate(rel *intent.RelationshipDeclaration, targe
 	}
 }
 
-// fingerprintFor gives the fingerprint of the parts after the aggregation of the rule has
-// cleared the parts that it groups over.
-func (r *planRun) fingerprintFor(parts Parts) string { //nolint:gocritic // Parts is a small value type.
+// fingerprintsFor gives the current (/3) and legacy (/2) fingerprints of the parts
+// after the aggregation of the rule has cleared the parts that it groups over.
+func (r *planRun) fingerprintsFor(parts Parts) (fp string, legacy []string) { //nolint:gocritic // Parts is a small value type.
 	switch r.plan.Aggregation {
 	case policy.AggregationFile:
 		parts.CanonicalEdgeKind, parts.SourceQualifiedName, parts.TargetQualifiedName = "", "", ""
@@ -373,29 +399,39 @@ func (r *planRun) fingerprintFor(parts Parts) string { //nolint:gocritic // Part
 		parts.CanonicalEdgeKind, parts.SourceQualifiedName, parts.TargetQualifiedName, parts.NormalizedRepositoryPath = "", "", "", ""
 	}
 
-	return Fingerprint(parts)
+	return Fingerprint(parts), []string{LegacyFingerprint(parts)}
 }
 
-func (r *planRun) edgeCandidate(kind FindingKind, src, dst string, bound *BoundEdge, message string) candidate {
-	loc := edgeLocation(bound)
+type edgeCandidateSpec struct {
+	bound   *BoundEdge
+	kind    FindingKind
+	src     string
+	dst     string
+	message string
+}
+
+func (r *planRun) edgeCandidate(spec *edgeCandidateSpec) candidate {
+	loc := edgeLocation(spec.bound)
+	fingerprint, legacy := r.fingerprintsFor(Parts{
+		RuleID:                   r.plan.RuleID,
+		SourceArchitectureID:     spec.src,
+		TargetArchitectureID:     spec.dst,
+		CanonicalEdgeKind:        string(spec.bound.Edge.Kind),
+		SourceQualifiedName:      spec.bound.From.QualifiedName,
+		TargetQualifiedName:      spec.bound.To.QualifiedName,
+		NormalizedRepositoryPath: spec.bound.From.FilePath,
+	})
 
 	return candidate{
-		fingerprint: r.fingerprintFor(Parts{
-			RuleID:                   r.plan.RuleID,
-			SourceArchitectureID:     src,
-			TargetArchitectureID:     dst,
-			CanonicalEdgeKind:        string(bound.Edge.Kind),
-			SourceQualifiedName:      bound.From.QualifiedName,
-			TargetQualifiedName:      bound.To.QualifiedName,
-			NormalizedRepositoryPath: bound.From.FilePath,
-		}),
-		kind:         kind,
-		sourceID:     src,
-		targetID:     dst,
-		message:      message,
-		edge:         bound,
-		evidencePath: edgeSteps(bound),
-		location:     &loc,
+		fingerprint:        fingerprint,
+		legacyFingerprints: legacy,
+		kind:               spec.kind,
+		sourceID:           spec.src,
+		targetID:           spec.dst,
+		message:            spec.message,
+		edge:               spec.bound,
+		evidencePath:       edgeSteps(spec.bound),
+		location:           &loc,
 	}
 }
 
@@ -476,18 +512,19 @@ func ownerOf(plan *policy.RulePlan, sourceID string, nodesByID map[string]*inten
 func buildFinding(plan *policy.RulePlan, fingerprint string, group []*candidate, nodesByID map[string]*intent.NodeDeclaration) Finding {
 	main := group[0]
 	finding := Finding{
-		Fingerprint:      fingerprint,
-		RuleID:           plan.RuleID,
-		Severity:         plan.Severity,
-		Kind:             main.kind,
-		Message:          main.message,
-		Source:           Endpoint{ArchitectureID: main.sourceID},
-		Target:           Endpoint{ArchitectureID: main.targetID},
-		EvidencePath:     main.evidencePath,
-		Location:         main.location,
-		RelatedLocations: relatedLocations(group),
-		Owner:            ownerOf(plan, main.sourceID, nodesByID),
-		Disposition:      "active",
+		Fingerprint:        fingerprint,
+		LegacyFingerprints: collectGroupLegacyFingerprints(group),
+		RuleID:             plan.RuleID,
+		Severity:           plan.Severity,
+		Kind:               main.kind,
+		Message:            main.message,
+		Source:             Endpoint{ArchitectureID: main.sourceID},
+		Target:             Endpoint{ArchitectureID: main.targetID},
+		EvidencePath:       main.evidencePath,
+		Location:           main.location,
+		RelatedLocations:   relatedLocations(group),
+		Owner:              ownerOf(plan, main.sourceID, nodesByID),
+		Disposition:        "active",
 	}
 
 	if main.edge != nil {
@@ -501,4 +538,18 @@ func buildFinding(plan *policy.RulePlan, fingerprint string, group []*candidate,
 	}
 
 	return finding
+}
+
+func collectGroupLegacyFingerprints(group []*candidate) []string {
+	var out []string
+
+	for _, c := range group {
+		for _, fp := range c.legacyFingerprints {
+			if fp != "" && !slices.Contains(out, fp) {
+				out = append(out, fp)
+			}
+		}
+	}
+
+	return out
 }

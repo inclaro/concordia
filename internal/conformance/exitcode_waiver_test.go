@@ -22,7 +22,7 @@ func dispose(out *conformance.EvaluateOutput, waivers []exceptions.Waiver, now t
 		keys[i] = exceptions.Key{Fingerprint: f.Fingerprint, RuleID: f.RuleID, Subject: f.Subject, Environment: f.Environment, ObligationID: f.ObligationID}
 	}
 
-	result := exceptions.ApplyDispositions(keys, nil, waivers, now, nil)
+	result := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: keys, Waivers: waivers, Now: now})
 
 	for i := range out.Findings {
 		out.Findings[i].Disposition = result.Assignments[i].Disposition

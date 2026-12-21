@@ -225,7 +225,7 @@ var entries = []Entry{
 	{Code: BND001, Severity: SeverityError, ExitCode: InvalidInput, Message: "binding refers to an unknown CALM ID: {id}"},
 	{Code: BND002, Severity: SeverityError, ExitCode: InvalidInput, Message: "binding selector not valid: {detail}"},
 	{Code: BND003, Severity: SeverityError, ExitCode: InvalidInput, Message: "ambiguous exclusive binding: {detail}"},
-	{Code: BND004, Severity: SeverityError, ExitCode: InvalidInput, Message: "required binding matched zero entities: {id}"},
+	{Code: BND004, Severity: SeverityError, ExitCode: InvalidInput, Message: "required binding matched zero entities: {id}", Suggestion: "check the selector path, name, and environment, or set `required: false` if the target does not exist yet or is only produced by an unrendered template"},
 	{Code: BND005, Severity: SeverityWarning, ExitCode: NoExit, Message: "observed entity has no binding: {path}"},
 	{Code: BND006, Severity: SeverityError, ExitCode: InvalidInput, Message: "duplicate binding ID: {id}"},
 	{Code: BND008, Severity: SeverityError, ExitCode: InvalidInput, Message: "binding with cardinality one matched more than one entity: {detail}"},

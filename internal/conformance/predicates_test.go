@@ -391,6 +391,20 @@ func TestDenyPathCountsASubThresholdPath(t *testing.T) {
 	}
 }
 
+func TestPrunedExternalHomonymEdgeDoesNotTriggerSubThresholdOrViolation(t *testing.T) {
+	t.Parallel()
+
+	pruned := edgeOf(inv, store, observation.KindImports, observation.ConfidenceHeuristic, 10)
+	pruned.Properties = map[string]string{observation.PropertyPruned: "external-java-package-homonym"}
+
+	r, findings := evaluateOne(t, &scenario{edges: []*observation.EvidenceEdge{pruned}, plans: []policy.RulePlan{denyPathPlan(2)}})
+	wantPass(t, r, findings)
+
+	if r.Coverage.SubThresholdEvidence != 0 || slices.Contains(reasonCodes(r), "CO-CON-023") {
+		t.Fatalf("pruned edge should not trigger sub-threshold unknown; verdict=%s reasons=%v coverage=%+v", r.Verdict, reasonCodes(r), r.Coverage)
+	}
+}
+
 func TestDenyPathIsNotApplicableWithoutTargets(t *testing.T) {
 	t.Parallel()
 

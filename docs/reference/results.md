@@ -758,7 +758,7 @@ A fingerprint is `sha256:` followed by the SHA-256 of a version tag and these se
 6. target qualified name
 7. normalized repository path of the source file (POSIX)
 
-The version tag is the first hashed input. For a finding of a typed obligation, the hash uses another version tag and two more inputs after the seven: the environment and the occurrence discriminator (empty when the obligation has none). Line and column numbers are never inputs. Three special forms exist:
+The version tag is the first hashed input (`concordia-fingerprint/3`; `concordia-fingerprint/3+typed` for typed obligations, with binding-gap occurrences encoded deterministically without provider numeric node IDs). Baselines and finding waivers written under `concordia-fingerprint/2` / `concordia-fingerprint/2+typed` keep matching automatically after the upgrade without becoming active or resolved; run `concordia baseline update --accept` locally to refresh stored entries to `/3` with `partialFingerprint`. For a finding of a typed obligation, the hash uses the typed version tag and two more inputs after the seven: the environment and the occurrence discriminator (empty when the obligation has none). Three special forms exist:
 
 | Finding kind | Inputs |
 |---|---|

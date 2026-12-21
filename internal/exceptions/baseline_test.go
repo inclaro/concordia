@@ -44,7 +44,7 @@ func TestBaselineRoundTrip(t *testing.T) {
 
 	// Brownfield: the file bytes do not change when dispositions are applied.
 	before := fileHash(t, path)
-	res := exceptions.ApplyDispositions([]exceptions.Key{finding(1), finding(2), finding(3), finding(4)}, &read, nil, time.Now(), nil)
+	res := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{finding(1), finding(2), finding(3), finding(4)}, Baseline: &read, Now: time.Now()})
 
 	if active := activeIndexes(res.Assignments); !slices.Equal(active, []int{3}) {
 		t.Errorf("active findings = %v, want only the 4th", active)

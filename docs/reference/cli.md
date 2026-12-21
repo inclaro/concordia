@@ -114,6 +114,16 @@ The command does not run `codebase-memory-mcp install`. It does not configure th
 
 Set `CONCORDIA_CBM_DOWNLOAD_URL` to an https directory that holds the archives, for a mirror. The archive is still checked against the pinned digests.
 
+## cbm align
+
+Inspects the active `codebase-memory-mcp` daemon (if one is already running for the current OS user) and the executable resolved on `PATH`, comparing both against the pinned CBM build. Locally, when `observation.executable` is not set and `CI` is unset, Concordia automatically reuses a compatible running CBM daemon so it shares the graph index with your AI coding agents instead of colliding on the user daemon socket (`CO-OBS-001`).
+
+```text
+concordia cbm align
+```
+
+Use `concordia cbm align` to confirm which CBM binary is active, whether it matches the pin or runs via live capability probing (`>=0.12.1 <0.14.0`), and how to align your agent MCP config if needed. CBM `0.14.x` and newer pre-1.0 builds are reported as `degraded` and are not probed.
+
 ## model validate
 
 Validates a CALM 1.2 or 1.3 architecture document with its patterns, decorators, and Concordia extensions; or CALM patterns alone; or a CALM timeline. It gives the results of `calm validate` of the CALM CLI: the same modes and the same rules, and each such diagnostic names its CALM CLI rule in `rule`. See [architecture](architecture.md).
@@ -223,6 +233,7 @@ concordia check [options]
 | `--evidence-dir` | dir | none | Write one evidence file for each finding. |
 | `--rollout-report` | path (`--rollout-report=<path>`) | `build/concordia/rollout-report.json` | Write the [rollout report](#rollout-report) as canonical JSON and print a text summary on stderr. Without a value, the default path. A path must be given as `--rollout-report=<path>`. The path is relative to the working directory. The flag changes no result and no exit code. |
 | `--incremental` | none | off | Reuse the review evaluation of an earlier run from the derived cache `.concordia/cache/impact/`, and write it. The result equals the result of a full evaluation; see [incremental evaluation](../explanation/review-currency.md#incremental-evaluation). A damaged cache or a cache of another key is not used: Concordia evaluates in full and reports the note `CO-ASM-010`. Without the flag, `check` reads and writes nothing in the cache directory. |
+| `--auto-index` | flag | off (or `CONCORDIA_AUTO_INDEX=1` locally) | When a local run hits a stale graph (`CO-OBS-008`), automatically run `concordia index` and retry the check once. Disabled in CI (`CI=true`) to preserve frozen-index reproducibility. |
 
 `--format` accepts `pretty` (default), `json`, `junit`, and `sarif`. Any other value gives `CO-WRK-010`.
 

@@ -398,12 +398,14 @@ func externalFinding(
 
 	finding.Expected = cmp.Or(outcome.Expected, externalExpected(plan, outcome))
 	finding.Message = cmp.Or(outcome.Message, fmt.Sprintf("%s (%s): %s", externalSubjectText(plan, outcome), environmentText(outcome.Environment), finding.Observed))
-	finding.Fingerprint = TypedFingerprint(&TypedParts{
+	tp := TypedParts{
 		Parts: Parts{
 			RuleID: plan.RuleID, SourceArchitectureID: outcome.Subject, TargetArchitectureID: outcome.Target, CanonicalEdgeKind: edgeKind,
 		},
 		Environment: outcome.Environment, Occurrence: outcome.Occurrence,
-	})
+	}
+	finding.Fingerprint = TypedFingerprint(&tp)
+	finding.LegacyFingerprints = []string{LegacyTypedFingerprint(&tp)}
 
 	return finding, true
 }

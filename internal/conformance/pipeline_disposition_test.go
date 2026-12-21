@@ -84,9 +84,7 @@ func TestDispositionFullyBaselinedExitsZeroAndResolvedEntryIsListed(t *testing.T
 	run := s.mustCheck(t, func(o *conformance.CheckOptions) { o.Rules = []string{"CO-BND-001"} })
 	sum := run.Summary
 
-	if sum.Active != 0 || sum.Baselined != 1 || sum.ExitCode != 0 {
-		t.Errorf("summary %+v resolved %v", run.Summary, run.Exceptions.ResolvedBaselineEntries)
-	}
+	expectAll(t, "summary %+v", sum, sum.Active == 0, sum.Baselined == 1, sum.ExitCode == 0)
 
 	if len(run.Exceptions.ResolvedBaselineEntries) != 0 {
 		t.Errorf("summary %+v resolved %v", run.Summary, run.Exceptions.ResolvedBaselineEntries)
@@ -166,9 +164,9 @@ func assertWaiverActive(t *testing.T, active *conformance.Run, fingerprint strin
 func assertWaiverExpired(t *testing.T, expired *conformance.Run) {
 	t.Helper()
 
-	f := &expired.Findings[0]
-	if f.Disposition != exceptions.DispositionExpiredWaiver || dispositionRefOf(f) != "WV-1" {
-		t.Errorf("expired: %+v", f)
+	finding := &expired.Findings[0]
+	if finding.Disposition != exceptions.DispositionExpiredWaiver || dispositionRefOf(finding) != "WV-1" {
+		t.Errorf("expired: %+v", finding)
 	}
 
 	sum := expired.Summary
@@ -179,6 +177,12 @@ func assertWaiverExpired(t *testing.T, expired *conformance.Run) {
 	if expired.Exceptions.Waivers[0].State != "expired" {
 		t.Errorf("summary %+v", sum)
 	}
+
+	assertExpiredWaiverMeta(t, expired)
+}
+
+func assertExpiredWaiverMeta(t *testing.T, expired *conformance.Run) {
+	t.Helper()
 
 	if !slices.ContainsFunc(expired.Diagnostics, func(d diagCode) bool { return d.Code == "CO-EXC-006" }) {
 		t.Error("no CO-EXC-006")
@@ -242,5 +246,68 @@ func TestInvalidBaselineStopsBeforeAnyQuery(t *testing.T) {
 
 	if len(s.graph.Queries) != 0 {
 		t.Errorf("queries %v", s.graph.Queries)
+	}
+}
+
+func TestDispositionPartialFallbackSurvivesPrefixShiftButSeparatesSymbols(t *testing.T) {
+	t.Parallel()
+
+	mkGraph := func(srcQN, dstQN string) *testutil.FakeGraph {
+		billing := testutil.FakeNode{
+			ID: "1", Label: "File", QN: srcQN, Path: billingFile,
+		}
+		store := testutil.FakeNode{
+			ID: "2", Label: "File", QN: dstQN, Path: storeFile,
+		}
+		legacy := testutil.FileNode("3", legacyFile)
+
+		return testutil.NewFakeGraph("demo",
+			[]testutil.FakeNode{billing, store, legacy},
+			[]testutil.FakeEdge{{Type: "IMPORTS", From: &billing, To: &store}},
+		)
+	}
+
+	initial := newSetup(t, nil, &setupOpts{graph: mkGraph("billing.Invoice", "fulfillment.Save")}).
+		mustCheck(t, func(o *conformance.CheckOptions) { o.Rules = []string{"CO-BND-001"} })
+	if len(initial.Findings) != 1 {
+		t.Fatalf("expected 1 finding, got %d", len(initial.Findings))
+	}
+
+	f0 := initial.Findings[0]
+	partial := conformance.TypedPartialFingerprint(conformance.Parts{
+		RuleID:                   f0.RuleID,
+		SourceArchitectureID:     f0.Source.ArchitectureID,
+		TargetArchitectureID:     f0.Target.ArchitectureID,
+		CanonicalEdgeKind:        string(f0.Edge.Kind),
+		SourceQualifiedName:      f0.Source.Observed.QualifiedName,
+		TargetQualifiedName:      f0.Target.Observed.QualifiedName,
+		NormalizedRepositoryPath: f0.Location.Path,
+	}, f0.Environment, f0.ObligationID, f0.Occurrence)
+
+	entry := exceptions.BaselineEntry{
+		Fingerprint:        f0.Fingerprint,
+		PartialFingerprint: partial,
+		RuleID:             f0.RuleID,
+		Owner:              "team-billing",
+		Reason:             "Inherited before enforcement",
+		CreatedAt:          "2026-01-01T00:00:00Z",
+	}
+
+	// Qualification-prefix shift on both endpoints preserves leaf symbols, so the baseline matches via partial fallback.
+	shifted := newSetup(t, nil, &setupOpts{graph: mkGraph("repo.services.billing.Invoice", "repo.services.fulfillment.Save")})
+	writeBaseline(t, shifted.dir, nil, entry)
+
+	shiftedRun := shifted.mustCheck(t, func(o *conformance.CheckOptions) { o.Rules = []string{"CO-BND-001"} })
+	if len(shiftedRun.Findings) != 1 || shiftedRun.Findings[0].Disposition != exceptions.DispositionBaselined {
+		t.Fatalf("expected prefix-shifted finding to stay baselined, got %+v", shiftedRun.Findings)
+	}
+
+	// Substituting a different symbol in the same file/pair must NOT match the baseline entry.
+	differentSym := newSetup(t, nil, &setupOpts{graph: mkGraph("repo.services.billing.Refund", "repo.services.fulfillment.Save")})
+	writeBaseline(t, differentSym.dir, nil, entry)
+
+	diffRun := differentSym.mustCheck(t, func(o *conformance.CheckOptions) { o.Rules = []string{"CO-BND-001"} })
+	if len(diffRun.Findings) != 1 || diffRun.Findings[0].Disposition != exceptions.DispositionActive {
+		t.Fatalf("expected different symbol in same file to stay active, got %+v", diffRun.Findings)
 	}
 }

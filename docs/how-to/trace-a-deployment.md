@@ -67,7 +67,7 @@ bindings:
         - {kind: infraResource, environment: production, address: core/Namespace/_/payments}
 ```
 
-A workload, image, or Dockerfile that no binding names stays visible under the unbound workloads of its environment, with its file and line.
+A workload, image, or Dockerfile that no binding names stays visible under the unbound workloads of its environment, with its file and line. For Kubernetes `infraResource` addresses (`<group>/<Kind>/<namespace>/<name>`), use `_` in the namespace position for cluster-scoped kinds (for example `core/Namespace/_/payments` or `rbac.authorization.k8s.io/ClusterRoleBinding/_/admin`) and `?` when a namespaced manifest declares no namespace.
 
 ## Enable the pack
 

@@ -10,6 +10,7 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/quality"
 	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/binding"
+	"github.com/inclaro/concordia/internal/conformance/core"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
@@ -31,6 +32,27 @@ import (
 type AssuranceLoad struct {
 	Workspace *workspace.Workspace
 	Evidence  *evidence.Evidence
+}
+
+// AssuranceObservedNodes returns the planned and rendered-only ObservedNodes
+// produced by assurance evidence, deduplicated against existing observed nodes,
+// so `bind validate` resolves the same required bindings as `check`.
+func AssuranceObservedNodes(ev *evidence.Evidence, existing []observation.ObservedNode) []observation.ObservedNode {
+	if ev == nil {
+		return nil
+	}
+
+	assured := &assuranceEvidence{
+		planNodes:     planNodes(ev.Plans),
+		renderedNodes: renderedResourceNodes(ev.Renders),
+	}
+
+	missing := assured.missingRenderedNodes(existing)
+	out := make([]observation.ObservedNode, 0, len(assured.planNodes)+len(missing))
+	out = append(out, assured.planNodes...)
+	out = append(out, missing...)
+
+	return out
 }
 
 type assuranceLoadIn struct {
@@ -68,21 +90,10 @@ func LoadAssurance(ctx context.Context, opts *CheckOptions, renderTwice bool) (*
 		return nil, err
 	}
 
-	git := chk.newGit(wspace.Root)
-
-	revision, err := git.Revision(ctx)
+	loadCtx, err := buildAssuranceContext(ctx, chk, wspace, opts.Env.Offline)
 	if err != nil {
 		return nil, err
 	}
-
-	dirty, err := git.DirtyFiles(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	dirty = slices.DeleteFunc(dirty, GeneratedPathFilter(wspace))
-
-	loadCtx := assurance.Context{Now: chk.startedAt, Revision: revision, Offline: opts.Env.Offline, DirtyTree: len(dirty) > 0}
 
 	if err := chk.runAssuranceLoad(ctx, &assuranceLoadIn{
 		workspace: wspace, lockPath: inp.lockPath, bindings: inp.bindings.Bindings, loadContext: loadCtx, renderTwice: renderTwice,
@@ -108,6 +119,24 @@ func LoadAssurance(ctx context.Context, opts *CheckOptions, renderTwice bool) (*
 	}
 
 	return result, nil
+}
+
+func buildAssuranceContext(ctx context.Context, chk *inputLoader, wspace *workspace.Workspace, offline bool) (assurance.Context, error) {
+	git := chk.newGit(wspace.Root)
+
+	revision, err := git.Revision(ctx)
+	if err != nil {
+		return assurance.Context{}, err
+	}
+
+	dirty, err := git.DirtyFiles(ctx)
+	if err != nil {
+		return assurance.Context{}, err
+	}
+
+	dirty = slices.DeleteFunc(dirty, GeneratedPathFilter(wspace))
+
+	return assurance.Context{Now: chk.startedAt, Revision: revision, Offline: offline, DirtyTree: len(dirty) > 0}, nil
 }
 
 func loadAssuranceEvidence(ctx context.Context, env *runEnv, input *assuranceLoadIn) (assuranceOut, []diag.Diagnostic, error) {
@@ -179,32 +208,12 @@ func elementIDs(model *intent.ArchitectureModel) map[string]struct{} {
 // loadedContracts is the claim registry narrowed to the contracts whose inputs the workspace declares. A claim whose
 // contract is not loaded is `claim-not-enabled`, so a workspace that declares no plan cannot pass a plan claim.
 func loadedContracts(cfg *workspace.Assurance) *claims.Registry {
-	declared := func(contractID string) bool {
-		switch contractID {
-		case "rendering":
-			// The rendering contract is always loaded with an `assurance` key: an environment with no rendering source is
-			// `rendered-evidence-missing`, not a claim that no contract could enable.
-			return true
-		case "plan":
-			return len(cfg.Plans) > 0
-		case "provenance":
-			return cfg.Provenance != nil || cfg.Records != nil
-		case "verification":
-			return cfg.Verification != nil
-		case "quality":
-			return cfg.Quality != nil
-		default:
-			// An evaluator contract is loaded when an environment enables the evaluator of that kind.
-			return slices.ContainsFunc(cfg.Evaluators, func(e workspace.AssuranceEvaluator) bool { return slices.Contains(e.Kinds, contractID) })
-		}
-	}
-
 	var loaded []claims.Contract
 
 	registered := claims.Default().Contracts()
 	for i := range registered {
 		contract := &registered[i]
-		if declared(contract.ID) {
+		if contractDeclared(cfg, contract.ID) {
 			loaded = append(loaded, *contract)
 		}
 	}
@@ -217,3 +226,25 @@ func loadedContracts(cfg *workspace.Assurance) *claims.Registry {
 
 	return registry
 }
+
+func contractDeclared(cfg *workspace.Assurance, contractID string) bool {
+	switch contractID {
+	case "rendering":
+		// The rendering contract is always loaded with an `assurance` key: an environment with no rendering source is
+		// `rendered-evidence-missing`, not a claim that no contract could enable.
+		return true
+	case "plan":
+		return len(cfg.Plans) > 0
+	case "provenance":
+		return cfg.Provenance != nil || cfg.Records != nil
+	case "verification":
+		return cfg.Verification != nil
+	case "quality":
+		return cfg.Quality != nil
+	default:
+		// An evaluator contract is loaded when an environment enables the evaluator of that kind.
+		return slices.ContainsFunc(cfg.Evaluators, func(e workspace.AssuranceEvaluator) bool { return slices.Contains(e.Kinds, contractID) })
+	}
+}
+
+func isQualityRule(ruleID string) bool { return core.IsQualityRule(ruleID) }

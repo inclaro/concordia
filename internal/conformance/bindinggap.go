@@ -13,11 +13,14 @@ import (
 // NextActionResolveBinding is the next action of a binding gap finding.
 const NextActionResolveBinding = "resolve binding"
 
+// labelResource is the native label of a deployed Kubernetes resource node.
+const labelResource = "Resource"
+
 // deployedLabels are the native labels of the entities that only a deployment
 // binding can map to a CALM element. An unbound code file is normal and only
 // counted; an unbound deployed resource that a rule needs is a gap.
 var deployedLabels = map[string]struct{}{
-	"Resource": {}, observation.LabelImage: {}, "Route": {}, "Chart": {},
+	labelResource: {}, observation.LabelImage: {}, "Route": {}, "Chart": {},
 }
 
 // bindingGaps gives one binding gap finding for each deployed entity that
@@ -37,6 +40,10 @@ func bindingGaps(plan *policy.RulePlan, input *ReconcileInput, kinds map[observa
 	gaps := gapIndex{first: map[string]*BoundEdge{}}
 
 	for _, edge := range input.Evidence.Edges {
+		if isPrunedEdge(edge) {
+			continue
+		}
+
 		if _, ok := kinds[edge.Kind]; !ok {
 			continue
 		}
@@ -67,7 +74,11 @@ func gapEdge(input *ReconcileInput, excluded func(string) bool, edge *observatio
 	from, okFrom := input.Evidence.Nodes[edge.From]
 	dest, okTo := input.Evidence.Nodes[edge.To]
 
-	if !okFrom || !okTo || (from.FilePath != "" && excluded(from.FilePath)) || (dest.FilePath != "" && excluded(dest.FilePath)) {
+	if !okFrom || !okTo {
+		return nil
+	}
+
+	if isNodeExcluded(&from, excluded) || isNodeExcluded(&dest, excluded) {
 		return nil
 	}
 
@@ -77,6 +88,10 @@ func gapEdge(input *ReconcileInput, excluded func(string) bool, edge *observatio
 	}
 }
 
+func isNodeExcluded(node *observation.ObservedNode, excluded func(string) bool) bool {
+	return node.FilePath != "" && excluded(node.FilePath)
+}
+
 // offer records the edge for each endpoint that needs a binding and whose other endpoint is in scope.
 func (g *gapIndex) offer(input *ReconcileInput, scope map[string]struct{}, bound *BoundEdge) {
 	for _, endpoint := range []struct {
@@ -84,7 +99,7 @@ func (g *gapIndex) offer(input *ReconcileInput, scope map[string]struct{}, bound
 		node  *observation.ObservedNode
 		other []string
 	}{{bound.Edge.From, &bound.From, bound.ToIDs}, {bound.Edge.To, &bound.To, bound.FromIDs}} {
-		if !needsBinding(input, endpoint.id, endpoint.node) || !inScope(scope, endpoint.other) {
+		if !needsBinding(input, endpoint.id, endpoint.node, bound.Edge.Kind) || !inScope(scope, endpoint.other) {
 			continue
 		}
 
@@ -100,12 +115,31 @@ func (g *gapIndex) offer(input *ReconcileInput, scope map[string]struct{}, bound
 }
 
 // needsBinding says whether an endpoint is a deployed entity with no CALM ID.
-func needsBinding(input *ReconcileInput, id string, node *observation.ObservedNode) bool {
+// CBM Route nodes (`__route__...`) are exempted on pure code-edge kinds
+// (IMPORTS, CALLS, INHERITS, IMPLEMENTS, CALL_REFERENCE) so Go/TS HTTP handler
+// registration edges do not make code rules permanently `unknown` (D1).
+func needsBinding(input *ReconcileInput, id string, node *observation.ObservedNode, kind observation.CanonicalEdgeKind) bool {
 	if _, deployed := deployedLabels[node.Label]; !deployed || len(input.BindingSet.ByObserved[id]) > 0 {
 		return false
 	}
 
+	if node.Label == "Route" && isPureCodeEdge(kind) {
+		return false
+	}
+
 	return true
+}
+
+var pureCodeEdges = map[observation.CanonicalEdgeKind]bool{
+	observation.KindImports:            true,
+	observation.KindCalls:              true,
+	observation.KindInherits:           true,
+	observation.KindImplements:         true,
+	observation.KindReferencesCallable: true,
+}
+
+func isPureCodeEdge(kind observation.CanonicalEdgeKind) bool {
+	return pureCodeEdges[kind]
 }
 
 // inScope says whether the other endpoint is bound into the rule scope; an empty scope accepts any.
@@ -150,17 +184,36 @@ func gapFinding(plan *policy.RulePlan, endpointID string, bound *BoundEdge) Find
 		Disposition:      exceptions.DispositionActive,
 	}
 
-	finding.Fingerprint = TypedFingerprint(&TypedParts{
+	parts := TypedParts{
 		Parts: Parts{
 			RuleID: plan.RuleID, SourceArchitectureID: finding.Source.ArchitectureID, TargetArchitectureID: finding.Target.ArchitectureID,
 			CanonicalEdgeKind: "binding-gap", SourceQualifiedName: bound.From.QualifiedName, TargetQualifiedName: bound.To.QualifiedName,
 			NormalizedRepositoryPath: loc.Path,
 		},
 		Environment: bound.Edge.Environment,
-		Occurrence:  endpointID,
-	})
+		Occurrence:  stableEndpointOccurrence(node),
+	}
+
+	finding.Fingerprint = TypedFingerprint(&parts)
+	finding.LegacyFingerprints = []string{LegacyTypedFingerprint(&parts)}
+
+	if endpointID != "" && endpointID != parts.Occurrence {
+		legacyIDParts := parts
+		legacyIDParts.Occurrence = endpointID
+		finding.LegacyFingerprints = append(finding.LegacyFingerprints, LegacyTypedFingerprint(&legacyIDParts))
+	}
 
 	return finding
+}
+
+// stableEndpointOccurrence derives a deterministic occurrence discriminator for
+// a binding-gap endpoint without using provider-assigned numeric node IDs (D12).
+func stableEndpointOccurrence(node *observation.ObservedNode) string {
+	if node.ScopedID != "" {
+		return node.ScopedID
+	}
+
+	return node.Label + ":" + node.QualifiedName
 }
 
 func firstOrEmpty(ids []string) string {

@@ -127,7 +127,10 @@ type CbmToolchain struct {
 	ExecutableVersion string `json:"executableVersion"`
 	// SHA256 is `sha256:<hex>` of the CBM executable file that served the run. It is left out when the client has no
 	// executable (a test fake), so a run without it has the toolchain of before.
-	SHA256        string     `json:"sha256,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
+	// ProfileMode records `"pinned"` (exact embedded profile match) or `"probed"`
+	// (compatible floor profile verified live) when running against a real CBM executable.
+	ProfileMode   string     `json:"profileMode,omitempty"`
 	AdapterSchema string     `json:"adapterSchema"`
 	Profile       CbmProfile `json:"profile"`
 }

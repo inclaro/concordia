@@ -17,6 +17,7 @@ func TestRBACEvidenceNamesAreSortedAndUnique(t *testing.T) {
 		t.Fatalf("evidence=%q", got)
 	}
 }
+
 func TestSummarizeDispositionCounts(t *testing.T) {
 	findings := []Finding{{Disposition: exceptions.DispositionActive}, {Disposition: exceptions.DispositionWaived}, {Disposition: exceptions.DispositionActive}, {Disposition: exceptions.DispositionBaselined}, {Disposition: exceptions.DispositionExpiredWaiver}}
 

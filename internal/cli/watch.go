@@ -151,6 +151,18 @@ func liveFindings(run *conformance.Run) map[string]*conformance.Finding {
 	return live
 }
 
+func findingLocation(finding *conformance.Finding) string {
+	if finding.Location == nil {
+		return ""
+	}
+
+	if finding.Location.Line > 0 {
+		return fmt.Sprintf("%s:%d", finding.Location.Path, finding.Location.Line)
+	}
+
+	return finding.Location.Path
+}
+
 // newFindingTransitions lists the live findings of next that prevLive does not have.
 func newFindingTransitions(next *conformance.Run, prevLive map[string]*conformance.Finding) []transition {
 	var out []transition
@@ -165,15 +177,13 @@ func newFindingTransitions(next *conformance.Run, prevLive map[string]*conforman
 			continue
 		}
 
-		item := transition{Type: transitionNew, RuleID: finding.RuleID, Fingerprint: finding.Fingerprint, Message: finding.Message}
-		if finding.Location != nil {
-			item.Location = finding.Location.Path
-			if finding.Location.Line > 0 {
-				item.Location += fmt.Sprintf(":%d", finding.Location.Line)
-			}
-		}
-
-		out = append(out, item)
+		out = append(out, transition{
+			Type:        transitionNew,
+			RuleID:      finding.RuleID,
+			Fingerprint: finding.Fingerprint,
+			Message:     finding.Message,
+			Location:    findingLocation(finding),
+		})
 	}
 
 	return out
@@ -218,22 +228,7 @@ func watchHandler(ctx context.Context, app *Context, opts *watchOptions) (int, e
 
 	monitor := &watcher{app: app, wsp: wsp, opts: opts, json: format == modelFormatJSON}
 
-	monitor.cycle(ctx, true)
-
-	ticker := time.NewTicker(time.Duration(opts.debounce) * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return diag.Interrupted, nil
-		case <-ticker.C:
-		}
-
-		if done, code := monitor.tickOnce(ctx); done {
-			return code, nil
-		}
-	}
+	return monitor.runLoop(ctx), nil
 }
 
 // tickAction is what the watch loop does on one tick.
@@ -287,6 +282,25 @@ type watcher struct {
 	prev *conformance.Run
 	tick tickState
 	json bool
+}
+
+func (w *watcher) runLoop(ctx context.Context) int {
+	w.cycle(ctx, true)
+
+	ticker := time.NewTicker(time.Duration(w.opts.debounce) * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return diag.Interrupted
+		case <-ticker.C:
+		}
+
+		if done, code := w.tickOnce(ctx); done {
+			return code
+		}
+	}
 }
 
 func (w *watcher) tickOnce(ctx context.Context) (done bool, code int) {
@@ -386,14 +400,25 @@ func (w *watcher) fail(err error) {
 	w.app.Err(err.Error() + "\n")
 }
 
-// cycle runs one index (when withIndex) and one check, then prints the transitions.
-func (w *watcher) cycle(ctx context.Context, withIndex bool) {
-	if withIndex {
-		if _, err := indexProjects(ctx, w.app, w.wsp, &indexOptions{}); err != nil {
-			w.fail(err)
+func (w *watcher) maybeIndex(ctx context.Context, withIndex bool) error {
+	if !withIndex {
+		return nil
+	}
 
-			return
-		}
+	return indexProjects(ctx, w.app, w.wsp, &indexOptions{})
+}
+
+func (w *watcher) maybeRender(ctx context.Context, run *conformance.Run) error {
+	if !w.opts.render {
+		return nil
+	}
+
+	return renderDSLFromRun(ctx, w.app, &renderOptions{}, run)
+}
+
+func (w *watcher) executeCycle(ctx context.Context, withIndex bool) (*conformance.Run, error) {
+	if err := w.maybeIndex(ctx, withIndex); err != nil {
+		return nil, err
 	}
 
 	options := &conformance.CheckOptions{Env: checkEnv(w.app), Deps: checkDeps(w.app)}
@@ -403,17 +428,23 @@ func (w *watcher) cycle(ctx context.Context, withIndex bool) {
 
 	run, err := conformance.RunCheck(ctx, options)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := w.maybeRender(ctx, run); err != nil {
+		return nil, err
+	}
+
+	return run, nil
+}
+
+// cycle runs one index (when withIndex) and one check, then prints the transitions.
+func (w *watcher) cycle(ctx context.Context, withIndex bool) {
+	run, err := w.executeCycle(ctx, withIndex)
+	if err != nil {
 		w.fail(err)
 
 		return
-	}
-
-	if w.opts.render {
-		if err = renderDSLFromRun(ctx, w.app, &renderOptions{}, run); err != nil {
-			w.fail(err)
-
-			return
-		}
 	}
 
 	w.tick.lastKey = w.sourceKey(ctx)

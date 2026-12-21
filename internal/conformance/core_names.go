@@ -230,14 +230,11 @@ func AreaOfRule(rule *RuleResult) Area                     { return core.AreaOfR
 func NewCbmProfile(ref *observation.ProfileRef) CbmProfile { return core.NewCbmProfile(ref) }
 func UnknownReasons() []UnknownReason                      { return core.UnknownReasons() }
 func unknownReasonOrder(reason UnknownReason) int          { return core.UnknownReasonOrder(reason) }
-func Fingerprint(parts Parts) string                       { return core.Fingerprint(parts) } //nolint:gocritic // the stored contract accepts parts by value.
+func Fingerprint(parts Parts) string                       { return core.Fingerprint(parts) }       //nolint:gocritic // the stored contract accepts parts by value.
+func LegacyFingerprint(parts Parts) string                 { return core.LegacyFingerprint(parts) } //nolint:gocritic // mirrors Fingerprint.
 func TypedFingerprint(parts *TypedParts) string            { return core.TypedFingerprint(parts) }
-func CycleFingerprint(ruleID string, cycleIDs []string) string {
-	return core.CycleFingerprint(ruleID, cycleIDs)
-}
-func UnobservedFingerprint(ruleID, sourceID string, targetIDs []string, relationshipID string) string {
-	return core.UnobservedFingerprint(ruleID, sourceID, targetIDs, relationshipID)
-}
+func LegacyTypedFingerprint(parts *TypedParts) string      { return core.LegacyTypedFingerprint(parts) }
+
 func ViewAssessmentCurrencyOf(ev *assessment.Evaluation, subjects []string) ViewAssessmentCurrency {
 	return core.ViewAssessmentCurrencyOf(ev, subjects)
 }
@@ -247,7 +244,6 @@ func AreaOfViews(views []ViewResult, findings []Finding) AreaResult {
 }
 func WorstVerdict(verdicts []RuleVerdict) RuleVerdict { return core.WorstVerdict(verdicts) }
 func nonNilStrings(values []string) []string          { return core.NonNilStrings(values) }
-func isQualityRule(ruleID string) bool                { return core.IsQualityRule(ruleID) }
 
 const (
 	SourceRollback  = core.SourceRollback

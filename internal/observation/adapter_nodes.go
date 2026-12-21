@@ -24,7 +24,7 @@ var nodePropertyColumns = map[string][]string{
 	LabelDecision:       {"adr_id", "title", "status", "status_text", "date", "deciders", "superseded_by"},
 	LabelDiagram:        {"diagram_kind", "format"},
 	LabelDiagramElement: {"element_id", "element_kind"},
-	"Resource":          {"obj_key"},
+	"Resource":          {propObjKey},
 }
 
 // nodeNameLabels are the labels whose `name` column the adapter keeps too. The

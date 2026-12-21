@@ -11,21 +11,31 @@ cd "$app"
 derived="$("$(dirname "$0")/copy-workspace.sh" "$src" "$app")"
 concordia lock update
 concordia model validate
-concordia index
-concordia bind validate
-# Upstream .gitignore files may match workspace files: force-add every file of the workspace
-# and every file derived from the pinned checkout.
-git add -A
-(cd "$src" && find . -path ./.bench -prune -o -type f -printf '%P\0') | xargs -0 -r git add -f --
-[ -z "$derived" ] || printf '%s\n' "$derived" | xargs -d '\n' git add -f --
-git add -f .concordia.lock
-git commit -q -m "chore: $scenario workspace"
-concordia index
+commit_workspace() {
+  # Upstream .gitignore files may match workspace files: force-add every file of the workspace
+  # and every file derived from the pinned checkout.
+  git add -A
+  (cd "$src" && find . -path ./.bench -prune -o -type f -printf '%P\0') | xargs -0 -r git add -f --
+  [ -z "$derived" ] || printf '%s\n' "$derived" | xargs -d '\n' git add -f --
+  git add -f .concordia.lock
+  git commit -q -m "chore: $scenario workspace"
+}
+if [ "$scenario" = "views" ]; then
+  concordia index
+  concordia bind validate
+  concordia render --views
+  commit_workspace
+  concordia index
+else
+  commit_workspace
+  concordia index
+  concordia bind validate
+fi
 # Exit 1 means active mandatory findings that predate the scenario: baseline them.
 status=0
 concordia check --no-color >/dev/null || status=$?
 if [ "$status" -eq 1 ]; then
-  concordia baseline create --force
+  concordia baseline create --force --from build/concordia/results.json
   git add -f exceptions/concordia.baseline.json
   git commit -q -m "chore: baseline existing findings of $scenario"
   concordia index

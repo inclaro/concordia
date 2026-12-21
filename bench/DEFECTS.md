@@ -24,7 +24,7 @@ The agent baseline triage is from job `agent-all-20261114T103145` (terminus-2, `
 
 - With `STRUCTURIZR_CLI` pointing at a CLI that reports another version (`render --views` refuses it with exit 5, `CO-DGM-004`), `concordia check` gives `VIEW-FRESH-001` `violation` findings (`view-stale`) on the Mermaid and JSON exports.
 - The docs say that an export the generator cannot regenerate is `unknown` ("generator cannot run"), never a pass or a stale verdict.
-- `xfail`: fzf-views check `wrong-pin-is-unknown` keeps the documented assertion.
+- Fixed: `internal/views/findings.go` no longer emits active `view-stale` findings when `VIEW-FRESH-001` is `unknown` (`generator cannot run`); removed `xfail` from `fzf-views`.
 
 ### D4. CBM 0.12.1 resolves external Java imports to same-named in-scope methods (provider defect)
 
@@ -37,7 +37,7 @@ The agent baseline triage is from job `agent-all-20261114T103145` (terminus-2, `
 - CBM 0.12.1 emits no USAGE edge for the `serviceAccountName` or the secret volumes of a Deployment pod template, yet the capability profile reports `uses-runtime-identity` and `references-secret` coverage as complete.
 - Effect: forbidden obligations (knative `KN-SEC-001` shared controller identity, `KN-SEC-002` webhook-certs mount) report `pass` instead of a violation or `unknown`. A pass is claimed without evidence.
 - Also: a forbidden `references-secret` rule whose target `infraResource` binding matches nothing returns `pass`, not `unknown`/`binding-gap`. It could not be separated from the above.
-- `xfail`: knative-serving-deploy-security check `head-autoscaler-shares-identity`.
+- Fixed: `internal/observation/podrefs_derive.go` derives missing pod-template `serviceAccountName` and Secret/ConfigMap/PVC references via YAML crosscheck, and `internal/conformance/coverage_predicate.go` reports unbound explicit forbidden targets as `unknown` (`binding-gap`); removed `xfail` from `knative-serving-deploy-security`.
 - Pending use task: the probes `controller-mounts-certs` (the controller mounts the webhook certs) and `secret-binding-typo` (a target binding that matches nothing) replace files the agent writes, so they belong in a `knative-serving-deploy-security-gate` use task. While D5 hides the violation, no review of those branches can expect a finding, so the gate would test nothing and is not built. The two mutation directories stay; when D5 is fixed, build the gate (branches for both mutations plus `controller-imports-apis` as the clean branch) and add it to `tasks.json`.
 - The two knative-serving-deploy-security agents spent most of their steps chasing this behaviour.
 

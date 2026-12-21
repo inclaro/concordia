@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -37,13 +38,17 @@ func (v ratioValue) String() string {
 
 func (v ratioValue) Set(text string) error {
 	number, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
-	if err != nil || !(number >= 0 && number <= 1) {
+	if err != nil || !isUnitRatio(number) {
 		return errors.New("must be a number from 0 to 1")
 	}
 
 	*v.target = &number
 
 	return nil
+}
+
+func isUnitRatio(number float64) bool {
+	return number >= 0 && number <= 1
 }
 
 func (v ratioValue) Type() string { return "ratio" }
@@ -63,6 +68,9 @@ type checkOptions struct {
 	rolloutReport   string
 	environment     []string
 	incremental     bool
+	autoIndex       bool
+	frozen          bool
+	strict          bool
 }
 
 const changedWithoutRef = "\x00"
@@ -97,6 +105,12 @@ func newCheckCmd(host *Host) *cobra.Command {
 	flags.StringArrayVar(&opts.policy, "policy", nil, "policy pack file; repeatable; replaces policies.files and policies.packs")
 	flags.BoolVar(&opts.incremental, "incremental", false,
 		"reuse the review evaluation of an earlier run from the derived cache "+impact.CacheDir+" (the result is the one of a full evaluation)")
+	flags.BoolVar(&opts.autoIndex, "auto-index", false,
+		"automatically re-index the workspace when the graph is stale (CO-OBS-008); disabled in CI")
+	flags.BoolVar(&opts.frozen, "frozen", false,
+		"require the frozen index generation (never auto-index stale graphs)")
+	flags.BoolVar(&opts.strict, "strict", false,
+		"enforce exact pinned CBM binary digest match and disable running-daemon sharing")
 	flags.StringArrayVar(&opts.rule, "rule", nil, "run only this rule; repeatable")
 	flags.StringArrayVar(&opts.control, "control", nil, "run only the rules of this CALM control; repeatable")
 	flags.StringArrayVar(&opts.environment, "environment", nil, "declared environment id; repeatable; excluded environments have no verdict (default: all)")
@@ -171,17 +185,61 @@ func writeRolloutReport(app *Context, run *conformance.Run, path string) error {
 	return nil
 }
 
-func checkHandler(ctx context.Context, app *Context, opts *checkOptions) (int, error) {
-	format := app.Opts.Format
-	if format == "" {
-		format = reporting.FormatPretty
+func checkFormat(app *Context) (string, error) {
+	if err := requireFormat(app, reporting.Formats...); err != nil {
+		return "", err
 	}
 
-	if err := requireFormat(app, reporting.Formats...); err != nil {
+	if app.Opts.Format != "" {
+		return app.Opts.Format, nil
+	}
+
+	return reporting.FormatPretty, nil
+}
+
+func writeCheckOutput(app *Context, run *conformance.Run, opts *checkOptions, format string) error {
+	text, err := reporting.Render(format, run, reporting.PrettyOptions{Color: app.UseColor, Verbose: app.Opts.Verbose})
+	if err != nil {
+		return err
+	}
+
+	if err := app.WriteOutput(string(text), ""); err != nil {
+		return err
+	}
+
+	if opts.rolloutReport == "" {
+		return nil
+	}
+
+	return writeRolloutReport(app, run, opts.rolloutReport)
+}
+
+func checkHandler(ctx context.Context, app *Context, opts *checkOptions) (int, error) {
+	format, err := checkFormat(app)
+	if err != nil {
 		return diag.InvalidInput, err
 	}
 
-	run, err := conformance.RunCheck(ctx, &conformance.CheckOptions{
+	if err := verifyCheckPin(app, opts); err != nil {
+		return diag.Toolchain, err
+	}
+
+	run, err := runCheckWithAutoIndex(ctx, app, opts)
+	if err != nil {
+		return diag.Internal, err
+	}
+
+	reportRedactions(app, uniqueRecords(run.DecisionRedactions))
+
+	if err := writeCheckOutput(app, run, opts, format); err != nil {
+		return diag.Internal, err
+	}
+
+	return run.Summary.ExitCode, nil
+}
+
+func runCheckWithAutoIndex(ctx context.Context, app *Context, opts *checkOptions) (*conformance.Run, error) {
+	checkOpts := &conformance.CheckOptions{
 		MinimumCoverage: opts.minimumCoverage,
 		Deps:            checkDeps(app),
 		Env:             checkEnv(app),
@@ -197,27 +255,115 @@ func checkHandler(ctx context.Context, app *Context, opts *checkOptions) (int, e
 		Environments:    opts.environment,
 		Changed:         opts.changed,
 		Incremental:     opts.incremental,
+	}
+
+	run, err := conformance.RunCheck(ctx, checkOpts)
+	if !shouldRetryWithAutoIndex(app, opts, err) {
+		return run, err
+	}
+
+	app.Err("info: graph is stale; auto-indexing workspace before retry\n")
+
+	if indexErr := autoIndexWorkspace(ctx, app, opts.projects); indexErr != nil {
+		app.Err(fmt.Sprintf("warning: auto-index failed (%v); preserving stale-graph result\n", indexErr))
+
+		return run, err
+	}
+
+	return conformance.RunCheck(ctx, checkOpts)
+}
+
+func shouldRetryWithAutoIndex(app *Context, opts *checkOptions, err error) bool {
+	if err == nil {
+		return false
+	}
+
+	if !shouldAutoIndex(app, opts) {
+		return false
+	}
+
+	return isStaleGraphErr(err)
+}
+
+// autoIndexWorkspace re-indexes the selected projects without writing to stdout
+// so JSON, SARIF, JUnit, MCP, and hook streams remain clean.
+func autoIndexWorkspace(ctx context.Context, app *Context, projects []string) error {
+	wsp, err := app.LoadWorkspace()
+	if err != nil {
+		return err
+	}
+
+	return indexProjects(ctx, app, wsp, &indexOptions{projects: projects})
+}
+
+func verifyCheckPin(app *Context, opts *checkOptions) error {
+	wsp := loadOptionalWorkspace(app)
+	if !isStrictPinActive(wsp, opts) {
+		app.strictPin = false
+
+		return nil
+	}
+
+	app.strictPin = true
+
+	return enforcePinnedExecutable(app, wsp)
+}
+
+func loadOptionalWorkspace(app *Context) *workspace.Workspace {
+	wsp, err := app.LoadWorkspace()
+	if err != nil {
+		return nil
+	}
+
+	return wsp
+}
+
+func isStrictPinActive(wsp *workspace.Workspace, opts *checkOptions) bool {
+	if opts.strict {
+		return true
+	}
+
+	return wsp != nil && wsp.Observation.StrictPin
+}
+
+func enforcePinnedExecutable(app *Context, wsp *workspace.Workspace) error {
+	pin := app.cbmPin()
+	if pin == nil {
+		return nil
+	}
+
+	asset, hasAsset := pin.Asset(runtime.GOOS, runtime.GOARCH)
+	if !hasAsset {
+		return nil
+	}
+
+	identity, err := observation.IdentifyExecutable(app.NewClient(wsp))
+	if err != nil {
+		return err
+	}
+
+	if identity.SHA256 == "" || identity.SHA256 == asset.BinarySHA256 {
+		return nil
+	}
+
+	return diag.Fail(diag.OBS005, diag.Params{
+		keyPath:   identity.Path,
+		"found":   identity.SHA256,
+		"version": pin.Version(),
+		"pinned":  asset.BinarySHA256,
 	})
-	if err != nil {
-		return diag.Internal, err
+}
+
+func shouldAutoIndex(app *Context, opts *checkOptions) bool {
+	if opts.frozen || app.IO.Getenv("CI") != "" {
+		return false
 	}
 
-	reportRedactions(app, uniqueRecords(run.DecisionRedactions))
+	return opts.autoIndex || app.IO.Getenv("CONCORDIA_AUTO_INDEX") == "1"
+}
 
-	text, err := reporting.Render(format, run, reporting.PrettyOptions{Color: app.UseColor, Verbose: app.Opts.Verbose})
-	if err != nil {
-		return diag.Internal, err
-	}
+func isStaleGraphErr(err error) bool {
+	var diagErr *diag.Error
 
-	if err := app.WriteOutput(string(text), ""); err != nil {
-		return diag.Internal, err
-	}
-
-	if opts.rolloutReport != "" {
-		if err := writeRolloutReport(app, run, opts.rolloutReport); err != nil {
-			return diag.Internal, err
-		}
-	}
-
-	return run.Summary.ExitCode, nil
+	return errors.As(err, &diagErr) && diagErr.Diagnostic.Code == diag.OBS008
 }

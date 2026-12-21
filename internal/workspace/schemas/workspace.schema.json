@@ -645,6 +645,9 @@
         },
         "runtime": {
           "$ref": "#/$defs/runtime"
+        },
+        "strictPin": {
+          "type": "boolean"
         }
       }
     },
@@ -684,6 +687,9 @@
         },
         "runtime": {
           "$ref": "#/$defs/runtime"
+        },
+        "strictPin": {
+          "type": "boolean"
         }
       }
     },

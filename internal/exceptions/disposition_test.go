@@ -2,6 +2,7 @@ package exceptions_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/inclaro/concordia/internal/exceptions"
@@ -15,12 +16,12 @@ func TestDispositions(t *testing.T) {
 	t.Run("active waiver, expired waiver, baseline, active", func(t *testing.T) {
 		t.Parallel()
 
-		r := exceptions.ApplyDispositions(
-			[]exceptions.Key{finding(1), finding(2), finding(3), finding(4)},
-			baselineOf(3),
-			[]exceptions.Waiver{waiver(1, "2026-12-31", idOne), waiver(2, "2026-05-31", "WV-2")},
-			now, nil,
-		)
+		r := exceptions.ApplyDispositions(&exceptions.DispositionInput{
+			Findings: []exceptions.Key{finding(1), finding(2), finding(3), finding(4)},
+			Baseline: baselineOf(3),
+			Waivers:  []exceptions.Waiver{waiver(1, "2026-12-31", idOne), waiver(2, "2026-05-31", "WV-2")},
+			Now:      now,
+		})
 
 		want := []exceptions.Assignment{
 			{Disposition: exceptions.DispositionWaived, Ref: idOne},
@@ -35,14 +36,14 @@ func TestDispositions(t *testing.T) {
 	t.Run("waiver wins over baseline", func(t *testing.T) {
 		t.Parallel()
 
-		r := exceptions.ApplyDispositions([]exceptions.Key{finding(1)}, baselineOf(1), []exceptions.Waiver{waiver(1, "2026-12-31", idOne)}, now, nil)
+		r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{finding(1)}, Baseline: baselineOf(1), Waivers: []exceptions.Waiver{waiver(1, "2026-12-31", idOne)}, Now: now})
 		wantFirstDisposition(t, &r, exceptions.DispositionWaived)
 	})
 
 	t.Run("an active waiver wins over an expired one", func(t *testing.T) {
 		t.Parallel()
 
-		r := exceptions.ApplyDispositions([]exceptions.Key{finding(1)}, nil, []exceptions.Waiver{waiver(1, "2026-01-01", "WV-1"), waiver(1, "2026-12-31", "WV-2")}, now, nil)
+		r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{finding(1)}, Waivers: []exceptions.Waiver{waiver(1, "2026-01-01", "WV-1"), waiver(1, "2026-12-31", "WV-2")}, Now: now})
 
 		want := []exceptions.Assignment{{Disposition: exceptions.DispositionWaived, Ref: "WV-2"}}
 		wantAssignments(t, r.Assignments, want)
@@ -52,7 +53,7 @@ func TestDispositions(t *testing.T) {
 	t.Run("of two expired waivers the later expiry is the reference", func(t *testing.T) {
 		t.Parallel()
 
-		r := exceptions.ApplyDispositions([]exceptions.Key{finding(1)}, nil, []exceptions.Waiver{waiver(1, "2026-03-01", "WV-2"), waiver(1, "2026-01-01", "WV-1")}, now, nil)
+		r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{finding(1)}, Waivers: []exceptions.Waiver{waiver(1, "2026-03-01", "WV-2"), waiver(1, "2026-01-01", "WV-1")}, Now: now})
 
 		want := []exceptions.Assignment{{Disposition: exceptions.DispositionExpiredWaiver, Ref: "WV-2"}}
 		wantAssignments(t, r.Assignments, want)
@@ -65,7 +66,7 @@ func TestDispositions(t *testing.T) {
 		other := waiver(1, "2026-12-31", idOne)
 		other.Rule = ruleTwo
 
-		r := exceptions.ApplyDispositions([]exceptions.Key{finding(1)}, nil, []exceptions.Waiver{other}, now, nil)
+		r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{finding(1)}, Waivers: []exceptions.Waiver{other}, Now: now})
 		wantFirstDisposition(t, &r, exceptions.DispositionActive)
 		wantOrphaned(t, &r, idOne)
 	})
@@ -79,7 +80,7 @@ func TestDispositionsReportResolvedBaselineEntriesAndOrphans(t *testing.T) {
 	t.Run("resolved baseline entries and orphaned waivers", func(t *testing.T) {
 		t.Parallel()
 
-		r := exceptions.ApplyDispositions([]exceptions.Key{finding(1)}, baselineOf(1, 9), []exceptions.Waiver{waiver(7, "2026-12-31", idOne)}, now, []string{ruleOne})
+		r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{finding(1)}, Baseline: baselineOf(1, 9), Waivers: []exceptions.Waiver{waiver(7, "2026-12-31", idOne)}, Now: now, RulesRun: []string{ruleOne}})
 		wantResolved(t, &r, fp(9))
 		wantOrphaned(t, &r, idOne)
 
@@ -91,10 +92,10 @@ func TestDispositionsReportResolvedBaselineEntriesAndOrphans(t *testing.T) {
 	t.Run("rulesRun limits resolved baseline entries", func(t *testing.T) {
 		t.Parallel()
 
-		none := exceptions.ApplyDispositions([]exceptions.Key{finding(1)}, baselineOf(1, 9), nil, now, []string{})
+		none := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{finding(1)}, Baseline: baselineOf(1, 9), Now: now, RulesRun: []string{}})
 		wantResolved(t, &none)
 
-		other := exceptions.ApplyDispositions([]exceptions.Key{finding(1)}, baselineOf(1, 9), nil, now, []string{ruleTwo})
+		other := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{finding(1)}, Baseline: baselineOf(1, 9), Now: now, RulesRun: []string{ruleTwo}})
 		wantResolved(t, &other)
 	})
 }
@@ -131,7 +132,7 @@ func TestBaselineExpiryBoundary(t *testing.T) {
 			base := baselineOf(1)
 			base.Findings[0].ExpiresAt = "2026-07-01"
 
-			r := exceptions.ApplyDispositions([]exceptions.Key{finding(1)}, base, nil, at(t, tc.now), nil)
+			r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{finding(1)}, Baseline: base, Now: at(t, tc.now)})
 			if !tc.expired {
 				wantFirstDisposition(t, &r, exceptions.DispositionBaselined)
 				wantNoWarnings(t, &r)
@@ -192,4 +193,59 @@ func wantResolved(t *testing.T, r *exceptions.Result, want ...string) {
 	if !slices.Equal(r.ResolvedBaselineEntries, want) {
 		t.Errorf("resolved = %v", r.ResolvedBaselineEntries)
 	}
+}
+
+func TestBaselinePartialFingerprintFallback(t *testing.T) {
+	t.Parallel()
+
+	base := baselineOf(1)
+	base.Findings[0].PartialFingerprint = "sha256:" + strings.Repeat("a", 64)
+
+	// Finding has a shifted exact fingerprint (e.g., after re-index) but same partial fingerprint and rule.
+	shifted := exceptions.Key{
+		Fingerprint:        fp(99),
+		PartialFingerprint: base.Findings[0].PartialFingerprint,
+		RuleID:             base.Findings[0].RuleID,
+	}
+
+	r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{shifted}, Baseline: base, Now: at(t, "2026-06-01T00:00:00Z"), RulesRun: []string{base.Findings[0].RuleID}})
+	wantFirstDisposition(t, &r, exceptions.DispositionBaselined)
+	wantResolved(t, &r)
+}
+
+func TestLegacyFingerprintBaselineAndWaiverMatch(t *testing.T) {
+	t.Parallel()
+
+	now := at(t, "2026-06-01T00:00:00Z")
+	base := baselineOf(1)
+	key := exceptions.Key{
+		Fingerprint:        fp(101),
+		LegacyFingerprints: []string{base.Findings[0].Fingerprint},
+		RuleID:             base.Findings[0].RuleID,
+	}
+
+	// Legacy baseline entry without PartialFingerprint keeps finding baselined and not resolved.
+	r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{key}, Baseline: base, Now: now, RulesRun: []string{key.RuleID}})
+	wantFirstDisposition(t, &r, exceptions.DispositionBaselined)
+	wantResolved(t, &r)
+
+	// Legacy finding waiver keeps finding waived and not orphaned.
+	w := waiver(2, "2026-12-31", "WV-LEGACY")
+	wKey := exceptions.Key{
+		Fingerprint:        fp(202),
+		LegacyFingerprints: []string{w.Finding},
+		RuleID:             w.Rule,
+	}
+	wr := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{wKey}, Waivers: []exceptions.Waiver{w}, Now: now, RulesRun: []string{w.Rule}})
+	wantAssignments(t, wr.Assignments, []exceptions.Assignment{{Disposition: exceptions.DispositionWaived, Ref: "WV-LEGACY"}})
+	wantOrphaned(t, &wr)
+}
+
+func TestApplyDispositionsNilInput(t *testing.T) {
+	t.Parallel()
+
+	r := exceptions.ApplyDispositions(nil)
+	wantAssignments(t, r.Assignments, nil)
+	wantResolved(t, &r)
+	wantNoWarnings(t, &r)
 }

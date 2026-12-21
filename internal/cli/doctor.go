@@ -338,7 +338,7 @@ func checkCbmBuild(ctx context.Context, client observation.Client, wsp *workspac
 	profile := newCapabilityProfile(assessment.Profile)
 
 	if assessment.Support == observation.VersionDegraded {
-		return capability{Name: capCbm, Status: statusDegraded, Version: version, Detail: "CBM version is newer than the tested 0.12.x; no capability profile", Profile: profile}
+		return capability{Name: capCbm, Status: statusDegraded, Version: version, Detail: "CBM version is newer than the tested 0.12.x/0.13.x series; no capability profile", Profile: profile}
 	}
 
 	detail := "no capability profile for this build; code families only"
@@ -466,7 +466,7 @@ func checkJava(ctx context.Context, app *Context) capability {
 func structurizrCapability(output string) capability {
 	version := projection.ParseCLIVersion(output)
 	if version == "" {
-		version = "unknown"
+		version = statusUnknown
 	}
 
 	if version != projection.PinnedStructurizrCLI {

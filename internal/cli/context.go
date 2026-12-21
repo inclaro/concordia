@@ -131,6 +131,8 @@ type Context struct {
 	Opts          GlobalOptions
 	// clients are the CBM clients that DefaultClient made in this run. CloseClients closes them.
 	clients []openClient
+	// strictPin disables local running-daemon reuse when `--strict` is active.
+	strictPin bool
 	// UseColor is true when color output is allowed (no --no-color, no NO_COLOR, stdout is a terminal).
 	UseColor bool
 }
@@ -139,17 +141,33 @@ type Context struct {
 func NewContext(opts *GlobalOptions, stdio *IO, deps Deps, build BuildInfo) *Context {
 	app := &Context{Opts: *opts, IO: *stdio, Deps: deps, Build: build}
 	app.RunID = runid.New(app.Now())
-	app.Logger = logger.New(logger.Options{
-		Out:     stdio.Stderr,
-		RunID:   app.RunID,
-		Quiet:   opts.Quiet,
-		Verbose: opts.Verbose,
-		Trace:   opts.Trace,
-	})
-	app.UseColor = !opts.NoColor && stdio.Getenv("NO_COLOR") == "" && stdio.StdoutIsTTY
+	app.Logger = newContextLogger(app)
+	app.UseColor = shouldUseColor(opts, stdio)
 	app.WorkspacePath = app.Abs(opts.Workspace)
 
 	return app
+}
+
+func newContextLogger(app *Context) *logger.Logger {
+	return logger.New(logger.Options{
+		Out:     app.IO.Stderr,
+		RunID:   app.RunID,
+		Quiet:   app.Opts.Quiet,
+		Verbose: app.Opts.Verbose,
+		Trace:   app.Opts.Trace,
+	})
+}
+
+func shouldUseColor(opts *GlobalOptions, stdio *IO) bool {
+	if opts.NoColor {
+		return false
+	}
+
+	if stdio.Getenv("NO_COLOR") != "" {
+		return false
+	}
+
+	return stdio.StdoutIsTTY
 }
 
 // remoteResolver makes the resolver of remote CALM resources for a workspace.
@@ -177,6 +195,10 @@ func (c *Context) openPath(ctx context.Context, path string) error {
 		cmd = exec.CommandContext(detached, "xdg-open", path) //nolint:gosec // the path is an output path of this run.
 	}
 
+	return startAndRelease(cmd)
+}
+
+func startAndRelease(cmd *exec.Cmd) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", cmd.Args[0], err)
 	}
@@ -245,6 +267,33 @@ func (c *Context) WriteOutput(text, pathOverride string) error {
 // LoadWorkspace loads the workspace named by `--workspace`, with `--profile`.
 func (c *Context) LoadWorkspace() (*workspace.Workspace, error) {
 	return workspace.Load(c.WorkspacePath, c.Opts.Profile)
+}
+
+// CloseClients ends the CBM process of each client that DefaultClient made
+// in this run. The command handler runs it when it ends.
+func (c *Context) CloseClients() {
+	for _, open := range c.clients {
+		_ = open.client.Close()
+	}
+
+	c.clients = nil
+}
+
+// NewClient makes the CBM client of this run: Deps.NewClient when a test sets
+// it, else DefaultClient. wsp may be nil only for `doctor`.
+func (c *Context) NewClient(wsp *workspace.Workspace) observation.Client { //nolint:ireturn // the Client port is the point: tests replace it.
+	if c.Deps.NewClient != nil {
+		return c.Deps.NewClient(wsp, c)
+	}
+
+	return DefaultClient(wsp, c)
+}
+
+// Connect makes the client and the provider of the workspace and checks the
+// CBM version. It gives CO-OBS-003 (executable missing) or CO-OBS-004 (version
+// not compatible) as an error. Version warnings go to the logger.
+func (c *Context) Connect(ctx context.Context, wsp *workspace.Workspace) (*observation.Connection, error) {
+	return observation.Connect(ctx, c.NewClient(wsp), c.Logger)
 }
 
 func requireFormat(app *Context, allowed ...string) error {

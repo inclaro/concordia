@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/inclaro/concordia/internal/conformance/core"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/intent"
@@ -18,16 +19,17 @@ import (
 // candidate is a finding before aggregation. Edge is set for edge-based findings.
 // EndNode, when set, is the observed target of a finding that spans more than one edge.
 type candidate struct {
-	edge           *BoundEdge
-	endNode        *observation.ObservedNode
-	location       *Location
-	fingerprint    string
-	kind           FindingKind
-	sourceID       string
-	targetID       string
-	message        string
-	evidencePath   []EvidenceStep
-	extraLocations []Location
+	edge               *BoundEdge
+	endNode            *observation.ObservedNode
+	location           *Location
+	fingerprint        string
+	kind               FindingKind
+	sourceID           string
+	targetID           string
+	message            string
+	legacyFingerprints []string
+	evidencePath       []EvidenceStep
+	extraLocations     []Location
 }
 
 type planOutcome struct {
@@ -132,106 +134,134 @@ func toFixed3(x float64) string {
 
 // Evaluate evaluates all plans and reconciles the declared and observed architecture.
 func Evaluate(input *EvaluateInput) EvaluateOutput {
-	nodesByID := make(map[string]*intent.NodeDeclaration, len(input.Model.Nodes))
-	for i := range input.Model.Nodes {
-		nodesByID[input.Model.Nodes[i].ID] = &input.Model.Nodes[i]
-	}
+	nodesByID := indexModelNodes(input.Model.Nodes)
 
 	plans := slices.Clone(input.Plans)
 	slices.SortStableFunc(plans, func(a, b policy.RulePlan) int { return compareStrings(a.RuleID, b.RuleID) })
 
-	results := make([]RuleResult, 0, len(plans))
-	findings := []Finding{}
-
-	var diagnostics []diag.Diagnostic
-
-	typed := evaluateTyped(input, plans)
-	diagnostics = append(diagnostics, typed.diagnostics...)
+	state := evaluateBatch{
+		input:       input,
+		nodesByID:   nodesByID,
+		typed:       evaluateTyped(input, plans),
+		results:     make([]RuleResult, 0, len(plans)),
+		findings:    []Finding{},
+		diagnostics: nil,
+	}
+	state.diagnostics = append(state.diagnostics, state.typed.diagnostics...)
 
 	for i := range plans {
-		plan := &plans[i]
-
-		if plan.Predicate.Family == policy.FamilyDecisionGovernance {
-			// The register gives the results of a governance rule (see decisions.go); the predicate evaluators never see it.
-			continue
-		}
-
-		if plan.Predicate.Family == policy.FamilyAssessmentCurrency {
-			// The assessment evaluation gives the results of a review rule (see review.go); the predicate evaluators never see it.
-			continue
-		}
-
-		if isExternal(plan) {
-			// The assurance evaluators give the results of these rules (see external.go); the predicate evaluators
-			// never see them.
-			result, found := evaluateExternalRule(input.External, plan, input, nodesByID)
-			results = append(results, result)
-			findings = append(findings, found...)
-
-			continue
-		}
-
-		if plan.Predicate.Family == policy.FamilyTyped {
-			// The obligations of the rule give its result (see typed.go); the predicate evaluators never see it.
-			result, found := typed.ruleResult(plan, input, nodesByID)
-			results = append(results, result)
-			findings = append(findings, found...)
-
-			continue
-		}
-
-		base := RuleResult{
-			RuleID:   plan.RuleID,
-			Name:     plan.Name,
-			Severity: plan.Severity,
-			Policy:   plan.Pack,
-			Family:   plan.Predicate.Family,
-			Subjects: nonNilStrings(plan.Subjects),
-			Targets:  nonNilStrings(plan.Targets),
-			Plan:     *plan,
-			// The rules of the as-built families gate as `mandatory` unless the workspace or the rule sets a mode.
-			Enforcement: input.Enforcement.Resolve(plan, "").Mode,
-		}
-
-		if code, skip := notApplicable(plan); skip {
-			base.Verdict = VerdictNotApplicable
-			base.Reasons = []Reason{{Code: code, Message: diag.New(code, nil).Message}}
-			results = append(results, base)
-
-			continue
-		}
-
-		out, err := evaluatePlan(plan, input, nodesByID)
-		if err != nil {
-			base.Verdict = VerdictError
-			base.Reasons = []Reason{{Code: diag.CON099, Message: diag.New(diag.CON099, diag.Detail(err.Error())).Message}}
-		} else {
-			for j := range out.findings {
-				out.findings[j].Enforcement = input.Enforcement.Resolve(plan, out.findings[j].Environment).Mode
-			}
-
-			findings = append(findings, out.findings...)
-			diagnostics = append(diagnostics, out.diagnostics...)
-			base.Verdict = out.verdict
-			base.Reasons = out.reasons
-			base.Coverage = &out.coverage
-			base.FindingCount = len(out.findings)
-		}
-
-		results = append(results, base)
+		state.evaluateRule(&plans[i])
 	}
 
-	slices.SortStableFunc(findings, func(a, b Finding) int {
+	slices.SortStableFunc(state.findings, func(a, b Finding) int {
 		return cmp.Or(compareStrings(a.RuleID, b.RuleID), compareStrings(a.Fingerprint, b.Fingerprint))
 	})
 
 	reconciliation := Reconcile(&input.ReconcileInput)
-	completeFindings(findings, results, input, reconciliation)
+	completeFindings(state.findings, state.results, input, reconciliation)
 
 	return EvaluateOutput{
-		RuleResults: results, Findings: findings, Reconciliation: reconciliation,
-		Diagnostics: diagnostics, Skipped: RunSkipCounts(&input.ReconcileInput, input.Scope.UnsupportedFacts),
+		RuleResults: state.results, Findings: state.findings, Reconciliation: reconciliation,
+		Diagnostics: state.diagnostics, Skipped: RunSkipCounts(&input.ReconcileInput, input.Scope.UnsupportedFacts),
 	}
+}
+
+type evaluateBatch struct {
+	input       *EvaluateInput
+	nodesByID   map[string]*intent.NodeDeclaration
+	typed       *typedEvaluation
+	results     []RuleResult
+	findings    []Finding
+	diagnostics []diag.Diagnostic
+}
+
+func indexModelNodes(nodes []intent.NodeDeclaration) map[string]*intent.NodeDeclaration {
+	nodesByID := make(map[string]*intent.NodeDeclaration, len(nodes))
+	for i := range nodes {
+		nodesByID[nodes[i].ID] = &nodes[i]
+	}
+
+	return nodesByID
+}
+
+func isSeparatelyEvaluatedFamily(family policy.PredicateFamily) bool {
+	return family == policy.FamilyDecisionGovernance || family == policy.FamilyAssessmentCurrency
+}
+
+func (b *evaluateBatch) evaluateRule(plan *policy.RulePlan) {
+	if isSeparatelyEvaluatedFamily(plan.Predicate.Family) {
+		return
+	}
+
+	if isExternal(plan) {
+		result, found := evaluateExternalRule(b.input.External, plan, b.input, b.nodesByID)
+		b.results = append(b.results, result)
+		b.findings = append(b.findings, found...)
+
+		return
+	}
+
+	if plan.Predicate.Family == policy.FamilyTyped {
+		result, found := b.typed.ruleResult(plan, b.input, b.nodesByID)
+		b.results = append(b.results, result)
+		b.findings = append(b.findings, found...)
+
+		return
+	}
+
+	b.evaluatePredicateRule(plan)
+}
+
+func (b *evaluateBatch) evaluatePredicateRule(plan *policy.RulePlan) {
+	base := baseRuleResult(plan, b.input)
+
+	if code, skip := notApplicable(plan); skip {
+		base.Verdict = VerdictNotApplicable
+		base.Reasons = []Reason{{Code: code, Message: diag.New(code, nil).Message}}
+		b.results = append(b.results, base)
+
+		return
+	}
+
+	out, err := evaluatePlan(plan, b.input, b.nodesByID)
+	if err != nil {
+		base.Verdict = VerdictError
+		base.Reasons = []Reason{{Code: diag.CON099, Message: diag.New(diag.CON099, diag.Detail(err.Error())).Message}}
+		b.results = append(b.results, base)
+
+		return
+	}
+
+	b.applyPlanOutcome(&base, plan, out)
+	b.results = append(b.results, base)
+}
+
+func baseRuleResult(plan *policy.RulePlan, input *EvaluateInput) RuleResult {
+	return RuleResult{
+		RuleID:   plan.RuleID,
+		Name:     plan.Name,
+		Severity: plan.Severity,
+		Policy:   plan.Pack,
+		Family:   plan.Predicate.Family,
+		Subjects: nonNilStrings(plan.Subjects),
+		Targets:  nonNilStrings(plan.Targets),
+		Plan:     *plan,
+		// The rules of the as-built families gate as `mandatory` unless the workspace or the rule sets a mode.
+		Enforcement: input.Enforcement.Resolve(plan, "").Mode,
+	}
+}
+
+func (b *evaluateBatch) applyPlanOutcome(base *RuleResult, plan *policy.RulePlan, out *planOutcome) {
+	for j := range out.findings {
+		out.findings[j].Enforcement = b.input.Enforcement.Resolve(plan, out.findings[j].Environment).Mode
+	}
+
+	b.findings = append(b.findings, out.findings...)
+	b.diagnostics = append(b.diagnostics, out.diagnostics...)
+	base.Verdict = out.verdict
+	base.Reasons = out.reasons
+	base.Coverage = &out.coverage
+	base.FindingCount = len(out.findings)
 }
 
 // notApplicable gives the reason code when a plan selects nothing to check.
@@ -397,11 +427,19 @@ func coverageReasons(req *policy.EvidenceRequirements, files *observation.FileCo
 	return reasons
 }
 
-func evaluatePlan(plan *policy.RulePlan, input *EvaluateInput, nodesByID map[string]*intent.NodeDeclaration) (*planOutcome, error) {
-	family := plan.Predicate.Family
+type planEvalContext struct {
+	run     *planRun
+	kinds   map[observation.CanonicalEdgeKind]struct{}
+	files   *observation.FileCoverage
+	req     *policy.EvidenceRequirements
+	gaps    []observation.LanguageGap
+	scope   planScope
+	bytesOK bool
+}
 
+func preparePlanEval(plan *policy.RulePlan, input *EvaluateInput, nodesByID map[string]*intent.NodeDeclaration) *planEvalContext {
 	var kinds map[observation.CanonicalEdgeKind]struct{}
-	if family != policy.FamilyObservedRequired {
+	if plan.Predicate.Family != policy.FamilyObservedRequired {
 		kinds = kindSet(plan.Traversal.EdgeKinds)
 	}
 
@@ -429,30 +467,32 @@ func evaluatePlan(plan *policy.RulePlan, input *EvaluateInput, nodesByID map[str
 	}
 	run.coverage = &coverage
 
-	candidates, err := run.candidates()
-	if err != nil {
-		return nil, err
+	return &planEvalContext{
+		run: run, kinds: kinds, files: &files, gaps: gaps, req: &req, bytesOK: bytesOK, scope: scope,
 	}
+}
 
-	// Edges below the confidence threshold never make a finding.
-	if family != policy.FamilyAcyclic {
-		candidates = run.dropSubThreshold(candidates)
-	}
-
-	found := aggregate(plan, candidates, nodesByID)
-	reasons := coverageReasons(&req, &files, gaps, bytesOK)
-	reasons = append(reasons, scope.reasonsFor(family)...)
+func (c *planEvalContext) collectReasons(unbound []Finding) ([]Reason, []diag.Diagnostic) {
+	reasons := coverageReasons(c.req, c.files, c.gaps, c.bytesOK)
+	reasons = append(reasons, c.scope.reasonsFor(c.run.plan.Predicate.Family)...)
 
 	var diagnostics []diag.Diagnostic
 
 	// A traversal that stopped at its limit is incomplete: it never gives `pass`, and no finding is dropped to stay under the limit.
-	if run.breach != nil {
-		coverage.TraversalIncomplete = true
+	if c.run.breach != nil {
+		c.run.coverage.TraversalIncomplete = true
 
-		reasons = append(reasons, run.breach.Reason())
-		diagnostics = append(diagnostics, run.breach.Diagnostic())
+		reasons = append(reasons, c.run.breach.Reason())
+		diagnostics = append(diagnostics, c.run.breach.Diagnostic())
 	}
 
+	reasons = appendPlanExtraReasons(reasons, c.run.plan, c.run.coverage, c.files)
+	reasons = append(reasons, gapReasons(unbound)...)
+
+	return reasons, diagnostics
+}
+
+func appendPlanExtraReasons(reasons []Reason, plan *policy.RulePlan, coverage *Coverage, files *observation.FileCoverage) []Reason {
 	for _, kind := range plan.UnsupportedEdgeKinds {
 		reasons = append(reasons, Reason{
 			Code:    diag.POL009,
@@ -471,20 +511,44 @@ func evaluatePlan(plan *policy.RulePlan, input *EvaluateInput, nodesByID map[str
 		reasons = append(reasons, Reason{Code: diag.CON024, Message: diag.New(diag.CON024, nil).Message})
 	}
 
-	// A binding gap keeps the fact and is an info finding, never a violation: the rule cannot decide, so it is not `pass`.
-	unbound := bindingGaps(plan, &input.ReconcileInput, kinds)
-	reasons = append(reasons, gapReasons(unbound)...)
+	return reasons
+}
 
-	verdict := VerdictPass
-
+func planVerdict(found []Finding, reasons []Reason) RuleVerdict {
 	switch {
 	case len(found) > 0:
-		verdict = VerdictViolation
+		return VerdictViolation
 	case len(reasons) > 0:
-		verdict = VerdictUnknown
+		return VerdictUnknown
+	default:
+		return VerdictPass
+	}
+}
+
+func evaluatePlan(plan *policy.RulePlan, input *EvaluateInput, nodesByID map[string]*intent.NodeDeclaration) (*planOutcome, error) {
+	evalCtx := preparePlanEval(plan, input, nodesByID)
+
+	candidates, err := evalCtx.run.candidates()
+	if err != nil {
+		return nil, err
 	}
 
-	return &planOutcome{findings: slices.Concat(found, unbound), coverage: coverage, reasons: reasons, verdict: verdict, diagnostics: diagnostics}, nil
+	// Edges below the confidence threshold never make a finding.
+	if plan.Predicate.Family != policy.FamilyAcyclic {
+		candidates = evalCtx.run.dropSubThreshold(candidates)
+	}
+
+	found := aggregate(plan, candidates, nodesByID)
+
+	// A binding gap keeps the fact and is an info finding, never a violation: the rule cannot decide, so it is not `pass`.
+	unbound := bindingGaps(plan, &input.ReconcileInput, evalCtx.kinds)
+	reasons, diagnostics := evalCtx.collectReasons(unbound)
+	verdict := planVerdict(found, reasons)
+
+	return &planOutcome{
+		findings: slices.Concat(found, unbound), coverage: *evalCtx.run.coverage,
+		reasons: reasons, verdict: verdict, diagnostics: diagnostics,
+	}, nil
 }
 
 // dropSubThreshold removes the candidates whose edge is below the minimum confidence of its kind
@@ -504,4 +568,14 @@ func (r *planRun) dropSubThreshold(candidates []candidate) []candidate {
 	}
 
 	return kept
+}
+
+// CycleFingerprint computes the fingerprint of a cycle finding.
+func CycleFingerprint(ruleID string, cycleIDs []string) string {
+	return core.CycleFingerprint(ruleID, cycleIDs)
+}
+
+// LegacyCycleFingerprint computes the legacy fingerprint of a cycle finding.
+func LegacyCycleFingerprint(ruleID string, cycleIDs []string) string {
+	return core.LegacyCycleFingerprint(ruleID, cycleIDs)
 }

@@ -497,3 +497,57 @@ func TestReversePlacementIsOnlyForTheNegatedForbiddenTarget(t *testing.T) {
 		})
 	}
 }
+
+func TestForbiddenExplicitTargetWithNoBoundEntityAndNoFactsPasses(t *testing.T) {
+	t.Parallel()
+
+	w := deployedWorld()
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoverageComplete, observation.KindBindingRefersToRole)
+	w.add(resource("wl", "Deployment", "production", "wl"), "billing")
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{
+		Type: policy.ObligationForbidden,
+		Relation: policy.RelationSpec{
+			Kind:       observation.KindBindingRefersToRole,
+			Direction:  policy.DirectionFromSubject,
+			TargetMode: policy.TargetExplicit,
+		},
+	}, func(s *policy.ObligationSpec) {
+		s.Relation.Target = []string{"cluster-admin"}
+	})}
+
+	out := w.evaluate()
+	o := obligationOf(t, typedRuleResult(t, &out, "T-1"), "billing", "production")
+
+	evalExpectEqual(t, "verdict", o.Verdict, conformance.VerdictPass)
+	evalExpectEqual(t, "reason", o.Reason, "")
+}
+
+func TestForbiddenReferencesSecretEdgeToUnboundSecretIsBindingGap(t *testing.T) {
+	t.Parallel()
+
+	w := deployedWorld()
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoverageComplete, observation.KindReferencesSecret)
+	w.add(resource("wl", "Deployment", "production", "wl"), "billing")
+	w.add(resource("sec", "Secret", "production", "prod-secret")) // unbound Secret (e.g., typo in binding)
+	w.edges = []*observation.EvidenceEdge{fact(observation.KindReferencesSecret, "wl", "sec", func(e *observation.EvidenceEdge) {
+		e.Environment = "production"
+	})}
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{
+		Type: policy.ObligationForbidden,
+		Relation: policy.RelationSpec{
+			Kind:       observation.KindReferencesSecret,
+			Direction:  policy.DirectionFromWorkload,
+			TargetMode: policy.TargetExplicit,
+		},
+	}, func(s *policy.ObligationSpec) {
+		s.Relation.Target = []string{"prod-secret"}
+	})}
+
+	out := w.evaluate()
+	o := obligationOf(t, typedRuleResult(t, &out, "T-1"), "billing", "production")
+	gap := occurrenceOfClass(t, o, conformance.OccurrenceBindingGap)
+
+	evalExpectEqual(t, "verdict", o.Verdict, conformance.VerdictUnknown)
+	evalExpectEqual(t, "reason", o.Reason, conformance.ReasonBindingGap)
+	evalExpectEqual(t, "next action", gap.NextAction, conformance.NextActionResolveBinding)
+}

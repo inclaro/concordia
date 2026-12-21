@@ -142,6 +142,9 @@ type Finding struct {
 	// Related lists the decisions, views, and assessments that the finding relates to. It is `[]` when none: the
 	// later changes that own those results fill it.
 	Related []RelatedRef `json:"related"`
+	// LegacyFingerprints holds equivalent fingerprints from earlier contract versions (e.g.
+	// concordia-fingerprint/2) for backward-compatible baseline and waiver matching; never serialized.
+	LegacyFingerprints []string `json:"-"`
 }
 
 // Finding kinds of typed obligations. KindObligationViolation is an occurrence that is a violation: a forbidden,

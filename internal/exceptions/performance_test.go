@@ -87,7 +87,7 @@ func BenchmarkApplyDispositions2000(b *testing.B) {
 	b.ReportAllocs()
 
 	for b.Loop() {
-		exceptions.ApplyDispositions(findings, nil, waivers, now, nil)
+		exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: findings, Waivers: waivers, Now: now})
 	}
 }
 
@@ -133,7 +133,7 @@ func TestDispositionSelectionPreservesOrderAndOrphans(t *testing.T) {
 	found := []exceptions.Key{{RuleID: ruleOne}, {RuleID: "other"}, {RuleID: "absent"}}
 	want := []exceptions.Assignment{{Disposition: exceptions.DispositionWaived, Ref: "a"}, {Disposition: exceptions.DispositionWaived, Ref: "other"}, {Disposition: exceptions.DispositionActive}}
 
-	got := exceptions.ApplyDispositions(found, nil, waivers, now, nil)
+	got := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: found, Waivers: waivers, Now: now})
 	if !reflect.DeepEqual(got.Assignments, want) {
 		t.Fatalf("unexpected assignments: %#v", got.Assignments)
 	}
@@ -148,7 +148,7 @@ func TestDispositionSelectionPreservesOrderAndOrphans(t *testing.T) {
 
 	slices.Reverse(waivers)
 
-	reversed := exceptions.ApplyDispositions(found, nil, waivers, now, nil)
+	reversed := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: found, Waivers: waivers, Now: now})
 	if !reflect.DeepEqual(got, reversed) {
 		t.Fatalf("input order changed result: %#v", reversed)
 	}

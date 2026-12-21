@@ -60,14 +60,5 @@
   {"repo": "strimzi", "scenario": "assurance", "stage": "adopted"},
   {"repo": "strimzi", "scenario": "rollout", "stage": "deploy-security"},
   {"repo": "strimzi", "scenario": "assurance-gate", "stage": "assurance"},
-  {"repo": "strimzi", "scenario": "rollout-gate", "stage": "rollout"},
-  {"repo": "airflow", "scenario": "adopt", "stage": ""},
-  {"repo": "airflow", "scenario": "structure", "stage": "adopted"},
-  {"repo": "airflow", "scenario": "deploy-trace", "stage": "adopted"},
-  {"repo": "airflow", "scenario": "deploy-security", "stage": "deploy-trace"},
-  {"repo": "airflow", "scenario": "assurance", "stage": "adopted"},
-  {"repo": "airflow", "scenario": "governance", "stage": "adopted"},
-  {"repo": "airflow", "scenario": "deploy-security-gate", "stage": "deploy-security"},
-  {"repo": "airflow", "scenario": "assurance-gate", "stage": "assurance"},
-  {"repo": "airflow", "scenario": "governance-gate", "stage": "governance"}
+  {"repo": "strimzi", "scenario": "rollout-gate", "stage": "rollout"}
 ]

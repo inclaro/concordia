@@ -401,3 +401,96 @@ bindings:
 		t.Fatalf("validate: exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
 }
+
+func TestBindValidateResolvesRequiredDeployedWorkloadBinding(t *testing.T) {
+	t.Parallel()
+
+	active := `
+apiVersion: concordia.io/v1alpha1
+kind: BindingSet
+bindings:
+  - id: w1
+    architectureRef: calm:node:billing-service
+    required: true
+    match: {any: [{kind: workload, environment: production, apiGroup: apps, resourceKind: Deployment, namespace: payments, name: billing-api}]}
+`
+
+	dir, deps := deploySetup(t, map[string]string{"bindings/workload.yaml": active})
+
+	res := runWith(t, &runConfig{Dir: dir, Deps: deps}, "bind", "validate")
+	if res.Code != 0 {
+		t.Fatalf("validate required deployed workload: exit code = %d, stderr = %q", res.Code, res.Stderr)
+	}
+}
+
+func TestBindValidateForwardsArchitectureAndErrorsOnAssuranceFailure(t *testing.T) {
+	t.Parallel()
+
+	t.Run("forwards architecture with valid rendering input", func(t *testing.T) {
+		t.Parallel()
+
+		ws := `
+apiVersion: concordia.io/v1alpha1
+kind: Workspace
+metadata: {name: demo}
+architecture: {source: architecture/missing.calm.json}
+environments:
+  - id: staging
+    sources: ["deploy/**"]
+observation:
+  projects:
+    - {name: demo, root: ., include: ["services/**"], exclude: []}
+assurance:
+  rendering:
+    sources:
+      - {environment: staging, tool: plain, path: deploy/plain}
+`
+		dir, deps := bindSetup(t, map[string]string{
+			"concordia.yaml":           ws,
+			"architecture/alt.json":    bindArch(t, nil),
+			"bindings/bindings.yaml":   bindingsYAML(`{sourceRoot: "services/billing/**"}`),
+			"deploy/plain/service.yml": "apiVersion: v1\nkind: Service\nmetadata:\n  name: billing\n",
+		})
+
+		res := runWith(t, &runConfig{Dir: dir, Deps: deps}, "bind", "validate", "--architecture", "architecture/alt.json")
+		if res.Code != 0 {
+			t.Fatalf("expected exit 0 with --architecture alt and valid rendering input; got code=%d stdout=%q stderr=%q", res.Code, res.Stdout, res.Stderr)
+		}
+	})
+
+	t.Run("errors on assurance failure rather than missing default architecture", func(t *testing.T) {
+		t.Parallel()
+
+		ws := `
+apiVersion: concordia.io/v1alpha1
+kind: Workspace
+metadata: {name: demo}
+architecture: {source: architecture/missing.calm.json}
+environments:
+  - id: staging
+    sources: ["deploy/**"]
+observation:
+  projects:
+    - {name: demo, root: ., include: ["services/**"], exclude: []}
+assurance:
+  rendering:
+    sources:
+      - {environment: staging, tool: kustomize, path: deploy/overlay}
+`
+		dir, deps := bindSetup(t, map[string]string{
+			"concordia.yaml":                    ws,
+			"architecture/alt.json":             bindArch(t, nil),
+			"bindings/bindings.yaml":            bindingsYAML(`{sourceRoot: "services/billing/**"}`),
+			"deploy/overlay/kustomization.yaml": "resources: []\n",
+		})
+
+		res := runWith(t, &runConfig{Dir: dir, Deps: deps, Env: map[string]string{"KUSTOMIZE": "/nonexistent/kustomize"}}, "bind", "validate", "--architecture", "architecture/alt.json")
+		if res.Code == 0 || !strings.Contains(res.Stderr, "CO-PRV-003") {
+			t.Fatalf("expected non-zero exit with CO-PRV-003 when assurance load fails; got code=%d stdout=%q stderr=%q", res.Code, res.Stdout, res.Stderr)
+		}
+
+		if strings.Contains(res.Stderr, "missing.calm.json") {
+			t.Fatalf("expected rendering failure rather than default missing architecture error, stderr=%q", res.Stderr)
+		}
+	})
+}

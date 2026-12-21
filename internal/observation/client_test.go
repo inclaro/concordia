@@ -69,7 +69,7 @@ func script(tb testing.TB, body string) string {
 func TestVersionRules(t *testing.T) {
 	runChecks(t, []namedCheck{
 		{checkParseVersion, "parses the version text"},
-		{checkAssessBuild, "AssessBuild: profile, 0.12.x without profile, 0.13+, others"},
+		{checkAssessBuild, "AssessBuild: profile, 0.12.x/0.13.x supported, 0.14+ degraded, others"},
 		{checkConnectVersion, "Connect checks the version of the client"},
 	})
 }
@@ -138,14 +138,41 @@ func checkNoProfileFamilies(t *testing.T) {
 func checkAssessBuildDegraded(t *testing.T) {
 	t.Helper()
 
-	got, diags, err := observation.AssessBuild("0.13.0")
+	got130, diags130, err := observation.AssessBuild("0.13.0")
 	if err != nil {
 		t.Fatalf("0.13.0: %v", err)
 	}
 
-	attrRequireEqual(t, "0.13.0 support", got.Support, observation.VersionDegraded)
-	attrRequireEqual(t, "0.13.0 has no profile", got.Profile == nil, true)
-	attrRequireEqual(t, "0.13.0 diagnostics", len(diags), 1)
+	attrRequireEqual(t, "0.13.0 support", got130.Support, observation.VersionSupported)
+	attrRequireEqual(t, "0.13.0 diagnostics", len(diags130), 0)
+
+	if got130.Profile == nil {
+		t.Fatalf("0.13.0: expected cbm-0.13.0 profile in %+v", got130)
+	}
+
+	attrRequireEqual(t, "0.13.0 profile", got130.Profile.ID, "cbm-0.13.0")
+
+	got131, diags131, err := observation.AssessBuild("0.13.1")
+	if err != nil {
+		t.Fatalf("0.13.1: %v", err)
+	}
+
+	attrRequireEqual(t, "0.13.1 support", got131.Support, observation.VersionSupported)
+	attrRequireEqual(t, "0.13.1 probed", got131.Probed, true)
+	attrRequireEqual(t, "0.13.1 diagnostics", len(diags131), 0)
+
+	if got131.Profile == nil || got131.Profile.ID != "cbm-0.13.0" {
+		t.Fatalf("0.13.1 profile = %+v, want cbm-0.13.0", got131.Profile)
+	}
+
+	got, diags, err := observation.AssessBuild("0.14.0")
+	if err != nil {
+		t.Fatalf("0.14.0: %v", err)
+	}
+
+	attrRequireEqual(t, "0.14.0 support", got.Support, observation.VersionDegraded)
+	attrRequireEqual(t, "0.14.0 has no profile", got.Profile == nil, true)
+	attrRequireEqual(t, "0.14.0 diagnostics", len(diags), 1)
 	attrRequireEqual(t, "diagnostic code", diags[0].Code, "CO-OBS-004")
 	attrRequireEqual(t, "diagnostic severity", diags[0].Severity, diag.SeverityWarning)
 }
@@ -164,12 +191,12 @@ func checkConnectVersion(t *testing.T) {
 
 	handler := func(string, map[string]any) (any, error) { return map[string]any{}, nil }
 
-	conn, err := observation.Connect(t.Context(), observation.NewFakeClient(handler, "0.13.1"), nil)
+	conn, err := observation.Connect(t.Context(), observation.NewFakeClient(handler, "0.14.1"), nil)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 
-	attrRequireEqual(t, "connection version", conn.Version, "0.13.1")
+	attrRequireEqual(t, "connection version", conn.Version, "0.14.1")
 	attrRequireEqual(t, "connection diagnostics", len(conn.Diagnostics), 1)
 
 	_, err = observation.Connect(t.Context(), observation.NewFakeClient(handler, "1.0.0"), nil)

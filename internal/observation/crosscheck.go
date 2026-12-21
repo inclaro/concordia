@@ -117,12 +117,13 @@ func IsWorkloadKind(kind string) bool { return slices.Contains(workloadKinds, ki
 
 // manifestDoc is one parsed YAML document that is a resource.
 type manifestDoc struct {
-	root      *yaml.Node
-	path      string
-	kind      string
-	name      string
-	namespace string
-	envs      []string
+	root       *yaml.Node
+	path       string
+	apiVersion string
+	kind       string
+	name       string
+	namespace  string
+	envs       []string
 	// offset is the number of lines before the document in its file.
 	offset int
 }
@@ -148,6 +149,24 @@ type crossChecker struct {
 	gaps  []CoverageGap
 }
 
+type crossFile struct {
+	path  string
+	envs  []string
+	files []string
+}
+
+type docChunk struct {
+	text   string
+	offset int
+}
+
+type resourceDecl struct {
+	env       string
+	kind      string
+	name      string
+	namespace string
+}
+
 // CrossCheck reads the manifests of the declared environments and finds the losses that the provider does not signal.
 func CrossCheck(in *CrossCheckInput) CrossCheckResult {
 	crosser := &crossChecker{in: in, provider: newProviderIndex(in.Evidence), decls: map[string]map[string][]string{}}
@@ -159,7 +178,8 @@ func CrossCheck(in *CrossCheckInput) CrossCheckResult {
 
 	files := crossFiles(in)
 	for _, f := range files {
-		for _, e := range crosser.readFile(f, files, &res) {
+		src := &crossFile{path: f, files: files}
+		for _, e := range crosser.readFile(src, &res) {
 			envs[e] = struct{}{}
 		}
 	}
@@ -182,15 +202,15 @@ func CrossCheck(in *CrossCheckInput) CrossCheckResult {
 }
 
 // readFile reads one file and gives the environments that its sources add to the cross-checked ones, none for a file that is not read.
-func (c *crossChecker) readFile(f string, files []string, res *CrossCheckResult) []string {
-	fenvs := c.in.Attribute(f)
-	c.sourceByName(f, fenvs, res)
+func (c *crossChecker) readFile(src *crossFile, res *CrossCheckResult) []string {
+	src.envs = c.in.Attribute(src.path)
+	c.sourceByName(src, res)
 
-	if !isYAMLFile(f) || len(fenvs) == 0 {
+	if !src.isYAML() || len(src.envs) == 0 {
 		return nil
 	}
 
-	switch c.load(f, fenvs, files, res) {
+	switch c.load(src, res) {
 	case loadFailed:
 		return nil
 	case loadChecked:
@@ -198,14 +218,15 @@ func (c *crossChecker) readFile(f string, files []string, res *CrossCheckResult)
 	case loadSkipped:
 	}
 
-	return fenvs
+	return src.envs
 }
 
 // analyzeAll finds the gaps of every document in each of its environments.
 func (c *crossChecker) analyzeAll() {
-	for _, d := range c.docs {
-		for _, env := range d.envs {
-			c.analyze(d, env)
+	for _, doc := range c.docs {
+		for _, env := range doc.envs {
+			base := CoverageGap{Path: doc.path, Environment: env, Workload: doc.workload()}
+			c.analyze(doc, &base)
 		}
 	}
 }
@@ -221,22 +242,24 @@ func crossFiles(in *CrossCheckInput) []string {
 // sourceByName finds the deployment sources that no cross-check reads, by file name: a Kustomize source
 // (`override-unsignalled`: the provider gives no edge for an image override), a Helm chart (`unrendered-template`),
 // and a Compose or Terraform file (unsupported). Each is kept apart from the plain manifest graph.
-func (c *crossChecker) sourceByName(file string, envs []string, res *CrossCheckResult) {
-	base := path.Base(file)
+func (c *crossChecker) sourceByName(src *crossFile, res *CrossCheckResult) {
+	base := path.Base(src.path)
 
-	for _, env := range envs {
+	for _, env := range src.envs {
 		switch {
-		case isKustomizationFile(base):
-			c.gaps = append(c.gaps, CoverageGap{Reason: LossOverrideUnsignalled, Path: file, Environment: env, Detail: "Kustomize source"})
+		case src.isKustomization():
+			c.gaps = append(c.gaps, CoverageGap{Reason: LossOverrideUnsignalled, Path: src.path, Environment: env, Detail: "Kustomize source"})
 		case base == "Chart.yaml":
-			c.gaps = append(c.gaps, CoverageGap{Reason: LossUnrenderedTemplate, Path: file, Environment: env, Detail: "Helm chart"})
-		case IsComposeFile(file) || IsTerraformFile(file):
-			res.UnsupportedSources = append(res.UnsupportedSources, UnsupportedSource{Environment: env, Path: file})
+			c.gaps = append(c.gaps, CoverageGap{Reason: LossUnrenderedTemplate, Path: src.path, Environment: env, Detail: "Helm chart"})
+		case IsComposeFile(src.path) || IsTerraformFile(src.path):
+			res.UnsupportedSources = append(res.UnsupportedSources, UnsupportedSource{Environment: env, Path: src.path})
 		}
 	}
 }
 
-func isKustomizationFile(base string) bool {
+func (f *crossFile) isKustomization() bool {
+	base := path.Base(f.path)
+
 	return base == "kustomization.yaml" || base == "kustomization.yml"
 }
 
@@ -286,8 +309,8 @@ func (c *crossChecker) workloadDocuments() []WorkloadDocument {
 	return out
 }
 
-func isYAMLFile(f string) bool {
-	switch path.Ext(f) {
+func (f *crossFile) isYAML() bool {
+	switch path.Ext(f.path) {
 	case extYAML, extYML, extTpl:
 		return true
 	default:
@@ -296,20 +319,20 @@ func isYAMLFile(f string) bool {
 }
 
 // load reads one file: a templated file gives a gap and is skipped, any other adds its documents.
-func (c *crossChecker) load(file string, envs, files []string, res *CrossCheckResult) loadOutcome {
-	content, err := c.in.Read(file)
-	templated := isTemplatedPath(file, files) || strings.Contains(string(content), "{{")
+func (c *crossChecker) load(src *crossFile, res *CrossCheckResult) loadOutcome {
+	content, err := c.in.Read(src.path)
+	templated := src.isTemplatedPath() || strings.Contains(string(content), "{{")
 
 	if templated {
 		line := templateLine(content)
-		for _, e := range envs {
+		for _, e := range src.envs {
 			c.gaps = append(c.gaps, CoverageGap{
-				Reason: LossUnrenderedTemplate, Path: file, Line: line, Environment: e,
+				Reason: LossUnrenderedTemplate, Path: src.path, Line: line, Environment: e,
 				Detail: "templated file is not cross-checked",
 			})
 		}
 
-		res.FilesSkipped = append(res.FilesSkipped, file)
+		res.FilesSkipped = append(res.FilesSkipped, src.path)
 
 		return loadSkipped
 	}
@@ -318,21 +341,21 @@ func (c *crossChecker) load(file string, envs, files []string, res *CrossCheckRe
 		return loadFailed
 	}
 
-	c.parse(file, envs, content)
+	c.parse(src, content)
 
 	return loadChecked
 }
 
 // isTemplatedPath says whether the file is a template by its place: a `.tpl` file, or a file under `templates/` of a Helm chart.
-func isTemplatedPath(f string, files []string) bool {
-	if path.Ext(f) == extTpl {
+func (f *crossFile) isTemplatedPath() bool {
+	if path.Ext(f.path) == extTpl {
 		return true
 	}
 
-	dir := path.Dir(f)
+	dir := path.Dir(f.path)
 	for dir != "." && dir != "/" && dir != "" {
 		if path.Base(dir) == "templates" {
-			return slices.Contains(files, path.Join(path.Dir(dir), "Chart.yaml"))
+			return slices.Contains(f.files, path.Join(path.Dir(dir), "Chart.yaml"))
 		}
 
 		dir = path.Dir(dir)
@@ -353,7 +376,7 @@ func templateLine(content []byte) int {
 }
 
 // parse splits a file into YAML documents and keeps the ones that are resources. A document that does not parse is skipped.
-func (c *crossChecker) parse(f string, envs []string, content []byte) {
+func (c *crossChecker) parse(src *crossFile, content []byte) {
 	lines := strings.Split(string(content), "\n")
 	start := 0
 
@@ -363,28 +386,29 @@ func (c *crossChecker) parse(f string, envs []string, content []byte) {
 		}
 
 		if i > start {
-			c.document(f, envs, strings.Join(lines[start:i], "\n"), start)
+			chunk := docChunk{text: strings.Join(lines[start:i], "\n"), offset: start}
+			c.document(src, &chunk)
 		}
 
 		start = i + 1
 	}
 }
 
-func (c *crossChecker) document(f string, envs []string, text string, offset int) {
-	root, problems := yamlparse.ParseNode([]byte(text))
+func (c *crossChecker) document(src *crossFile, chunk *docChunk) {
+	root, problems := yamlparse.ParseNode([]byte(chunk.text))
 	if len(problems) > 0 || !isMappingNode(root) {
 		return
 	}
 
-	doc := &manifestDoc{root: root, path: f, envs: envs, offset: offset}
+	doc := &manifestDoc{root: root, path: src.path, envs: src.envs, offset: chunk.offset}
 	if !doc.readIdentity() {
 		return
 	}
 
 	c.docs = append(c.docs, doc)
 
-	for _, e := range envs {
-		c.declare(e, doc.kind, doc.name, doc.namespace)
+	for _, env := range src.envs {
+		c.declare(&resourceDecl{env: env, kind: doc.kind, name: doc.name, namespace: doc.namespace})
 	}
 }
 
@@ -393,9 +417,12 @@ func isMappingNode(n *yaml.Node) bool { return n != nil && n.Kind == yaml.Mappin
 // readIdentity reads the kind, name, and namespace of the document. It gives false for a document that is not a
 // resource: one with no string `apiVersion` or `kind`, or a Kustomization.
 func (d *manifestDoc) readIdentity() bool {
-	if _, v := field(d.root, "apiVersion"); !isString(v) {
+	_, v := field(d.root, "apiVersion")
+	if !isString(v) {
 		return false
 	}
+
+	d.apiVersion = name(v)
 
 	_, kv := field(d.root, "kind")
 	if !isString(kv) {
@@ -415,59 +442,69 @@ func (d *manifestDoc) readIdentity() bool {
 	return true
 }
 
-func (c *crossChecker) declare(env, kind, nm, ns string) {
-	if c.decls[env] == nil {
-		c.decls[env] = map[string][]string{}
+func (c *crossChecker) declare(decl *resourceDecl) {
+	if c.decls[decl.env] == nil {
+		c.decls[decl.env] = map[string][]string{}
 	}
 
-	key := kind + "/" + nm
-	c.decls[env][key] = append(c.decls[env][key], ns)
+	key := decl.kind + "/" + decl.name
+	c.decls[decl.env][key] = append(c.decls[decl.env][key], decl.namespace)
+}
+
+type declaredTarget struct {
+	ref *reference
+	env string
 }
 
 // declared says whether a manifest or a provider node declares the target. Namespaces are compared only when both sides have one.
-func (c *crossChecker) declared(env string, r *reference) bool {
-	key := r.kind + "/" + r.name
+func (c *crossChecker) declared(target *declaredTarget) bool {
+	key := target.ref.kind + "/" + target.ref.name
 
-	for _, e := range []string{env, ""} {
-		for _, ns := range c.decls[e][key] {
-			if namespacesCompatible(ns, r.namespace) {
-				return true
-			}
+	for _, e := range []string{target.env, ""} {
+		if target.matchesAny(c.decls[e][key]) {
+			return true
 		}
 	}
 
 	return false
 }
 
-// namespacesCompatible says whether two namespaces can name the same target: they are compared only when both are set.
-func namespacesCompatible(a, b string) bool {
-	return a == "" || b == "" || a == b
+func (t *declaredTarget) matchesAny(namespaces []string) bool {
+	if t.ref.namespace == "" {
+		return len(namespaces) > 0
+	}
+
+	for _, ns := range namespaces {
+		if ns == "" || ns == t.ref.namespace {
+			return true
+		}
+	}
+
+	return false
 }
 
 // analyze finds the gaps of one document in one environment.
-func (c *crossChecker) analyze(d *manifestDoc, env string) {
-	base := CoverageGap{Path: d.path, Environment: env, Workload: d.workload()}
-
-	c.targetGaps(d, env, &base)
+func (c *crossChecker) analyze(d *manifestDoc, base *CoverageGap) {
+	c.targetGaps(d, base)
 
 	if pod := podSpec(d); pod != nil {
-		c.occurrenceGaps(d, env, pod, &base)
+		c.occurrenceGaps(d, pod, base)
 	}
 
-	c.selectorGaps(d, env, &base)
+	c.selectorGaps(d, base.Environment, base)
 }
 
 // declareProvider adds the provider nodes to the declarations: a node with no environment declares for every environment.
 func (c *crossChecker) declareProvider() {
 	for _, r := range c.provider.all {
-		c.declare(r.env, r.kind, r.name, r.namespace)
+		c.declare(&resourceDecl{env: r.env, kind: r.kind, name: r.name, namespace: r.namespace})
 	}
 }
 
 // ----- merged occurrences -----
 
-func (c *crossChecker) occurrenceGaps(doc *manifestDoc, env string, pod *yaml.Node, base *CoverageGap) {
-	nodes := c.provider.resources(doc.path, doc.kind, doc.name, env)
+func (c *crossChecker) occurrenceGaps(doc *manifestDoc, pod *yaml.Node, base *CoverageGap) {
+	nodes := c.provider.resources(doc.path, doc.kind, doc.name, base.Environment)
 	if len(nodes) == 0 {
 		return
 	}
@@ -492,7 +529,7 @@ func (c *crossChecker) occurrenceGaps(doc *manifestDoc, env string, pod *yaml.No
 
 // ----- references -----
 
-func (c *crossChecker) targetGaps(d *manifestDoc, env string, base *CoverageGap) {
+func (c *crossChecker) targetGaps(d *manifestDoc, base *CoverageGap) {
 	seen := map[reference]bool{}
 
 	for _, use := range references(d) {
@@ -500,7 +537,7 @@ func (c *crossChecker) targetGaps(d *manifestDoc, env string, base *CoverageGap)
 		key.line = 0
 		key.namespace = ""
 
-		if seen[key] || c.declared(env, &use) {
+		if seen[key] || c.declared(&declaredTarget{env: base.Environment, ref: &use}) {
 			continue
 		}
 

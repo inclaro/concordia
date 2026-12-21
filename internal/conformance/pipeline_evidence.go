@@ -55,13 +55,15 @@ type evidenceReader struct {
 
 func fetchEvidence(ctx context.Context, env *runEnv, input *evidenceIn) (*fetched, []diag.Diagnostic, error) {
 	reader := &evidenceReader{runEnv: env, assurance: input.assurance}
-	out, err := reader.fetchEvidenceOf(ctx, input.workspace, input.state, input.inputs, input.nativeKinds)
+	out, err := reader.fetchEvidenceOf(ctx, input)
 
 	return out, reader.diags, err
 }
 
-func (c *evidenceReader) fetchEvidenceOf(ctx context.Context, wspace *workspace.Workspace, state *frozen, inp *inputs, nativeKinds []string) (*fetched, error) {
-	evidence, err := c.queryProjects(ctx, state, nativeKinds)
+func (c *evidenceReader) fetchEvidenceOf(ctx context.Context, input *evidenceIn) (*fetched, error) {
+	wspace, state, inp := input.workspace, input.state, input.inputs
+
+	evidence, err := c.queryProjects(ctx, state, input.nativeKinds)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +71,7 @@ func (c *evidenceReader) fetchEvidenceOf(ctx context.Context, wspace *workspace.
 	result := &evidence.result
 
 	c.phase("observation")
-	c.normalizeEvidence(wspace, state, result)
+	c.normalizeEvidence(ctx, wspace, state, result)
 
 	if err := c.addRuntimeTraces(wspace, state, inp, result); err != nil {
 		return nil, err
@@ -84,15 +86,19 @@ func (c *evidenceReader) fetchEvidenceOf(ctx context.Context, wspace *workspace.
 	observed = append(observed, result.Entities...)
 	observed = append(observed, binding.ImageDigestNodes(result.Edges)...)
 
-	// The planned resources take part in the resolution, so that an `infraResource` binding can name a plan address.
-	// They are not facts of the graph: the ones that no binding reaches are not counted as unbound observations.
+	// The planned and rendered-only resources take part in resolution so `infraResource` and `workload` bindings
+	// targeting plans or unrendered Helm/Kustomize templates satisfy `required: true`. Unmatched synthetic nodes are
+	// excluded from UnboundObserved.
+	var addedRendered []observation.ObservedNode
 	if assured != nil {
+		addedRendered = assured.missingRenderedNodes(observed)
 		observed = append(observed, assured.planNodes...)
+		observed = append(observed, addedRendered...)
 	}
 
 	bindingSet := binding.Resolve(inp.bindings.Bindings, observed, binding.BuildFiles(evidence.cbmFiles), binding.WithClusterOf(clusterOf(wspace)))
 	if assured != nil {
-		bindingSet.UnboundObserved -= assured.unboundPlanNodes(&bindingSet)
+		bindingSet.UnboundObserved -= assured.unboundAssuranceNodes(&bindingSet, addedRendered)
 	}
 
 	problems := withoutFailedDependents(&inp.bindings, wspace, state.projectNames(), evidence.failures)
@@ -289,7 +295,7 @@ func prefixEvidence(part *observation.EvidenceQueryResult, prefix string) {
 }
 
 // normalizeEvidence resolves cross-project edges and annotates the merged evidence with the environments and the profile.
-func (c *evidenceReader) normalizeEvidence(wspace *workspace.Workspace, state *frozen, result *observation.EvidenceQueryResult) {
+func (c *evidenceReader) normalizeEvidence(ctx context.Context, wspace *workspace.Workspace, state *frozen, result *observation.EvidenceQueryResult) {
 	if state.multi() {
 		c.resolveCrossProjectEdges(state, result)
 	}
@@ -303,6 +309,24 @@ func (c *evidenceReader) normalizeEvidence(wspace *workspace.Workspace, state *f
 	if derivesPlacement(state) {
 		// Placement is derived from the attributed workload nodes, so it comes last.
 		observation.DerivePlacement(result, clusterOf(wspace))
+	}
+
+	if files, _, err := workspaceFilesOf(ctx, state); err == nil {
+		readFile := func(path string) ([]byte, error) { return readWorkspaceFile(state, path) }
+
+		observation.VerifyCodeEdges(result, &observation.EdgeVerifyInput{
+			Files: files,
+			Read:  readFile,
+		})
+
+		if derivesPodRefs(state) && len(wspace.Environments) > 0 {
+			observation.DerivePodTemplateRefs(result, &observation.PodRefInput{
+				Files:     files,
+				Attribute: wspace.Attribute,
+				Read:      readFile,
+				ClusterOf: clusterOf(wspace),
+			})
+		}
 	}
 }
 
@@ -321,9 +345,25 @@ func markPossiblyLossyEdges(state *frozen, result *observation.EvidenceQueryResu
 		return
 	}
 
-	if profile, ok := observation.ProfileFor(state.caps.ExecutableVersion, state.caps.AdapterSchema); ok {
+	if profile, ok := observation.CompatibleProfileFor(state.caps.ExecutableVersion, state.caps.AdapterSchema); ok {
 		observation.MarkPossiblyLossy(result.Edges, profile)
 	}
+}
+
+// derivesPodRefs says whether the build declares pod-template reference families as supported.
+func derivesPodRefs(state *frozen) bool {
+	for _, kind := range []observation.CanonicalEdgeKind{
+		observation.KindUsesRuntimeIdentity,
+		observation.KindReferencesSecret,
+		observation.KindReferencesConfiguration,
+		observation.KindReferencesStorage,
+	} {
+		if fam, ok := state.caps.Families[string(kind)]; ok && fam.Level != observation.SupportUnsupported {
+			return true
+		}
+	}
+
+	return false
 }
 
 // derivesPlacement says whether the build declares the `placed-in` family as supported. A build whose profile does

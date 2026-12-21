@@ -408,17 +408,20 @@ func (f *ReviewFacts) buildWorkloads() {
 		}
 
 		placement.add(f.workloadCandidate(workload, impact.KindPlacement, workload.Identity, workloadFacets(workload, regions)))
-
-		for j := range workload.Occurrences {
-			occurrence := &workload.Occurrences[j]
-			if !occurrence.Unresolved {
-				images.add(f.workloadCandidate(workload, impact.KindImplementation, workload.Identity+"#image:"+occurrence.Container, imageFacets(occurrence)))
-			}
-		}
+		f.addWorkloadImages(&images, workload)
 	}
 
 	f.put(impact.KindPlacement, placement.out)
 	f.put(impact.KindImplementation, images.out)
+}
+
+func (f *ReviewFacts) addWorkloadImages(images *reviewBuilder, workload *deployment.Workload) {
+	for j := range workload.Occurrences {
+		occurrence := &workload.Occurrences[j]
+		if !occurrence.Unresolved {
+			images.add(f.workloadCandidate(workload, impact.KindImplementation, workload.Identity+"#image:"+occurrence.Container, imageFacets(occurrence)))
+		}
+	}
 }
 
 // regionByNode is the `region` of the declared trust of each endpoint node, empty without a model.
@@ -696,7 +699,7 @@ func matchText(match *binding.Match) string {
 		{"name", match.Name},
 		{"repository", match.Repository},
 		{"digest", match.Digest},
-		{"address", match.Address},
+		{propAddress, match.Address},
 		{"file", match.File},
 		{"service", match.Service},
 	}

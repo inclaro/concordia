@@ -35,13 +35,19 @@ func (r *obligationRun) reverse(anchor string) {
 // reverseResult gives the result of a fact that runs the other way between the subject and a target.
 func (r *obligationRun) reverseResult(anchor string, bound *BoundEdge) OccurrenceResult {
 	if r.ob.Placement != nil {
-		return r.occurrenceOf(anchor, bound, OccurrenceWrongDirection, VerdictViolation, "",
-			fmt.Sprintf("unexpected placement: %s runs from %s to %s, but the CALM deployed-in relationship %s places the subject in the container %s; the reverse direction never satisfies the obligation",
-				bound.Edge.Kind, bound.From.QualifiedName, bound.To.QualifiedName, r.ob.Placement.RelationshipID, r.ob.Placement.Container))
+		return r.occurrenceOf(anchor, bound, occurrenceOutcome{
+			class:  OccurrenceWrongDirection,
+			result: VerdictViolation,
+			detail: fmt.Sprintf("unexpected placement: %s runs from %s to %s, but the CALM deployed-in relationship %s places the subject in the container %s; the reverse direction never satisfies the obligation",
+				bound.Edge.Kind, bound.From.QualifiedName, bound.To.QualifiedName, r.ob.Placement.RelationshipID, r.ob.Placement.Container),
+		})
 	}
 
-	occ := r.occurrenceOf(anchor, bound, OccurrenceWrongDirection, VerdictNotApplicable, "",
-		fmt.Sprintf("the fact runs in the reverse direction (%s -> %s); the rule asks for %s and the fact never satisfies it", bound.From.QualifiedName, bound.To.QualifiedName, r.ob.Relation.Direction))
+	occ := r.occurrenceOf(anchor, bound, occurrenceOutcome{
+		class:  OccurrenceWrongDirection,
+		result: VerdictNotApplicable,
+		detail: fmt.Sprintf("the fact runs in the reverse direction (%s -> %s); the rule asks for %s and the fact never satisfies it", bound.From.QualifiedName, bound.To.QualifiedName, r.ob.Relation.Direction),
+	})
 	occ.Decisive = false
 
 	return occ
@@ -96,10 +102,18 @@ func (r *obligationRun) permissionAt(anchor string, forbidden bool) bool {
 // permittedFactResult gives the result of an admissible fact: a violation when the relation is forbidden, else a pass.
 func (r *obligationRun) permittedFactResult(anchor string, bound *BoundEdge, forbidden bool) OccurrenceResult {
 	if forbidden {
-		return r.occurrenceOf(anchor, bound, OccurrenceMatching, VerdictViolation, "", "forbidden relation observed: "+factText(bound))
+		return r.occurrenceOf(anchor, bound, occurrenceOutcome{
+			class:  OccurrenceMatching,
+			result: VerdictViolation,
+			detail: "forbidden relation observed: " + factText(bound),
+		})
 	}
 
-	return r.occurrenceOf(anchor, bound, OccurrenceMatching, VerdictPass, "", "allowed relation observed: "+factText(bound))
+	return r.occurrenceOf(anchor, bound, occurrenceOutcome{
+		class:  OccurrenceMatching,
+		result: VerdictPass,
+		detail: "allowed relation observed: " + factText(bound),
+	})
 }
 
 // permissionWithoutFacts adds the result of a permission obligation with no fact of the relation at any anchor.
@@ -207,9 +221,17 @@ func (r *obligationRun) undecided(anchor string, kind observation.CanonicalEdgeK
 // below the minimum resolution of the rule, else a violation.
 func (r *obligationRun) notPermittedResult(probeRun *obligationRun, anchor string, bound *BoundEdge) OccurrenceResult {
 	if reason, detail, low := r.resolutionProblem(bound.Edge); low {
-		return probeRun.occurrenceOf(anchor, bound, OccurrenceNotPermitted, VerdictUnknown, reason, detail)
+		return probeRun.occurrenceOf(anchor, bound, occurrenceOutcome{
+			class:  OccurrenceNotPermitted,
+			result: VerdictUnknown,
+			reason: reason,
+			detail: detail,
+		})
 	}
 
-	return probeRun.occurrenceOf(anchor, bound, OccurrenceNotPermitted, VerdictViolation, "",
-		fmt.Sprintf("policy does not allow this relation: %s; the pair allows %s only, and a different relation is not allowed because one is", factText(bound), r.ob.Relation.Kind))
+	return probeRun.occurrenceOf(anchor, bound, occurrenceOutcome{
+		class:  OccurrenceNotPermitted,
+		result: VerdictViolation,
+		detail: fmt.Sprintf("policy does not allow this relation: %s; the pair allows %s only, and a different relation is not allowed because one is", factText(bound), r.ob.Relation.Kind),
+	})
 }

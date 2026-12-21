@@ -9,7 +9,7 @@ shell = '{{ "powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypa
 dir = "{{config_root}}"
 
 [vars]
-go_version = "1.27.4"
+go_version = "1.27.5"
 node_version = "24.23.0"
 golangci_lint_version = "v2.15.0"
 gofumpt_version = "v0.12.0"
@@ -1120,7 +1120,10 @@ exit 1
 description = "Run the oracle on every bench task; every task must score 1.0 (no LLM)."
 depends = ["tools:cbm"]
 dir = "{{config_root}}/bench"
-usage = 'flag "--repo <id>" help "run only the tasks of this repository of bench/tasks.json"'
+usage = '''
+flag "--repo <id>" help "run only the tasks of this repository of bench/tasks.json"
+flag "--ci" help "fit trials to a standard private GitHub Actions Linux runner"
+'''
 run = '''
 set -euo pipefail
 repo_args=() include=()
@@ -1136,7 +1139,12 @@ bash scripts/build-images.sh "${repo_args[@]}"
 uv run --frozen python scripts/check_tasks.py datasets/concordia-bench "${repo_args[@]}"
 # A named job: concurrent smoke runs of different repositories must not read each other's results.
 job="smoke-${usage_repo:-all}-$(date -u +%Y%m%dT%H%M%S)"
-uv run --frozen harbor run -c configs/smoke.yaml --job-name "$job" "${include[@]}"
+resources=()
+if [[ ${usage_ci:-false} == true ]]; then
+  # The runner has 2 CPUs and 8 GB RAM. Run one trial at a time and reserve memory for the host.
+  resources=(--n-concurrent 1 --override-cpus 2 --override-memory-mb 5120)
+fi
+uv run --frozen harbor run -c configs/smoke.yaml --job-name "$job" "${resources[@]}" "${include[@]}"
 uv run --frozen python scripts/analyze_results.py "jobs/$job" --require 1.0
 '''
 run_windows = '''

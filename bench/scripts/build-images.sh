@@ -9,9 +9,12 @@ bench="$root/bench"
 only=""
 if [ "${1:-}" = "--repo" ]; then only="${2:?--repo needs an id}"; fi
 
-for tool in "$root/.bin/go/bin/go" "$root/.bin/codebase-memory-mcp"; do
-  [ -x "$tool" ] || { echo "build-images: missing $tool; run mise run tools:install" >&2; exit 1; }
-done
+require_tool() {
+  local tool="$1" task="$2"
+  [ -x "$tool" ] || { echo "build-images: missing $tool; run mise run $task" >&2; exit 1; }
+}
+require_tool "$root/.bin/go/bin/go" tools:install
+require_tool "$root/.bin/codebase-memory-mcp" tools:cbm
 
 host="$(uname -s)-$(uname -m)"
 [ "$host" = "Linux-x86_64" ] || { echo "build-images: .bin/codebase-memory-mcp is built for $host; build the base image on a Linux x86_64 host" >&2; exit 1; }

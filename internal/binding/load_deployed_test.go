@@ -37,6 +37,9 @@ func validDeployedMatches() map[string]binding.Match {
 		"{kind: infraResource, environment: production, address: 'kubernetes_namespace.payments'}": {
 			Kind: binding.MatchInfraResource, Environment: "production", Address: "kubernetes_namespace.payments",
 		},
+		"{kind: infraResource, environment: production, address: 'rbac.authorization.k8s.io/ClusterRoleBinding/_/admin'}": {
+			Kind: binding.MatchInfraResource, Environment: "production", Address: "rbac.authorization.k8s.io/ClusterRoleBinding/_/admin",
+		},
 		"{kind: composeService, file: compose.yaml, service: billing}": {
 			Kind: binding.MatchComposeService, File: "compose.yaml", Service: "billing",
 		},
@@ -47,13 +50,14 @@ func validDeployedMatches() map[string]binding.Match {
 // invalidDeployedMatches gives match items that a load reports as CO-BND-002, by name.
 func invalidDeployedMatches() map[string]string {
 	return map[string]string{
-		"missing name":       "{kind: workload, environment: production, resourceKind: Deployment}",
-		"unknown key":        "{kind: workload, environment: production, resourceKind: Deployment, name: x, bogus: y}",
-		"foreign field":      "{kind: image, repository: r, name: x}",
-		"undeclared env":     "{kind: route, environment: qa, name: x}",
-		"no environment":     "{kind: infraResource, address: a}",
-		"compose no service": "{kind: composeService, file: compose.yaml}",
-		"unknown kind":       "{kind: nope, value: x}",
+		"missing name":            "{kind: workload, environment: production, resourceKind: Deployment}",
+		"unknown key":             "{kind: workload, environment: production, resourceKind: Deployment, name: x, bogus: y}",
+		"foreign field":           "{kind: image, repository: r, name: x}",
+		"undeclared env":          "{kind: route, environment: qa, name: x}",
+		"no environment":          "{kind: infraResource, address: a}",
+		"malformed infraResource": "{kind: infraResource, environment: production, address: 'rbac.authorization.k8s.io/ClusterRoleBinding//admin'}",
+		"compose no service":      "{kind: composeService, file: compose.yaml}",
+		"unknown kind":            "{kind: nope, value: x}",
 	}
 }
 

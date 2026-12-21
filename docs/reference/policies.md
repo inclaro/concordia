@@ -1,6 +1,6 @@
 # Policies reference
 
-A policy pack is a YAML file that holds rules. Concordia compiles each rule against the architecture and evaluates it on the graph. This page describes the `PolicyPack` format, the five predicates, selectors and their dimensions, typed rules (the `obligation` block), the `evidence` block, precedence, edge-kind tokens, and confidence levels.
+A policy pack is a YAML file that holds rules. Concordia compiles each rule against the architecture and evaluates it on the graph. This page describes the `PolicyPack` format, the fourteen predicates, selectors and their dimensions, typed rules (the `obligation` block), the `evidence` block, precedence, edge-kind tokens, and confidence levels.
 
 For a task-oriented guide, see [Write policies](../how-to/write-policies.md). For the meaning of the verdicts, see [Results reference](results.md).
 
@@ -279,6 +279,8 @@ An observed edge between two subjects is reported when the architecture declares
 | `require.graphProperty` | `acyclic` | The only property. |
 | `require.edges` | list of edge tokens, required, at least 1 | Edge kinds that count. |
 | `require.collapseBy` | `architectureBinding` | Code entities are collapsed to their bound CALM nodes before cycles are searched. |
+
+To cap the number of cycles as a single counted budget (for example allowing up to *N* existing cycles while blocking an increase above *N*), use [`budget`](#budget) with `measure: cycles` instead of `require.graphProperty: acyclic`.
 
 ### `denyPath`
 

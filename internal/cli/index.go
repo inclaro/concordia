@@ -208,13 +208,15 @@ func indexHandler(ctx context.Context, app *Context, repoPath string, opts *inde
 }
 
 // indexProjects indexes the selected projects of the workspace and writes their coverage files.
-func indexProjects(ctx context.Context, app *Context, wsp *workspace.Workspace, opts *indexOptions) ([]indexSummary, error) {
+func indexProjects(ctx context.Context, app *Context, wsp *workspace.Workspace, opts *indexOptions) error {
 	selected, err := conformance.SelectProjects(wsp, opts.projects)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	return indexSelected(ctx, &indexRequest{app: app, wsp: wsp, opts: opts, selected: selected})
+	_, err = indexSelected(ctx, &indexRequest{app: app, wsp: wsp, opts: opts, selected: selected})
+
+	return err
 }
 
 // indexRepository calls `index_repository` and gives CO-OBS-001 when CBM reports an error. It gives the

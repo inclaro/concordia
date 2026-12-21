@@ -234,15 +234,28 @@ func (r *obligationRun) satisfy(anchor string, valid []*BoundEdge) {
 // provider may have merged the occurrence.
 func (r *obligationRun) satisfaction(anchor string, bound *BoundEdge, need policy.Completeness) OccurrenceResult {
 	if block := r.claimBlocked(need); block != nil {
-		return r.occurrenceOf(anchor, bound, OccurrenceMatching, VerdictUnknown, block.reason, block.detail)
+		return r.occurrenceOf(anchor, bound, occurrenceOutcome{
+			class:  OccurrenceMatching,
+			result: VerdictUnknown,
+			reason: block.reason,
+			detail: block.detail,
+		})
 	}
 
 	if r.mayHaveMergedOccurrences(bound, need) {
-		return r.occurrenceOf(anchor, bound, OccurrenceMatching, VerdictUnknown, ReasonCoverageIncomplete,
-			"the provider may have merged occurrences of this fact ("+strings.Join(bound.Edge.LossModes, ", ")+"); completeness complete needs every occurrence")
+		return r.occurrenceOf(anchor, bound, occurrenceOutcome{
+			class:  OccurrenceMatching,
+			result: VerdictUnknown,
+			reason: ReasonCoverageIncomplete,
+			detail: "the provider may have merged occurrences of this fact (" + strings.Join(bound.Edge.LossModes, ", ") + "); completeness complete needs every occurrence",
+		})
 	}
 
-	return r.occurrenceOf(anchor, bound, OccurrenceMatching, VerdictPass, "", "the necessary relation is present: "+factText(bound))
+	return r.occurrenceOf(anchor, bound, occurrenceOutcome{
+		class:  OccurrenceMatching,
+		result: VerdictPass,
+		detail: "the necessary relation is present: " + factText(bound),
+	})
 }
 
 // mayHaveMergedOccurrences says whether the provider may have merged occurrences of a fact that a complete claim needs
@@ -332,8 +345,12 @@ func (r *obligationRun) groupConflict(anchor string, group []*BoundEdge) *Occurr
 
 	slices.SortFunc(sources, compareLocations)
 
-	occ := r.occurrenceOf(anchor, group[0], OccurrenceConflict, VerdictUnknown, ReasonEvidenceConflict,
-		fmt.Sprintf("%d facts of the role %s disagree about the property %s: %s; no source wins", len(group), roleName(group[0].Edge.Role), name, locationList(sources)))
+	occ := r.occurrenceOf(anchor, group[0], occurrenceOutcome{
+		class:  OccurrenceConflict,
+		result: VerdictUnknown,
+		reason: ReasonEvidenceConflict,
+		detail: fmt.Sprintf("%d facts of the role %s disagree about the property %s: %s; no source wins", len(group), roleName(group[0].Edge.Role), name, locationList(sources)),
+	})
 	occ.Sources = sources
 
 	return &occ

@@ -101,6 +101,8 @@ type Conflict struct {
 type Set struct {
 	// ByObserved maps an observed ID to its CALM IDs (sorted). Conflicted nodes are absent.
 	ByObserved map[string][]string
+	// ObservedEnvs records the declared environment of each bound observed entity ("" if unscoped).
+	ObservedEnvs map[string]string
 	// MatchCounts maps a binding ID to the number of observed nodes that the
 	// binding matched (before the specificity filter).
 	MatchCounts map[string]int
@@ -173,7 +175,7 @@ func Resolve(bindings []Binding, nodes []observation.ObservedNode, buildFiles []
 	matchers := newMatchers(bindings, buildPackages(buildFiles), cfg)
 	matchCounts := zeroCounts(bindings)
 	set := Set{
-		ByObserved: map[string][]string{}, MatchCounts: matchCounts, Conflicts: []Conflict{},
+		ByObserved: map[string][]string{}, ObservedEnvs: map[string]string{}, MatchCounts: matchCounts, Conflicts: []Conflict{},
 		Ambiguous: map[string][]string{}, UsedBy: map[string][]string{}, CardinalityBreaches: []CardinalityBreach{},
 	}
 	agree := agreementTracker{any: map[string]bool{}}
@@ -190,6 +192,7 @@ func Resolve(bindings []Binding, nodes []observation.ObservedNode, buildFiles []
 			continue
 		}
 
+		set.ObservedEnvs[node.ObservedID] = node.Environment
 		resolveNode(&set, node.ObservedID, hits, &agree)
 	}
 

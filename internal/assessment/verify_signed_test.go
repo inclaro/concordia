@@ -65,8 +65,14 @@ func signedCheckCosignArguments(t *testing.T, cosign, root string) {
 		t.Fatal(err)
 	}
 
+	// The confined bundle path may resolve a symlink in the temp directory's ancestors.
+	bundle, err := filepath.EvalSymlinks(verifyBundlePath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, want := range []string{
-		"verify-blob --bundle=" + verifyBundlePath(root),
+		"verify-blob --bundle=" + bundle,
 		"--certificate-identity=alice@example.com", "--certificate-oidc-issuer=https://accounts.example.com",
 	} {
 		if !strings.Contains(string(args), want) {

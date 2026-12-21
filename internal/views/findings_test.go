@@ -2,6 +2,9 @@ package views_test
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -471,6 +474,11 @@ func hasCurrentContracts(v *conformance.ViewResult) bool {
 	return v.DigestContract == views.DigestContract && v.ProjectionContract == views.ProjectionContract && !v.ContractChanged
 }
 
+// hasViewLists says whether a view initializes all slice fields instead of leaving them nil.
+func hasViewLists(v *conformance.ViewResult) bool {
+	return v.Depicts.Elements != nil && v.Depicts.Relationships != nil && v.Scope != nil
+}
+
 // requireViewInterface checks the interface values that every view carries.
 func requireViewInterface(t *testing.T, v *conformance.ViewResult) {
 	t.Helper()
@@ -479,7 +487,7 @@ func requireViewInterface(t *testing.T, v *conformance.ViewResult) {
 		t.Errorf("view %s = %+v", v.ID, v)
 	}
 
-	if v.Depicts.Elements == nil || v.Depicts.Relationships == nil || v.Scope == nil {
+	if !hasViewLists(v) {
 		t.Errorf("view %s has a nil list: %+v", v.ID, v)
 	}
 }
@@ -501,6 +509,25 @@ func isRegeneratedAndPassing(v *conformance.ViewResult) bool {
 		v.Freshness.Verification == views.VerificationRegenerated
 }
 
+// isAuthoredWithoutFreshness says whether an authored view has no generated link and marks freshness not applicable.
+func isAuthoredWithoutFreshness(v *conformance.ViewResult) bool {
+	return v.GeneratedFrom == nil && v.Freshness.Status == conformance.VerdictNotApplicable
+}
+
+func viewResultByID(t *testing.T, results []conformance.ViewResult, id string) *conformance.ViewResult {
+	t.Helper()
+
+	for i := range results {
+		if results[i].ID == id {
+			return &results[i]
+		}
+	}
+
+	t.Fatalf("missing view %s in %+v", id, results)
+
+	return nil
+}
+
 // Each view has its four results and the assessment-currency interface of design D15.
 func TestViewResultCarriesTheAssessmentInterface(t *testing.T) {
 	t.Parallel()
@@ -512,33 +539,72 @@ func TestViewResultCarriesTheAssessmentInterface(t *testing.T) {
 
 	out := evaluate(t, in, gitAt(files), policy.UnknownFail)
 
-	if len(out.Views) != 2 || !slices.Contains([]string{"payments-prose", "payments-container"}, out.Views[0].ID) {
+	if len(out.Views) != 2 {
 		t.Fatalf("views = %+v", out.Views)
 	}
 
-	var generated, authored *conformance.ViewResult
-
 	for i := range out.Views {
 		requireViewInterface(t, &out.Views[i])
-
-		switch out.Views[i].ID {
-		case "payments-container":
-			generated = &out.Views[i]
-		case "payments-prose":
-			authored = &out.Views[i]
-		}
 	}
+
+	generated := viewResultByID(t, out.Views, "payments-container")
+	authored := viewResultByID(t, out.Views, "payments-prose")
 
 	// The generated artifact is linked to its view snapshot (spec "Artifact is linked to its view snapshot").
 	if !isLinkedTo(generated.GeneratedFrom, def, *generated.SemanticDigest) {
 		t.Errorf("generatedFrom = %+v", generated.GeneratedFrom)
 	}
 
-	if authored.GeneratedFrom != nil || authored.Freshness.Status != conformance.VerdictNotApplicable {
+	if !isAuthoredWithoutFreshness(authored) {
 		t.Errorf("authored view = %+v", authored)
 	}
 
 	if !isRegeneratedAndPassing(generated) {
 		t.Errorf("generated view = %+v", generated)
+	}
+}
+
+func TestFreshnessWrongPinIsUnknownWithoutViewStaleFindings(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake CLI is a shell script")
+	}
+
+	dir := t.TempDir()
+	fakeCLI := filepath.Join(dir, "structurizr-wrong-version")
+	script := "#!/bin/sh\nif [ \"$1\" = version ]; then echo 'structurizr-cli: 2024.01.01'; exit 0; fi\nexit 1\n"
+
+	if err := os.WriteFile(fakeCLI, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	view := containerView("payments-container")
+	view.Output.Exports = []views.Export{{Format: "mermaid", Path: "docs/architecture/views/payments-container.mmd"}}
+	in := testInputs(t, "HTTPS", view)
+	def := &in.Workspace.Views[0]
+	files := committedFiles(t, in, def)
+
+	out, err := views.Evaluate(t.Context(), &conformance.ViewEvalInput{
+		State: &conformance.ViewInput{
+			Workspace: in.Workspace, Reconcile: in.Observed.Reconcile, Evidence: in.Observed.Evidence, Bindings: in.Bindings,
+			Policies: in.Policies, Coverage: in.Observed.Coverage, Reconciliation: in.Reconciliation,
+		},
+		Git:         gitAt(files),
+		Getenv:      func(key string) string { return map[string]string{"STRUCTURIZR_CLI": fakeCLI}[key] },
+		ToolVersion: "test",
+		OnUnknown:   policy.UnknownFail,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rule := ruleOf(t, out, views.RuleFreshness)
+	if rule.Verdict != conformance.VerdictUnknown {
+		t.Fatalf("VIEW-FRESH-001 verdict = %s, want unknown (reasons: %+v)", rule.Verdict, rule.Reasons)
+	}
+
+	if found := findingsOf(out, views.RuleFreshness); len(found) != 0 {
+		t.Errorf("unexpected VIEW-FRESH-001 findings when generator cannot run: %+v", found)
 	}
 }

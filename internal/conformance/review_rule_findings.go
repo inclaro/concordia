@@ -59,8 +59,8 @@ func reviewObligationID(ruleID, subject, environment, key string) string {
 // reviewFindingFingerprint is the fingerprint of a review finding: the rule, the source (the required entry id, the
 // subject), the target, and the canonical edge kind `review:<reason>`. The assessment version and the file are not
 // inputs, so a finding survives a new version of the same assessment.
-func reviewFindingFingerprint(ruleID, source, target, reason string) string {
-	return Fingerprint(Parts{RuleID: ruleID, SourceArchitectureID: source, TargetArchitectureID: target, CanonicalEdgeKind: "review:" + reason})
+func reviewFindingParts(ruleID, source, target, reason string) Parts {
+	return Parts{RuleID: ruleID, SourceArchitectureID: source, TargetArchitectureID: target, CanonicalEdgeKind: "review:" + reason}
 }
 
 func reviewFinding(plan *policy.RulePlan, spec *reviewSpec) Finding {
@@ -69,27 +69,29 @@ func reviewFinding(plan *policy.RulePlan, spec *reviewSpec) Finding {
 		related = append(related, RelatedRef{Kind: "assessment", ID: id})
 	}
 
+	parts := reviewFindingParts(plan.RuleID, spec.Source, spec.Target, spec.Reason)
 	finding := Finding{
-		Fingerprint:      reviewFindingFingerprint(plan.RuleID, spec.Source, spec.Target, spec.Reason),
-		RuleID:           plan.RuleID,
-		Severity:         plan.Severity,
-		Kind:             FindingKind(reviewKindPrefix + spec.Reason),
-		Message:          spec.Message,
-		Source:           Endpoint{ArchitectureID: spec.Source},
-		Target:           Endpoint{ArchitectureID: spec.Target},
-		EvidencePath:     []EvidenceStep{},
-		RelatedLocations: []Location{},
-		Location:         spec.Location,
-		NextAction:       spec.NextAction,
-		ObligationID:     reviewObligationID(plan.RuleID, spec.Subject, spec.Environment, spec.Key),
-		Subject:          spec.Subject,
-		Environment:      spec.Environment,
-		Result:           spec.Result,
-		Expected:         spec.Expected,
-		Observed:         spec.Observed,
-		ProviderLimits:   ProviderLimits{Families: []FamilyLimit{}},
-		Area:             AreaAssessmentCurrency,
-		Related:          related,
+		Fingerprint:        Fingerprint(parts),
+		LegacyFingerprints: []string{LegacyFingerprint(parts)},
+		RuleID:             plan.RuleID,
+		Severity:           plan.Severity,
+		Kind:               FindingKind(reviewKindPrefix + spec.Reason),
+		Message:            spec.Message,
+		Source:             Endpoint{ArchitectureID: spec.Source},
+		Target:             Endpoint{ArchitectureID: spec.Target},
+		EvidencePath:       []EvidenceStep{},
+		RelatedLocations:   []Location{},
+		Location:           spec.Location,
+		NextAction:         spec.NextAction,
+		ObligationID:       reviewObligationID(plan.RuleID, spec.Subject, spec.Environment, spec.Key),
+		Subject:            spec.Subject,
+		Environment:        spec.Environment,
+		Result:             spec.Result,
+		Expected:           spec.Expected,
+		Observed:           spec.Observed,
+		ProviderLimits:     ProviderLimits{Families: []FamilyLimit{}},
+		Area:               AreaAssessmentCurrency,
+		Related:            related,
 	}
 
 	if plan.Owner != "" {

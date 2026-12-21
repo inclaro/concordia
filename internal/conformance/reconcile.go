@@ -105,8 +105,18 @@ func scanEdgesWith(input *ReconcileInput, kinds map[observation.CanonicalEdgeKin
 	return sc.scan
 }
 
+// isPrunedEdge reports whether an evidence edge was downgraded by deterministic
+// external-homonym pruning and kept in evidence solely for audit transparency.
+func isPrunedEdge(edge *observation.EvidenceEdge) bool {
+	return edge != nil && edge.Properties[observation.PropertyPruned] != ""
+}
+
 // take sorts one evidence edge into the bound edges, the half-bound edges, or a skip count.
 func (sc *edgeScanner) take(edge *observation.EvidenceEdge) {
+	if isPrunedEdge(edge) {
+		return
+	}
+
 	if !scanKind(sc.kinds, edge.Kind) {
 		sc.scan.Skipped.Unsupported += unsupportedKind(edge.Kind)
 
@@ -150,7 +160,11 @@ func (sc *edgeScanner) place(bound *BoundEdge) {
 
 	sc.scan.Skipped.Unbound++
 
-	if sc.keepHalfBound && (hasFrom || hasTo) {
+	if !sc.keepHalfBound {
+		return
+	}
+
+	if hasFrom || hasTo {
 		sc.scan.HalfBound = append(sc.scan.HalfBound, bound)
 	}
 }

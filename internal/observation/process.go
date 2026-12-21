@@ -16,6 +16,7 @@ import (
 const (
 	versionTimeout = 15 * time.Second
 	indexTool      = "index_repository"
+	versionFlag    = "--version"
 	// stopGrace is the time that a CBM process gets to end after its stdin closes, before it is killed.
 	stopGrace = 2 * time.Second
 )
@@ -66,9 +67,12 @@ func ProcessOptionsFrom(o *workspace.Observation) ProcessOptions {
 // or breaks the session kills the process; the next call starts a new one.
 // Close ends the process.
 type ProcessClient struct {
-	sess *session
-	opts ProcessOptions
-	mu   sync.Mutex
+	sess          *session
+	preferredExec string
+	opts          ProcessOptions
+	mu            sync.Mutex
+	resolveMu     sync.Mutex
+	resolvedExec  bool
 }
 
 // NewProcessClient makes a ProcessClient. It starts no process.
@@ -76,14 +80,84 @@ func NewProcessClient(opts ProcessOptions) *ProcessClient {
 	return &ProcessClient{opts: opts}
 }
 
+// SetPreferredExecutable configures a locally discovered running daemon binary
+// to prefer over opts.Executable only if its reported version is VersionSupported.
+func (c *ProcessClient) SetPreferredExecutable(executable string) {
+	c.resolveMu.Lock()
+	defer c.resolveMu.Unlock()
+
+	c.mu.Lock()
+	c.preferredExec = executable
+	c.resolvedExec = false
+	c.mu.Unlock()
+}
+
 // Executable gives the executable name or path as it is configured.
 func (c *ProcessClient) Executable() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	return c.opts.Executable
+}
+
+// resolvePreferred probes preferredExec once with ctx and adopts it as
+// opts.Executable only when its version is VersionSupported.
+func (c *ProcessClient) resolvePreferred(ctx context.Context) {
+	c.resolveMu.Lock()
+	defer c.resolveMu.Unlock()
+
+	candidate, ok := c.takePreferredCandidate()
+	if !ok || !probeSupportedExecutable(ctx, candidate) {
+		return
+	}
+
+	c.mu.Lock()
+	c.opts.Executable = candidate
+	c.mu.Unlock()
+}
+
+func (c *ProcessClient) takePreferredCandidate() (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.resolvedExec || c.preferredExec == "" {
+		c.resolvedExec = true
+
+		return "", false
+	}
+
+	c.resolvedExec = true
+
+	return c.preferredExec, true
+}
+
+func probeSupportedExecutable(ctx context.Context, candidate string) bool {
+	res, err := procexec.Run(ctx, candidate, []string{versionFlag}, procexec.Options{Timeout: versionTimeout})
+	if err != nil || !execSucceeded(&res) {
+		return false
+	}
+
+	ver, ok := ParseVersion(res.Stdout + "\n" + res.Stderr)
+	if !ok {
+		return false
+	}
+
+	assessment, _, assessErr := AssessBuild(ver)
+
+	return assessErr == nil && assessment.Support == VersionSupported
+}
+
+func execSucceeded(res *procexec.Result) bool {
+	return !res.TimedOut && res.Code == 0
 }
 
 // Version runs `<executable> --version` and reads the version.
 func (c *ProcessClient) Version(ctx context.Context) (string, error) {
-	res, err := procexec.Run(ctx, c.opts.Executable, []string{"--version"}, procexec.Options{Timeout: versionTimeout})
+	c.resolvePreferred(ctx)
+
+	execPath := c.Executable()
+
+	res, err := procexec.Run(ctx, execPath, []string{versionFlag}, procexec.Options{Timeout: versionTimeout})
 	if err != nil {
 		return "", c.spawnFailure(err)
 	}
@@ -92,12 +166,14 @@ func (c *ProcessClient) Version(ctx context.Context) (string, error) {
 		return v, nil
 	}
 
-	return "", diag.Fail(diag.OBS001, diag.Detail(fmt.Sprintf("cannot read the version from '%s --version'", c.opts.Executable)))
+	return "", diag.Fail(diag.OBS001, diag.Detail(fmt.Sprintf("cannot read the version from '%s --version'", execPath)))
 }
 
 // Call runs one tool. Read-only tools are retried after a CO-OBS-001 failure,
 // with a new process when the failure ended the session.
 func (c *ProcessClient) Call(ctx context.Context, tool string, args map[string]any) (json.RawMessage, error) {
+	c.resolvePreferred(ctx)
+
 	maxRetries := 0
 	if _, ok := readOnlyTools[tool]; ok {
 		maxRetries = max(0, c.opts.Retries)

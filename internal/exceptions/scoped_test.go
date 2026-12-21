@@ -87,7 +87,7 @@ func TestParseScopedWaiver(t *testing.T) {
 			t.Fatalf("got %+v, %v", got, err)
 		}
 
-		r := exceptions.ApplyDispositions([]exceptions.Key{{Fingerprint: fp(1), RuleID: "R"}}, nil, got, at(t, "2026-06-01T00:00:00Z"), nil)
+		r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{{Fingerprint: fp(1), RuleID: "R"}}, Waivers: got, Now: at(t, "2026-06-01T00:00:00Z")})
 		if want := (exceptions.Assignment{Disposition: exceptions.DispositionWaived, Ref: idOne}); r.Assignments[0] != want {
 			t.Errorf("assignment = %+v, want %+v", r.Assignments[0], want)
 		}
@@ -291,7 +291,7 @@ func TestScopedDispositions(t *testing.T) {
 	t.Run("a waiver for staging does not cover production", func(t *testing.T) {
 		t.Parallel()
 
-		r := exceptions.ApplyDispositions([]exceptions.Key{paymentsKey("staging", 1), paymentsKey("production", 2)}, nil, []exceptions.Waiver{staging}, now, nil)
+		r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{paymentsKey("staging", 1), paymentsKey("production", 2)}, Waivers: []exceptions.Waiver{staging}, Now: now})
 
 		want := []exceptions.Assignment{{Disposition: exceptions.DispositionWaived, Ref: "WV-1"}, {Disposition: exceptions.DispositionActive}}
 		wantAssignments(t, r.Assignments, want)
@@ -309,7 +309,7 @@ func TestScopedDispositions(t *testing.T) {
 		bare := paymentsKey("staging", 3)
 		bare.Subject = ""
 
-		r := exceptions.ApplyDispositions([]exceptions.Key{other, elsewhere, bare}, nil, []exceptions.Waiver{staging}, now, []string{ruleOne})
+		r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{other, elsewhere, bare}, Waivers: []exceptions.Waiver{staging}, Now: now, RulesRun: []string{ruleOne}})
 		wantAllActive(t, r.Assignments)
 	})
 
@@ -320,7 +320,7 @@ func TestScopedDispositions(t *testing.T) {
 		first, second := paymentsKey("staging", 1), paymentsKey("staging", 2)
 		second.ObligationID = "ob-2"
 
-		r := exceptions.ApplyDispositions([]exceptions.Key{first, second}, nil, []exceptions.Waiver{w}, now, nil)
+		r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{first, second}, Waivers: []exceptions.Waiver{w}, Now: now})
 		if r.Assignments[0].Disposition != exceptions.DispositionActive || r.Assignments[1].Disposition != exceptions.DispositionWaived {
 			t.Errorf("assignments = %+v", r.Assignments)
 		}
@@ -331,7 +331,7 @@ func TestScopedDispositions(t *testing.T) {
 		t.Parallel()
 
 		for _, n := range []int{1, 7} {
-			r := exceptions.ApplyDispositions([]exceptions.Key{paymentsKey("staging", n)}, nil, []exceptions.Waiver{staging}, now, []string{ruleOne})
+			r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{paymentsKey("staging", n)}, Waivers: []exceptions.Waiver{staging}, Now: now, RulesRun: []string{ruleOne}})
 			if !isWaivedWithoutWarnings(&r) {
 				t.Errorf("fingerprint %d: %+v, orphaned %v, diagnostics %v", n, r.Assignments, r.OrphanedWaivers, codes(r.Diagnostics))
 			}
@@ -343,7 +343,7 @@ func TestScopedDispositions(t *testing.T) {
 
 		withScope := exceptions.Key{Fingerprint: fp(1), RuleID: ruleOne, Subject: "payments", Environment: "staging", ObligationID: "ob-1"}
 
-		r := exceptions.ApplyDispositions([]exceptions.Key{withScope, finding(2)}, nil, []exceptions.Waiver{waiver(1, "2026-12-31", idOne)}, now, nil)
+		r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{withScope, finding(2)}, Waivers: []exceptions.Waiver{waiver(1, "2026-12-31", idOne)}, Now: now})
 
 		want := []exceptions.Assignment{{Disposition: exceptions.DispositionWaived, Ref: idOne}, {Disposition: exceptions.DispositionActive}}
 		wantAssignments(t, r.Assignments, want)
@@ -361,7 +361,7 @@ func TestScopedWaiversCompeteByTheSameOrder(t *testing.T) {
 	byFinding := waiver(1, "2026-10-01", "WV-0")
 
 	pick := func(waivers ...exceptions.Waiver) exceptions.Assignment {
-		return exceptions.ApplyDispositions([]exceptions.Key{paymentsKey("staging", 1)}, nil, waivers, now, nil).Assignments[0]
+		return exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{paymentsKey("staging", 1)}, Waivers: waivers, Now: now}).Assignments[0]
 	}
 
 	if got := pick(expired, soon); got != (exceptions.Assignment{Disposition: exceptions.DispositionWaived, Ref: "WV-3"}) {
@@ -432,7 +432,7 @@ func TestUnmatchedScopedWaiverWarnsAndStays(t *testing.T) {
 		waiver(7, "2026-12-31", "WV-2"),
 	}
 
-	r := exceptions.ApplyDispositions([]exceptions.Key{finding(1)}, nil, waivers, now, []string{ruleOne})
+	r := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{finding(1)}, Waivers: waivers, Now: now, RulesRun: []string{ruleOne}})
 
 	if !slices.Equal(r.OrphanedWaivers, []string{"WV-1", "WV-2"}) {
 		t.Fatalf("orphaned = %v", r.OrphanedWaivers)

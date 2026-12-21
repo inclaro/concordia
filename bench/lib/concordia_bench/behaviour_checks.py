@@ -16,9 +16,11 @@ def _offline(check: dict) -> bool:
 
 def deterministic(ctx, check):
     offline = _offline(check)
-    indexed = ctx.run(concordia_argv(offline, "index"))
-    if indexed.exit != 0:
-        return exit_result(indexed, "")
+    if not getattr(ctx, "is_already_indexed", lambda _o: False)(offline):
+        indexed = ctx.run(concordia_argv(offline, "index"))
+        if indexed.exit != 0:
+            return exit_result(indexed, "")
+        getattr(ctx, "mark_indexed", lambda _o: None)(offline)
     (code1, first), (code2, second) = (ctx.concordia_check(offline, index=False) for _ in range(2))
     digests = [r.get("summary", {}).get("resultDigest") for r in (first, second)]
     problems = exit_problems(code2, code1)

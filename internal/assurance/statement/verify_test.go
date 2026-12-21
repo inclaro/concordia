@@ -51,6 +51,18 @@ func checkResultBundle(t *testing.T) (loaded statement.Loaded, path string) {
 	return mustParse(t, "build/results/unit.json", data), writeFile(t, "unit.json", data)
 }
 
+// resolvedFixturePath gives the real path of a local key fixture after following any temp directory symlinks.
+func resolvedFixturePath(t *testing.T, path string) string {
+	t.Helper()
+
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return resolved
+}
+
 // acceptOnly is a fake cosign that records its arguments, accepts a verification only when it is given the key, and
 // otherwise fails with the recorded output of a real rejection.
 func acceptOnly(t *testing.T, key, argsFile string) string {
@@ -171,7 +183,7 @@ func TestVerifyValidSignatureIsProducerAuthenticated(t *testing.T) {
 		producer("ci", key, workspace.ProducerClaimCheckResult),
 	}
 
-	got := runVerify(t, acceptOnly(t, key, args), &statement.VerifyInput{
+	got := runVerify(t, acceptOnly(t, resolvedFixturePath(t, key), args), &statement.VerifyInput{
 		Path: path, Loaded: loaded, Producers: producers, Root: root,
 	})
 
@@ -179,7 +191,7 @@ func TestVerifyValidSignatureIsProducerAuthenticated(t *testing.T) {
 	expectEqual(t, "producer", got.ProducerID, "ci")
 	expectEqual(t, "subject", got.Subject, statement.SubjectUnchecked)
 	expectAuthenticated(t, admission(got, producers, workspace.ProducerClaimCheckResult))
-	expectCosignArguments(t, args, "verify-blob-attestation --bundle="+path+" --type="+statement.PredicateCheckResult+" --check-claims=false --key="+other)
+	expectCosignArguments(t, args, "verify-blob-attestation --bundle="+path+" --type="+statement.PredicateCheckResult+" --check-claims=false --key="+resolvedFixturePath(t, other))
 	expectNoDiagnostics(t, &got, "build/results/unit.json")
 }
 
@@ -218,7 +230,7 @@ func TestVerifyOfflineWithATrustedRootRunsCosignWithIt(t *testing.T) {
 	key := writeFile(t, "ci.pub", []byte("key"))
 	producers := []workspace.Producer{producer("ci", key, workspace.ProducerClaimCheckResult)}
 
-	got := runVerify(t, acceptOnly(t, key, args), &statement.VerifyInput{
+	got := runVerify(t, acceptOnly(t, resolvedFixturePath(t, key), args), &statement.VerifyInput{
 		Path: path, Loaded: loaded, Producers: producers, Offline: true, TrustedRoot: "/ws/.sigstore/trusted_root.json",
 		Root: filepath.Dir(key),
 	})

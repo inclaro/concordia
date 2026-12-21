@@ -218,6 +218,16 @@ func hasTemplateMarker(parsed *ObjKey) bool {
 	return strings.Contains(parsed.Name, templateMarker) || strings.Contains(parsed.Namespace, templateMarker)
 }
 
+// isPlaceableObjKey says whether an object key has a concrete, non-templated
+// namespace and name suitable for a placement fact.
+func isPlaceableObjKey(parsed *ObjKey) bool {
+	if !hasPlacementNamespace(parsed) {
+		return false
+	}
+
+	return !hasTemplateMarker(parsed)
+}
+
 // workloadPlacementOf gives the name and the namespace of a workload node that
 // has a placement. The bool is false for any other node.
 func workloadPlacementOf(node *ObservedNode) (workloadPlacement, bool) {
@@ -231,7 +241,7 @@ func workloadPlacementOf(node *ObservedNode) (workloadPlacement, bool) {
 	}
 
 	parsed, err := ParseObjKey(key)
-	if err != nil || !hasPlacementNamespace(&parsed) || hasTemplateMarker(&parsed) {
+	if err != nil || !isPlaceableObjKey(&parsed) {
 		return workloadPlacement{}, false
 	}
 
@@ -280,7 +290,7 @@ func synthesizedNamespace(key namespaceKey, clusterOf func(string) string) Obser
 		Environment:   key.environment,
 		Kind:          kindNamespace,
 		Resolution:    ResolutionUnbound,
-		Properties:    map[string]string{"obj_key": objKey},
+		Properties:    map[string]string{propObjKey: objKey},
 	}
 
 	cluster := clusterFor(key.environment, clusterOf)

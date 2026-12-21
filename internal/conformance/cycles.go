@@ -306,15 +306,16 @@ func (r *planRun) cycleCandidate(ids, cyc []string, strong map[string]*BoundEdge
 	loc := edgeLocation(edges[0])
 
 	return candidate{
-		fingerprint:    CycleFingerprint(r.plan.RuleID, ids),
-		kind:           KindCycle,
-		sourceID:       ids[0],
-		targetID:       strings.Join(ids, ","),
-		message:        "dependency cycle: " + strings.Join(append(slices.Clone(cyc), cyc[0]), " -> "),
-		edge:           edges[0],
-		evidencePath:   steps,
-		location:       &loc,
-		extraLocations: extra,
+		fingerprint:        CycleFingerprint(r.plan.RuleID, ids),
+		legacyFingerprints: []string{LegacyCycleFingerprint(r.plan.RuleID, ids)},
+		kind:               KindCycle,
+		sourceID:           ids[0],
+		targetID:           strings.Join(ids, ","),
+		message:            "dependency cycle: " + strings.Join(append(slices.Clone(cyc), cyc[0]), " -> "),
+		edge:               edges[0],
+		evidencePath:       steps,
+		location:           &loc,
+		extraLocations:     extra,
 	}, true
 }
 
