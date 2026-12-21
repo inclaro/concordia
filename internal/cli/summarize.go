@@ -147,7 +147,7 @@ func (f *summaryEvidenceFetcher) fetchProject(ctx context.Context, index int) (*
 		return nil, err
 	}
 
-	part, err := f.conn.Provider.FetchEdges(ctx, ref, f.nativeKinds)
+	part, err := f.conn.Provider.FetchEdgesWithOptions(ctx, ref, f.nativeKinds, observation.FetchOptions{MappedOnly: true})
 	if err != nil {
 		return nil, err
 	}

@@ -62,7 +62,7 @@ func CollectObservedNodes(ctx context.Context, provider observation.Provider, re
 		return nil, fmt.Errorf("list files: %w", err)
 	}
 
-	res, err := provider.FetchEdges(ctx, ref, []string{"DEFINES", "DEFINES_METHOD"})
+	res, err := provider.FetchEdgesWithOptions(ctx, ref, []string{"DEFINES", "DEFINES_METHOD"}, observation.FetchOptions{MappedOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("fetch definition edges: %w", err)
 	}

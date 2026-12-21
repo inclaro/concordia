@@ -71,7 +71,7 @@ func fetchEvidence(ctx context.Context, env *runEnv, input *evidenceIn) (*fetche
 func (c *evidenceReader) fetchEvidenceOf(ctx context.Context, input *evidenceIn) (*fetched, error) {
 	wspace, state, inp := input.workspace, input.state, input.inputs
 
-	evidence, err := c.queryProjects(ctx, state, input.nativeKinds)
+	evidence, err := c.queryProjects(ctx, input)
 	if err != nil {
 		return nil, err
 	}
@@ -232,14 +232,22 @@ func needsPlacement(plans []policy.RulePlan) bool {
 
 // queryProjects fetches the evidence of each project and merges it. A query-level failure in one project marks its
 // coverage `failed` and the run goes on; connection-level and process errors stop the run (exit 3 or 5).
-func (c *evidenceReader) queryProjects(ctx context.Context, state *frozen, nativeKinds []string) (*projectEvidence, error) {
+func (c *evidenceReader) queryProjects(ctx context.Context, input *evidenceIn) (*projectEvidence, error) {
+	wspace, state := input.workspace, input.state
+	bindings := input.inputs.bindings.Bindings
 	evidence := &projectEvidence{filesByProj: make([][]string, len(state.projects))}
 	digests := make([]string, 0, len(state.projects))
 
 	for i := range state.projects {
 		proj := &state.projects[i]
+		opts := codeFetchOptions(wspace, proj, bindings, input.inputs.selected.Plans)
 
-		part, files, err := fetchProject(ctx, state.conn.Provider, proj, nativeKinds)
+		part, files, err := fetchProject(ctx, &projectFetch{
+			provider:    state.conn.Provider,
+			project:     proj,
+			nativeKinds: input.nativeKinds,
+			opts:        opts,
+		})
 		if err != nil {
 			failure, scoped := scopeFailureOf(proj.project.Name, err)
 			if !scoped {

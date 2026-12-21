@@ -64,7 +64,7 @@ type DeploymentInput struct {
 // deployment strategy. Paths get the workspace prefix first, so the environment
 // is attributed from the workspace path as `check` does.
 func DeployedNodes(ctx context.Context, input *DeploymentInput) ([]observation.ObservedNode, error) {
-	res, err := input.Provider.FetchEdges(ctx, input.Ref, deployedNativeKinds())
+	res, err := input.Provider.FetchEdgesWithOptions(ctx, input.Ref, deployedNativeKinds(), observation.FetchOptions{MappedOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("fetch deployment edges: %w", err)
 	}

@@ -329,8 +329,8 @@ func deploySetup(t *testing.T, files map[string]string) (string, cli.Deps) {
 
 	edges := make([]testutil.FakeEdge, 0, 3)
 	edges = append(edges,
-		testutil.InfraEdge(&testutil.InfraEdgeSpec{From: &prod, To: &image, Type: "USES_IMAGE", Extra: map[string]string{"container": "api", "image": "registry.example.com/shop/billing:1.0"}}),
-		testutil.InfraEdge(&testutil.InfraEdgeSpec{From: &staging, To: &image, Type: "USES_IMAGE", Extra: map[string]string{"container": "api", "image": "registry.example.com/shop/billing:1.0"}}),
+		testutil.InfraEdge(&testutil.InfraEdgeSpec{From: &prod, To: &image, Type: "USAGE", Discriminators: testutil.Discriminators{Ref: "image"}, Extra: map[string]string{"container": "api", "image": "registry.example.com/shop/billing:1.0"}}),
+		testutil.InfraEdge(&testutil.InfraEdgeSpec{From: &staging, To: &image, Type: "USAGE", Discriminators: testutil.Discriminators{Ref: "image"}, Extra: map[string]string{"container": "api", "image": "registry.example.com/shop/billing:1.0"}}),
 		testutil.InfraEdge(&testutil.InfraEdgeSpec{From: &prod, To: &namespace, Type: "CONFIGURES", Discriminators: testutil.Discriminators{Via: "k8s"}}),
 	)
 

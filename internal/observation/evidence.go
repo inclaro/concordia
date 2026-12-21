@@ -565,6 +565,8 @@ type GraphSnapshotRef struct {
 	Project string `json:"project"`
 	// GraphGeneration is `cbm:<project>:<16 hex>`.
 	GraphGeneration string `json:"graphGeneration"`
+	// StructureDigest is the sha256 of the graph counts and schema without HeadSHA.
+	StructureDigest string `json:"structureDigest,omitempty"`
 	// HeadSHA is the git head of the index. Empty when CBM gives none.
 	HeadSHA string `json:"headSha"`
 	// Schema holds the edge types and node labels of the graph.
@@ -674,6 +676,18 @@ type EvidenceQueryResult struct {
 	Edges []*EvidenceEdge
 }
 
+// FetchOptions controls optional narrowing of an edge fetch.
+// The zero value preserves FetchEdges semantics.
+type FetchOptions struct {
+	// PathPrefixes, when non-empty, restricts mapped code-edge queries to source
+	// files matching at least one slash-separated prefix (directory ending in "/"
+	// or exact file path). Overlapping prefixes are normalized to a disjoint set.
+	PathPrefixes []string
+	// MappedOnly skips native edge types that the normalization rule table does
+	// not map, omitting Unsupported facts and CO-OBS-016 diagnostics.
+	MappedOnly bool
+}
+
 // Provider is the observation provider interface.
 type Provider interface {
 	Capabilities(ctx context.Context) Capabilities
@@ -686,4 +700,5 @@ type Provider interface {
 	ListFiles(ctx context.Context, ref *GraphSnapshotRef) ([]string, error)
 	Query(ctx context.Context, ref *GraphSnapshotRef, plan EdgeQueryPlan) ([]*EvidenceEdge, error)
 	FetchEdges(ctx context.Context, ref *GraphSnapshotRef, nativeKinds []string) (EvidenceQueryResult, error)
+	FetchEdgesWithOptions(ctx context.Context, ref *GraphSnapshotRef, nativeKinds []string, opts FetchOptions) (EvidenceQueryResult, error)
 }

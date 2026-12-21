@@ -578,19 +578,26 @@ func finishCoverage(runCov *RunCoverage, evaluated *EvaluateOutput) []diag.Diagn
 	return append(diagnostics, evaluated.Diagnostics...)
 }
 
+type projectFetch struct {
+	provider    observation.Provider
+	project     *frozenProject
+	nativeKinds []string
+	opts        observation.FetchOptions
+}
+
 // fetchProject reads the edges and the files of one project and verifies that its graph did not change.
-func fetchProject(ctx context.Context, provider observation.Provider, project *frozenProject, nativeKinds []string) (observation.EvidenceQueryResult, []string, error) {
-	part, err := provider.FetchEdges(ctx, project.ref, nativeKinds)
+func fetchProject(ctx context.Context, req *projectFetch) (observation.EvidenceQueryResult, []string, error) {
+	part, err := req.provider.FetchEdgesWithOptions(ctx, req.project.ref, req.nativeKinds, req.opts)
 	if err != nil {
 		return part, nil, err
 	}
 
-	files, err := provider.ListFiles(ctx, project.ref)
+	files, err := req.provider.ListFiles(ctx, req.project.ref)
 	if err != nil {
 		return part, nil, err
 	}
 
-	if err := provider.VerifyFrozen(ctx, project.ref); err != nil {
+	if err := req.provider.VerifyFrozen(ctx, req.project.ref); err != nil {
 		return part, nil, err
 	}
 

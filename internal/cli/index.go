@@ -39,6 +39,7 @@ type indexOptions struct {
 	include  []string
 	exclude  []string
 	persist  bool
+	force    bool
 }
 
 // Git gives the git port of a workspace root: Deps.NewGit, else the git CLI.
@@ -70,6 +71,7 @@ func newIndexCmd(host *Host) *cobra.Command {
 	cmd.Flags().StringArrayVar(&opts.projects, "project", nil, "workspace project name; repeatable (default: all projects)")
 	addChoiceFlag(cmd, choiceFlag{target: &opts.mode, name: keyMode, usage: "CBM index mode", choices: []string{"fast", "moderate", "full"}})
 	cmd.Flags().BoolVar(&opts.persist, "persist", false, "write the CBM graph artifact to the repository")
+	cmd.Flags().BoolVar(&opts.force, "force", false, "re-index even when the repository files have not changed")
 	cmd.Flags().StringArrayVar(&opts.include, "include", nil, "coverage include glob; repeatable")
 	cmd.Flags().StringArrayVar(&opts.exclude, "exclude", nil, "coverage exclude glob; repeatable")
 

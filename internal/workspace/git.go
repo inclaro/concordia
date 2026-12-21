@@ -29,6 +29,7 @@ const (
 	revParse        = "rev-parse"
 	gitHead         = "HEAD"
 	gitNulFlag      = "-z"
+	gitNameOnlyFlag = "--name-only"
 	gitEndOptions   = "--"
 	// maxFileBuffer is the output limit of git for file contents.
 	maxFileBuffer = 64 << 20
@@ -65,6 +66,18 @@ type GitPort interface {
 	// is not and an error (CO-WRK-012 or CO-WRK-015) when git fails or a reference is unknown.
 	IsAncestor(ctx context.Context, ancestor, descendant string) (bool, error)
 }
+
+// IndexTreeGit exposes fast git tree hashing and commit-to-commit path diffs
+// used by `concordia index` to skip redundant full re-indexes.
+type IndexTreeGit interface {
+	TreeHash(ctx context.Context) (string, error)
+	DiffFilesBetween(ctx context.Context, fromRev, toRev string) ([]string, error)
+}
+
+var (
+	_ IndexTreeGit = (*CliGit)(nil)
+	_ IndexTreeGit = (*FakeGit)(nil)
+)
 
 // ChangeSet is the result of GitPort.ChangedFiles.
 type ChangeSet struct {
@@ -151,12 +164,22 @@ func (g *CliGit) isRepo(ctx context.Context) (bool, error) {
 // headCommit gives the HEAD commit, or "" when the directory is not in a git work tree or the repository has no
 // commit.
 func (g *CliGit) headCommit(ctx context.Context) (string, error) {
+	return g.verifyObject(ctx, gitHead)
+}
+
+// TreeHash implements IndexTreeGit. It gives the tree SHA of HEAD, or "" when the directory is not in a git
+// work tree or the repository has no commit.
+func (g *CliGit) TreeHash(ctx context.Context) (string, error) {
+	return g.verifyObject(ctx, gitHead+"^{tree}")
+}
+
+func (g *CliGit) verifyObject(ctx context.Context, object gitRef) (string, error) {
 	inTree, err := g.inWorkTree(ctx)
 	if err != nil || !inTree {
 		return "", err
 	}
 
-	cmd := gitCommand{args: []string{revParse, "--verify", "--quiet", gitHead}}
+	cmd := gitCommand{args: []string{revParse, "--verify", "--quiet", string(object)}}
 
 	res, err := g.run(ctx, cmd)
 	if err != nil {
@@ -172,7 +195,7 @@ func (g *CliGit) headCommit(ctx context.Context) (string, error) {
 		return sha, nil
 	}
 
-	// --verify --quiet exits non-zero without output when HEAD does not exist: a repository without commit.
+	// --verify --quiet exits non-zero without output when the object does not exist: a repository without commit.
 	if strings.TrimSpace(res.Stdout) == "" && strings.TrimSpace(res.Stderr) == "" {
 		return "", nil
 	}
@@ -393,7 +416,7 @@ func (g *CliGit) ChangedFiles(ctx context.Context, ref string) (ChangeSet, error
 	seen := make(map[string]struct{})
 
 	for _, args := range [][]string{
-		{"diff", "--name-only", gitNulFlag, "--no-renames", "--relative", base, gitEndOptions},
+		{"diff", gitNameOnlyFlag, gitNulFlag, "--no-renames", "--relative", base, gitEndOptions},
 		{"ls-files", "--others", "--exclude-standard", gitNulFlag},
 	} {
 		cmd := gitCommand{args: args}
@@ -491,7 +514,7 @@ func (g *CliGit) ListFilesAt(ctx context.Context, rev string) ([]string, error) 
 		return nil, err
 	}
 
-	cmd := gitCommand{args: []string{"ls-tree", "-r", "--name-only", gitNulFlag, rev, gitEndOptions, "."}}
+	cmd := gitCommand{args: []string{"ls-tree", "-r", gitNameOnlyFlag, gitNulFlag, rev, gitEndOptions, "."}}
 
 	res, err := g.run(ctx, cmd)
 	if err != nil {
@@ -513,6 +536,50 @@ func (g *CliGit) ListFilesAt(ctx context.Context, rev string) ([]string, error) 
 	slices.SortFunc(out, canonjson.CompareUTF16)
 
 	return out, nil
+}
+
+// DiffFilesBetween implements IndexTreeGit. It gives the sorted, unique "/" paths
+// relative to the GitPort root that differ between fromRev and toRev.
+func (g *CliGit) DiffFilesBetween(ctx context.Context, fromRev, toRev string) ([]string, error) {
+	for _, ref := range []gitRef{gitRef(fromRev), gitRef(toRev)} {
+		if err := g.refCheck(ctx, ref); err != nil {
+			return nil, err
+		}
+	}
+
+	cmd := gitCommand{args: []string{"diff-tree", "--no-commit-id", gitNameOnlyFlag, "-r", gitNulFlag, fromRev, toRev}}
+
+	res, err := g.run(ctx, cmd)
+	if err != nil {
+		return nil, err
+	}
+
+	if res.Code != 0 {
+		return nil, cmd.failed(res)
+	}
+
+	prefix, err := g.prefix(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return statusOutput{raw: res.Stdout, prefix: prefix}.diffFiles(), nil
+}
+
+func (s statusOutput) diffFiles() []string {
+	seen := make(map[string]struct{})
+
+	for _, entry := range strings.Split(s.raw, "\x00") {
+		if entry == "" {
+			continue
+		}
+
+		if p, found := s.relative(repoPath(entry)); found {
+			seen[p] = struct{}{}
+		}
+	}
+
+	return sortedKeys(seen)
 }
 
 // IsAncestor implements GitPort. `git merge-base --is-ancestor` exits 0 for an ancestor (or the same commit),
@@ -605,15 +672,26 @@ type FakeGit struct {
 	AncestorErr error
 	// Ignored is the set of paths that IsIgnored reports as ignored.
 	Ignored map[string]bool
-	Rev     string
-	Files   []string
-	Dirty   []string
+	// DiffBetween maps "fromRev..toRev" to the paths returned by DiffFilesBetween.
+	DiffBetween map[string][]string
+	Rev         string
+	Tree        string
+	Files       []string
+	Dirty       []string
 	// Changed is the result of ChangedFiles.
 	Changed ChangeSet
 }
 
 // Revision implements GitPort.
 func (f *FakeGit) Revision(context.Context) (string, error) { return f.Rev, nil }
+
+// TreeHash implements IndexTreeGit.
+func (f *FakeGit) TreeHash(context.Context) (string, error) { return f.Tree, nil }
+
+// DiffFilesBetween implements IndexTreeGit.
+func (f *FakeGit) DiffFilesBetween(_ context.Context, fromRev, toRev string) ([]string, error) {
+	return sortedCopy(f.DiffBetween[fromRev+".."+toRev]), nil
+}
 
 // DirtyFiles implements GitPort.
 func (f *FakeGit) DirtyFiles(context.Context) ([]string, error) { return sortedCopy(f.Dirty), nil }

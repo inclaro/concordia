@@ -174,7 +174,7 @@ func (s *projectSnapshot) routeNodes(ctx context.Context, nodes []observation.Ob
 		return nodes, nil
 	}
 
-	handles, err := s.provider.FetchEdges(ctx, s.ref, []string{"HANDLES"})
+	handles, err := s.provider.FetchEdgesWithOptions(ctx, s.ref, []string{"HANDLES"}, observation.FetchOptions{MappedOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("fetch route edges: %w", err)
 	}
@@ -218,7 +218,7 @@ func mergeDeployedNodes(nodes, deployed []observation.ObservedNode) []observatio
 
 // importLinks gives the file-to-file IMPORTS edges of a frozen project.
 func (s *projectSnapshot) importLinks(ctx context.Context) ([]discover.FileLink, error) {
-	imports, err := s.provider.FetchEdges(ctx, s.ref, []string{edgeKindImports})
+	imports, err := s.provider.FetchEdgesWithOptions(ctx, s.ref, []string{edgeKindImports}, observation.FetchOptions{MappedOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("fetch import edges: %w", err)
 	}
