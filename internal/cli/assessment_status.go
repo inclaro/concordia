@@ -15,6 +15,7 @@ import (
 	"github.com/inclaro/concordia/internal/clock"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/impact"
+	"github.com/inclaro/concordia/internal/workspace"
 )
 
 // assessmentStatusOptions are the flags of `assessment status`.
@@ -116,13 +117,9 @@ func evaluateAssessmentStatus(ctx context.Context, app *Context, opts *assessmen
 		return assessmentStatusReport{}, diag.InvalidInput, err
 	}
 
-	set, err := assessment.Load(wsp.Root, assessmentPaths(wsp))
+	set, err := loadStatusAssessmentSet(wsp, opts.assessment)
 	if err != nil {
 		return assessmentStatusReport{}, diag.InvalidInput, err
-	}
-
-	if opts.assessment != "" && len(set.Versions(opts.assessment)) == 0 {
-		return assessmentStatusReport{}, diag.InvalidInput, usageError("--assessment " + opts.assessment + " names no assessment under assessments.paths")
 	}
 
 	input, err := assessmentEvalInput(ctx, app, wsp, set)
@@ -130,13 +127,8 @@ func evaluateAssessmentStatus(ctx context.Context, app *Context, opts *assessmen
 		return assessmentStatusReport{}, diag.Internal, err
 	}
 
-	if opts.at != "" {
-		at, parseErr := clock.Parse(opts.at)
-		if parseErr != nil {
-			return assessmentStatusReport{}, diag.InvalidInput, usageError("--at " + opts.at + " is not a date or an RFC 3339 time")
-		}
-
-		input.Now = func() time.Time { return at }
+	if err := applyStatusAt(input, opts.at); err != nil {
+		return assessmentStatusReport{}, diag.InvalidInput, err
 	}
 
 	evaluation, err := assessment.Evaluate(ctx, input)
@@ -147,47 +139,88 @@ func evaluateAssessmentStatus(ctx context.Context, app *Context, opts *assessmen
 	return statusReportOf(evaluation, input, opts.assessment), diag.OK, nil
 }
 
+func loadStatusAssessmentSet(wsp *workspace.Workspace, only string) (*assessment.Set, error) {
+	set, err := assessment.Load(wsp.Root, assessmentPaths(wsp))
+	if err != nil {
+		return nil, err
+	}
+
+	if only != "" && len(set.Versions(only)) == 0 {
+		return nil, usageError("--assessment " + only + " names no assessment under assessments.paths")
+	}
+
+	return set, nil
+}
+
+func applyStatusAt(input *assessment.EvalInput, atFlag string) error {
+	if atFlag == "" {
+		return nil
+	}
+
+	at, err := clock.Parse(atFlag)
+	if err != nil {
+		return usageError("--at " + atFlag + " is not a date or an RFC 3339 time")
+	}
+
+	input.Now = func() time.Time { return at }
+
+	return nil
+}
+
 // statusReportOf shapes the evaluation for output. The digest-impact report lists the verified approvals that the
 // current digest contract reaches, so a contract change is seen before it makes assessments review-required.
 func statusReportOf(evaluation *assessment.Evaluation, input *assessment.EvalInput, only string) assessmentStatusReport {
-	report := assessmentStatusReport{
-		EvaluatedAt: clock.ISO(evaluation.At), ContractVersion: evaluation.ContractVersion, CapabilityProfile: evaluation.CapabilityProfile,
-		Assessments: []assessment.Result{}, Required: []assessment.RequiredResult{}, Verification: statusVerifications(evaluation.Verification),
-		Cycles: evaluation.Cycles, Diagnostics: evaluation.Diagnostics, Visited: evaluation.Visited,
+	assessments := filterStatusAssessments(evaluation.Assessments, only)
+	bound := collectApprovedBindings(assessments)
+
+	return assessmentStatusReport{
+		EvaluatedAt:       clock.ISO(evaluation.At),
+		ContractVersion:   evaluation.ContractVersion,
+		CapabilityProfile: evaluation.CapabilityProfile,
+		DigestImpact:      statusRegistry(input).DigestImpact(evaluation.ContractVersion, bound),
+		Assessments:       assessments,
+		Required:          filterStatusRequired(evaluation.Required, only),
+		Verification:      statusVerifications(evaluation.Verification),
+		Cycles:            nonNilSlice(evaluation.Cycles),
+		Diagnostics:       nonNilSlice(evaluation.Diagnostics),
+		Visited:           evaluation.Visited,
+	}
+}
+
+func filterStatusAssessments(rows []assessment.Result, only string) []assessment.Result {
+	filtered := []assessment.Result{}
+
+	for i := range rows {
+		if only == "" || rows[i].ID == only {
+			filtered = append(filtered, rows[i])
+		}
 	}
 
+	return filtered
+}
+
+func collectApprovedBindings(rows []assessment.Result) []impact.Bound {
 	var bound []impact.Bound
 
-	for i := range evaluation.Assessments {
-		row := &evaluation.Assessments[i]
-		if only != "" && row.ID != only {
-			continue
-		}
-
-		report.Assessments = append(report.Assessments, *row)
-
-		if b, ok := approvedBinding(row); ok {
-			bound = append(bound, b)
+	for i := range rows {
+		if binding, ok := approvedBinding(&rows[i]); ok {
+			bound = append(bound, binding)
 		}
 	}
 
-	for i := range evaluation.Required {
-		if only == "" || evaluation.Required[i].Assessment == only {
-			report.Required = append(report.Required, evaluation.Required[i])
+	return bound
+}
+
+func filterStatusRequired(rows []assessment.RequiredResult, only string) []assessment.RequiredResult {
+	filtered := []assessment.RequiredResult{}
+
+	for i := range rows {
+		if only == "" || rows[i].Assessment == only {
+			filtered = append(filtered, rows[i])
 		}
 	}
 
-	report.DigestImpact = statusRegistry(input).DigestImpact(evaluation.ContractVersion, bound)
-
-	if report.Diagnostics == nil {
-		report.Diagnostics = []diag.Diagnostic{}
-	}
-
-	if report.Cycles == nil {
-		report.Cycles = []impact.Cycle{}
-	}
-
-	return report
+	return filtered
 }
 
 // statusRegistry is the contract registry of the input, or one holding only the input's contract.
@@ -198,6 +231,10 @@ func statusRegistry(input *assessment.EvalInput) impact.Registry {
 
 	contract := input.Contract
 	if contract.Version == "" {
+		if input.DigestMode == assessment.DigestModeTiered {
+			return impact.Builtin()
+		}
+
 		contract = impact.V1()
 	}
 

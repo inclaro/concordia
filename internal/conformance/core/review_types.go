@@ -134,7 +134,7 @@ type GovernanceReport struct {
 
 // GovernanceChange is one difference between the trust anchor and the candidate.
 type GovernanceChange struct {
-	// Kind is `rule`, `enforcement`, or `authority`.
+	// Kind is `rule`, `enforcement`, `authority`, `digest-mode`, or `envelope`.
 	Kind    string `json:"kind"`
 	Subject string `json:"subject"`
 	// Change is `added`, `removed`, or `modified`.

@@ -297,7 +297,11 @@ func TestRememberedDigestsSurviveTheFile(t *testing.T) {
 	dir := t.TempDir()
 	key := testKey()
 	contract := impact.V1()
-	item := contract.NewItem(impact.KindPublicEntryPoint, "ing/api", impact.Facets{"host": {"a.example.com"}, "path": {"/"}}, nil, nil)
+	item := contract.NewItem(&impact.ItemInput{
+		Kind:     impact.KindPublicEntryPoint,
+		Identity: "ing/api",
+		Facets:   impact.Facets{"host": {"a.example.com"}, "path": {"/"}},
+	})
 
 	first := impact.OpenCache(dir, &key)
 	want := first.Digester(contract)(item, nil)
@@ -319,7 +323,11 @@ func TestRememberedDigestsSurviveTheFile(t *testing.T) {
 	}
 
 	// A change of a contract field is another key; a change of a facet that no field covers is not.
-	moved := contract.NewItem(impact.KindPublicEntryPoint, "ing/api", impact.Facets{"host": {"b.example.com"}, "path": {"/"}}, nil, nil)
+	moved := contract.NewItem(&impact.ItemInput{
+		Kind:     impact.KindPublicEntryPoint,
+		Identity: "ing/api",
+		Facets:   impact.Facets{"host": {"b.example.com"}, "path": {"/"}},
+	})
 	if second.Digester(contract)(moved, nil) == want {
 		t.Error("an item with another host has the digest of the first")
 	}
@@ -329,7 +337,12 @@ func TestRememberedDigestsSurviveTheFile(t *testing.T) {
 	}
 
 	// A file digest is part of the key.
-	withFile := contract.NewItem(impact.KindPublicEntryPoint, "ing/api", impact.Facets{"host": {"a.example.com"}, "path": {"/"}}, []string{"src/a.ts"}, nil)
+	withFile := contract.NewItem(&impact.ItemInput{
+		Kind:               impact.KindPublicEntryPoint,
+		Identity:           "ing/api",
+		Facets:             impact.Facets{"host": {"a.example.com"}, "path": {"/"}},
+		ImplementationRefs: []string{"src/a.ts"},
+	})
 	one := second.Digester(contract)(withFile, []impact.RefDigest{{Role: impact.RefImplementation, Path: "src/a.ts", Digest: "sha256:1"}})
 	two := second.Digester(contract)(withFile, []impact.RefDigest{{Role: impact.RefImplementation, Path: "src/a.ts", Digest: "sha256:2"}})
 

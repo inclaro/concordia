@@ -17,7 +17,7 @@ func TestEmbeddedSkillsExistAndHaveFrontmatter(t *testing.T) {
 		t.Fatalf("skills.Names: %v", err)
 	}
 
-	wantNames := []string{"concordia-calibrate", "concordia-connect-evidence", "concordia-dev", "concordia-pr-auditor", "concordia-setup"}
+	wantNames := []string{"concordia-calibrate", "concordia-connect-evidence", "concordia-dev", "concordia-pr-auditor", "concordia-review-brief", "concordia-setup"}
 	if !slices.Equal(names, wantNames) {
 		t.Fatalf("names = %v, want %v", names, wantNames)
 	}
@@ -28,6 +28,7 @@ func TestEmbeddedSkillsExistAndHaveFrontmatter(t *testing.T) {
 		"concordia-calibrate":        {"name: concordia-calibrate", "concordia summarize", "concordia calibrate", "concordia policy prove", "<objective>", "<process>"},
 		"concordia-connect-evidence": {"name: concordia-connect-evidence", "assurance.scanners", "assurance.telemetry", "otel-service-graph", "<objective>", "<process>"},
 		"concordia-pr-auditor":       {"name: concordia-pr-auditor", "concordia diff --from", "--witnesses", "concordia ratify", "<objective>", "<process>"},
+		"concordia-review-brief":     {"name: concordia-review-brief", "concordia stats", "digestMode: tiered", "effectiveFpRate", "<objective>", "<process>"},
 	}
 
 	for skillName, tokens := range checks {

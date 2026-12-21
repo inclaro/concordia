@@ -73,6 +73,20 @@ func checksUnreadable(evid *evidence.Evidence, declared bool) string {
 		return "the workspace declares no assurance.verification result source"
 	}
 
+	matched := matchedCheckResultPaths(evid)
+	if len(matched) == 0 {
+		return "no check result file matches assurance.verification.results"
+	}
+
+	unread := unreadCheckResultPaths(evid, matched)
+	if len(unread) > 0 {
+		return "check result file could not be read: " + strings.Join(unread, ", ")
+	}
+
+	return ""
+}
+
+func matchedCheckResultPaths(evid *evidence.Evidence) []string {
 	var matched []string
 
 	for i := range evid.Globs {
@@ -81,10 +95,10 @@ func checksUnreadable(evid *evidence.Evidence, declared bool) string {
 		}
 	}
 
-	if len(matched) == 0 {
-		return "no check result file matches assurance.verification.results"
-	}
+	return matched
+}
 
+func unreadCheckResultPaths(evid *evidence.Evidence, matched []string) []string {
 	read := make(map[string]struct{}, len(evid.CheckResults))
 	for i := range evid.CheckResults {
 		read[evid.CheckResults[i].Path] = struct{}{}
@@ -98,13 +112,9 @@ func checksUnreadable(evid *evidence.Evidence, declared bool) string {
 		}
 	}
 
-	if len(unread) > 0 {
-		slices.SortFunc(unread, canonjson.CompareUTF16)
+	slices.SortFunc(unread, canonjson.CompareUTF16)
 
-		return "check result file could not be read: " + strings.Join(slices.Compact(unread), ", ")
-	}
-
-	return ""
+	return slices.Compact(unread)
 }
 
 // assuranceUnreadable gives why the evidence source of an assurance kind is not completely read, "" when it is (or
@@ -174,8 +184,12 @@ func (f *ReviewFacts) verificationItems() []reviewCandidate {
 		facets := impact.Facets{facetCheck: {key.check}, facetSubject: g.subjects, "result": g.results}
 
 		out = append(out, reviewCandidate{
-			item: f.contract.NewItem(impact.KindVerification, verificationIdentityPrefix+key.check+"@"+key.environment, facets, nil, nil),
-			env:  key.environment, calm: slices.Clone(g.subjects),
+			item: f.contract.NewItem(&impact.ItemInput{
+				Kind:     impact.KindVerification,
+				Identity: verificationIdentityPrefix + key.check + "@" + key.environment,
+				Facets:   facets,
+			}),
+			env: key.environment, calm: slices.Clone(g.subjects),
 		})
 	}
 
@@ -198,8 +212,12 @@ func (f *ReviewFacts) scenarioItems() []reviewCandidate {
 		}
 
 		out = append(out, reviewCandidate{
-			item: f.contract.NewItem(impact.KindQualityScenario, scenarioIdentityPrefix+scenario.ID, facets, nil, nil),
-			env:  scenario.Environment, calm: slices.Clone(scenario.Scope),
+			item: f.contract.NewItem(&impact.ItemInput{
+				Kind:     impact.KindQualityScenario,
+				Identity: scenarioIdentityPrefix + scenario.ID,
+				Facets:   facets,
+			}),
+			env: scenario.Environment, calm: slices.Clone(scenario.Scope),
 		})
 	}
 

@@ -62,7 +62,11 @@ func (f *fakeFacts) EvaluatorVersions() map[string]string {
 
 // entryPoint gives a public-entry-point item.
 func entryPoint(identity, host string) impact.Item {
-	return impact.V1().NewItem(impact.KindPublicEntryPoint, identity, impact.Facets{"host": {host}, "path": {"/"}}, nil, nil)
+	return impact.V1().NewItem(&impact.ItemInput{
+		Kind:     impact.KindPublicEntryPoint,
+		Identity: identity,
+		Facets:   impact.Facets{"host": {host}, "path": {"/"}},
+	})
 }
 
 func found(items ...impact.Item) impact.Match {

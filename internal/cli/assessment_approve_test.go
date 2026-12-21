@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -82,7 +83,7 @@ func (reviewFacts) Items(_ context.Context, sel impact.Selector) (impact.Match, 
 
 	return impact.Match{
 		State: impact.MatchFound,
-		Items: []impact.Item{impact.V1().NewItem(sel.Kind, "k8s:ingress/api", facets, nil, nil)},
+		Items: []impact.Item{impact.V1().NewItem(&impact.ItemInput{Kind: sel.Kind, Identity: "k8s:ingress/api", Facets: facets})},
 	}, nil
 }
 
@@ -124,17 +125,28 @@ func reviewTree() map[string]string {
 	}
 }
 
-// reviewRun writes the tree and runs the CLI in it.
-func reviewRun(t *testing.T, dir string, deps cli.Deps, env map[string]string, args ...string) result {
+// reviewRunWith runs the CLI with CONCORDIA_NOW fixed to reviewNow.
+func reviewRunWith(t *testing.T, cfg *runConfig, args ...string) result {
 	t.Helper()
 
+	env := maps.Clone(cfg.Env)
 	if env == nil {
 		env = map[string]string{}
 	}
 
 	env["CONCORDIA_NOW"] = reviewNow
 
-	return runWith(t, &runConfig{Dir: dir, Deps: deps, Env: env}, args...)
+	next := *cfg
+	next.Env = env
+
+	return runWith(t, &next, args...)
+}
+
+// reviewRun writes the tree and runs the CLI in it.
+func reviewRun(t *testing.T, dir string, deps cli.Deps, args ...string) result {
+	t.Helper()
+
+	return reviewRunWith(t, &runConfig{Dir: dir, Deps: deps}, args...)
 }
 
 var subjectDigestRe = regexp.MustCompile(`Subject digest: (sha256:[0-9a-f]{64})`)
@@ -179,7 +191,7 @@ func TestAssessmentApproveNeedsTheExaminedDigest(t *testing.T) {
 	dir := t.TempDir()
 	testutil.WriteTree(t, dir, reviewTree())
 
-	res := reviewRun(t, dir, reviewDeps(nil), nil, "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com")
+	res := reviewRun(t, dir, reviewDeps(nil), "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com")
 	wantRefusal(t, res, "--confirm-subject")
 
 	digest := subjectDigestOf(t, res.Stdout)
@@ -196,7 +208,7 @@ func TestAssessmentApproveNeedsTheExaminedDigest(t *testing.T) {
 	noFile(t, dir, edgeApproval)
 
 	// A digest that is not the current subject writes nothing either.
-	res = reviewRun(t, dir, reviewDeps(nil), nil, "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
+	res = reviewRun(t, dir, reviewDeps(nil), "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
 		"--confirm-subject", "sha256:"+strings.Repeat("0", 64))
 	wantRefusal(t, res, "differs")
 	noFile(t, dir, edgeApproval)
@@ -212,13 +224,13 @@ func TestAssessmentApproveAndRevokeAreRefusedInCI(t *testing.T) {
 	testutil.WriteTree(t, dir, files)
 	before := dirFiles(t, dir)
 
-	env := map[string]string{"CI": "true"}
+	cfg := &runConfig{Dir: dir, Deps: reviewDeps(nil), Env: map[string]string{"CI": "true"}}
 
-	res := reviewRun(t, dir, reviewDeps(nil), env, "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
+	res := reviewRunWith(t, cfg, "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
 		"--confirm-subject", "sha256:"+strings.Repeat("0", 64))
 	wantRefusal(t, res, "CI")
 
-	res = reviewRun(t, dir, reviewDeps(nil), env, "assessment", "revoke", "ASM-EDGE-v1-1", "--reviewer", "alice@example.com",
+	res = reviewRunWith(t, cfg, "assessment", "revoke", "ASM-EDGE-v1-1", "--reviewer", "alice@example.com",
 		"--reason", "x", "--confirm-subject", "sha256:"+strings.Repeat("0", 64))
 	wantRefusal(t, res, "CI")
 
@@ -233,7 +245,7 @@ func TestAssessmentApproveNeedsAReviewer(t *testing.T) {
 	dir := t.TempDir()
 	testutil.WriteTree(t, dir, reviewTree())
 
-	wantRefusal(t, reviewRun(t, dir, reviewDeps(nil), nil, "assessment", "approve", "ASM-EDGE"), "--reviewer")
+	wantRefusal(t, reviewRun(t, dir, reviewDeps(nil), "assessment", "approve", "ASM-EDGE"), "--reviewer")
 	noFile(t, dir, edgeApproval)
 }
 
@@ -246,7 +258,7 @@ func TestAssessmentApproveRefusesWithoutFacts(t *testing.T) {
 	deps := reviewDeps(nil)
 	deps.ReviewFacts = nil
 
-	res := reviewRun(t, dir, deps, nil, "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
+	res := reviewRun(t, dir, deps, "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
 		"--confirm-subject", "sha256:"+strings.Repeat("0", 64))
 	wantRefusal(t, res, "cannot be computed")
 	noFile(t, dir, edgeApproval)
@@ -258,7 +270,7 @@ func TestAssessmentApproveOfAnUnknownAssessmentFails(t *testing.T) {
 	dir := t.TempDir()
 	testutil.WriteTree(t, dir, reviewTree())
 
-	res := reviewRun(t, dir, reviewDeps(nil), nil, "assessment", "approve", "ASM-NONE", "--reviewer", "alice@example.com")
+	res := reviewRun(t, dir, reviewDeps(nil), "assessment", "approve", "ASM-NONE", "--reviewer", "alice@example.com")
 	if res.Code != 2 || !strings.Contains(res.Stderr, "CO-ASM-001") {
 		t.Errorf("exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
@@ -270,11 +282,11 @@ func approve(t *testing.T, dir string, deps cli.Deps, extra ...string) (string, 
 
 	args := []string{"assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com"}
 
-	first := reviewRun(t, dir, deps, nil, args...)
+	first := reviewRun(t, dir, deps, args...)
 	digest := subjectDigestOf(t, first.Stdout)
 
 	args = append(append(args, "--confirm-subject", digest), extra...)
-	res := reviewRun(t, dir, deps, nil, args...)
+	res := reviewRun(t, dir, deps, args...)
 
 	text, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(edgeApproval)))
 
@@ -371,6 +383,26 @@ func verifyApproval(t *testing.T, dir string, anchorFiles map[string]string, app
 	return (&assessment.ProtectedReview{Git: git, Anchor: anchor}).Verify(t.Context(), assessment.ApprovalRecord(approval))
 }
 
+func assertApprovalAnchorVerification(t *testing.T, dir, text string, approval *assessment.Approval) {
+	t.Helper()
+
+	// The record is on the anchor: the reviewer is listed, the digest is the same.
+	verified, err := verifyApproval(t, dir, map[string]string{"concordia.yaml": reviewWorkspaceYAML, edgeApproval: text}, approval)
+	if err != nil || !verified.Applied {
+		t.Fatalf("on the anchor: %+v, %v", verified, err)
+	}
+
+	// Before it is placed on the anchor, it is not applied.
+	verified, err = verifyApproval(t, dir, map[string]string{"concordia.yaml": reviewWorkspaceYAML}, approval)
+	if err != nil {
+		t.Errorf("before the anchor: %+v, %v", verified, err)
+	}
+
+	if verified.Applied || verified.Reason != assessment.NotOnAnchor {
+		t.Errorf("before the anchor: %+v, %v", verified, err)
+	}
+}
+
 // A successful approve writes one record that ProtectedReview accepts once it is on the anchor.
 func TestAssessmentApproveWritesARecordThatProtectedReviewAccepts(t *testing.T) {
 	t.Parallel()
@@ -396,25 +428,10 @@ func TestAssessmentApproveWritesARecordThatProtectedReviewAccepts(t *testing.T) 
 	}
 
 	assertApprovalFacts(t, approval, dir)
-
-	// The record is on the anchor: the reviewer is listed, the digest is the same.
-	verified, err := verifyApproval(t, dir, map[string]string{"concordia.yaml": reviewWorkspaceYAML, edgeApproval: text}, approval)
-	if err != nil || !verified.Applied {
-		t.Fatalf("on the anchor: %+v, %v", verified, err)
-	}
-
-	// Before it is placed on the anchor, it is not applied.
-	verified, err = verifyApproval(t, dir, map[string]string{"concordia.yaml": reviewWorkspaceYAML}, approval)
-	if err != nil {
-		t.Errorf("before the anchor: %+v, %v", verified, err)
-	}
-
-	if verified.Applied || verified.Reason != assessment.NotOnAnchor {
-		t.Errorf("before the anchor: %+v, %v", verified, err)
-	}
+	assertApprovalAnchorVerification(t, dir, text, approval)
 
 	// A second approval is a new record and never overwrites the first.
-	res = reviewRun(t, dir, reviewDeps(map[string]string{"concordia.yaml": reviewWorkspaceYAML}), nil, "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
+	res = reviewRun(t, dir, reviewDeps(map[string]string{"concordia.yaml": reviewWorkspaceYAML}), "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
 		"--confirm-subject", approval.Subject.Digest)
 	if res.Code != 0 || !strings.Contains(res.Stdout, "ASM-EDGE-v1-2.yaml") {
 		t.Errorf("second approve: exit code = %d, stdout = %q, stderr = %q", res.Code, res.Stdout, res.Stderr)
@@ -451,11 +468,11 @@ func TestAssessmentApproveSignsTheCanonicalRecord(t *testing.T) {
 	script, argsFile := fakeCosignScript(t)
 	env := map[string]string{"COSIGN": script}
 
-	first := reviewRun(t, dir, reviewDeps(nil), nil, "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
+	first := reviewRun(t, dir, reviewDeps(nil), "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
 		"--authority", "signers")
 	digest := subjectDigestOf(t, first.Stdout)
 
-	res := reviewRun(t, dir, reviewDeps(nil), env, "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
+	res := reviewRunWith(t, &runConfig{Dir: dir, Deps: reviewDeps(nil), Env: env}, "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
 		"--authority", "signers", "--confirm-subject", digest, "--sign", "--sign-key", "k")
 	if res.Code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
@@ -489,7 +506,7 @@ func TestAssessmentApproveSigningOfflineWithoutCosignIsExit6(t *testing.T) {
 	dir := t.TempDir()
 	testutil.WriteTree(t, dir, reviewTree())
 
-	res := reviewRun(t, dir, reviewDeps(nil), nil, "--offline", "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
+	res := reviewRun(t, dir, reviewDeps(nil), "--offline", "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
 		"--sign", "--sign-key", "k")
 	if res.Code != 6 || !strings.Contains(res.Stderr, "CO-WRK-016") {
 		t.Errorf("exit code = %d, stderr = %q, want exit 6 with CO-WRK-016", res.Code, res.Stderr)
@@ -504,7 +521,7 @@ func TestAssessmentApproveSignNeedsCosign(t *testing.T) {
 	dir := t.TempDir()
 	testutil.WriteTree(t, dir, reviewTree())
 
-	res := reviewRun(t, dir, reviewDeps(nil), nil, "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
+	res := reviewRun(t, dir, reviewDeps(nil), "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
 		"--sign", "--sign-key", "k")
 	if res.Code != 5 || !strings.Contains(res.Stderr, "CO-WRK-014") {
 		t.Errorf("exit code = %d, stderr = %q, want exit 5 with CO-WRK-014", res.Code, res.Stderr)
@@ -577,7 +594,7 @@ func newRevokeFixture(t *testing.T) *revokeFixture {
 func (f *revokeFixture) revoke(t *testing.T, extra ...string) result {
 	t.Helper()
 
-	return reviewRun(t, f.dir, reviewDeps(nil), nil, append(slices.Clone(f.args), extra...)...)
+	return reviewRun(t, f.dir, reviewDeps(nil), append(slices.Clone(f.args), extra...)...)
 }
 
 // confirmedRevoke revokes with the digest of the approval and gives the record that it writes.
@@ -632,7 +649,7 @@ func TestAssessmentRevoke(t *testing.T) {
 	}
 
 	// A reason is required.
-	res = reviewRun(t, fx.dir, reviewDeps(nil), nil, "assessment", "revoke", "ASM-EDGE-v1-1", "--reviewer", "alice@example.com")
+	res = reviewRun(t, fx.dir, reviewDeps(nil), "assessment", "revoke", "ASM-EDGE-v1-1", "--reviewer", "alice@example.com")
 	wantRefusal(t, res, "--reason")
 
 	written, rev := fx.confirmedRevoke(t)

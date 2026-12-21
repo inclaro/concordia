@@ -42,6 +42,25 @@ func (a *Anchor) Required() []workspace.RequiredAssessment {
 	return a.Config.Required
 }
 
+// DigestMode gives the digest mode of the anchor. It is empty when the anchor is unreadable or sets none.
+func (a *Anchor) DigestMode() string {
+	if !a.Readable() || a.Config == nil {
+		return ""
+	}
+
+	return a.Config.DigestMode
+}
+
+// PreAuthorizedEnvelopes gives the pre-authorized envelopes of the anchor. It is empty when the anchor is unreadable or
+// sets none.
+func (a *Anchor) PreAuthorizedEnvelopes() []workspace.PreAuthorizedEnvelope {
+	if !a.Readable() || a.Config == nil {
+		return []workspace.PreAuthorizedEnvelope{}
+	}
+
+	return a.Config.PreAuthorizedEnvelopes
+}
+
 // Authority gives the authority with the id at the anchor.
 func (a *Anchor) Authority(id string) (workspace.Authority, bool) {
 	if !a.Readable() || a.Config == nil {
@@ -69,27 +88,35 @@ type AnchorSource struct {
 	Profile string
 }
 
+// anchorIssue describes why a trust anchor cannot be read and how to fix it.
+type anchorIssue struct {
+	detail string
+	fix    string
+}
+
 // fetchHint says how to get a remote-tracking anchor into a shallow clone. A plain `git fetch origin main` leaves out
 // `origin/main` there, because a shallow clone tracks only its own branch, so the hint names the full refspec.
-func fetchHint(ref string) string {
-	branch, ok := strings.CutPrefix(ref, "origin/")
+func (src *AnchorSource) fetchHint() string {
+	branch, ok := strings.CutPrefix(src.Ref, "origin/")
 	if !ok {
 		return "fetch the reference"
 	}
 
-	return "fetch the reference (in a shallow clone: git fetch --depth=<n> origin " + branch + ":refs/remotes/" + ref + ")"
+	return "fetch the reference (in a shallow clone: git fetch --depth=<n> origin " + branch + ":refs/remotes/" + src.Ref + ")"
 }
 
 // initialAnchor checks that the source supplies the repository and reference needed to read an anchor.
 func (src *AnchorSource) initialAnchor() *Anchor {
 	if src == nil || src.Git == nil {
-		return (&Anchor{}).unreadable("the trust anchor needs a git repository", "")
+		return (&Anchor{}).unreadable(anchorIssue{detail: "the trust anchor needs a git repository"})
 	}
 
 	out := &Anchor{Ref: src.Ref, Enforcement: []workspace.EnforcementEntry{}}
 	if src.Ref == "" {
-		return out.unreadable("no trust anchor is configured (assessments.trustAnchor.ref)",
-			"set assessments.trustAnchor.ref to the protected branch, for example origin/main")
+		return out.unreadable(anchorIssue{
+			detail: "no trust anchor is configured (assessments.trustAnchor.ref)",
+			fix:    "set assessments.trustAnchor.ref to the protected branch, for example origin/main",
+		})
 	}
 
 	return out
@@ -104,73 +131,113 @@ func ReadAnchor(ctx context.Context, src *AnchorSource) *Anchor {
 		return out
 	}
 
+	if !src.resolveRevisions(ctx, out) {
+		return out
+	}
+
+	src.loadWorkspace(ctx, out)
+
+	return out
+}
+
+// resolveRevisions resolves the anchor ref and HEAD and confirms the anchor is an ancestor of HEAD.
+func (src *AnchorSource) resolveRevisions(ctx context.Context, out *Anchor) bool {
 	revision, err := src.Git.ResolveRef(ctx, src.Ref)
 	if err != nil {
-		return out.unreadable(fmt.Sprintf("the trust anchor '%s' cannot be resolved: %s", src.Ref, errText(err)),
-			fetchHint(src.Ref))
+		out.unreadable(anchorIssue{
+			detail: fmt.Sprintf("the trust anchor '%s' cannot be resolved: %s", src.Ref, errText(err)),
+			fix:    src.fetchHint(),
+		})
+
+		return false
 	}
 
 	out.Revision = revision
 
 	head, err := src.Git.Revision(ctx)
 	if err != nil || head == "" {
-		return out.unreadable("HEAD has no commit", "make a commit, or check out the candidate revision")
+		out.unreadable(anchorIssue{
+			detail: "HEAD has no commit",
+			fix:    "make a commit, or check out the candidate revision",
+		})
+
+		return false
 	}
 
 	out.Head = head
 
-	ancestor, err := src.Git.IsAncestor(ctx, revision, head)
+	return src.verifyAncestry(ctx, out)
+}
+
+// verifyAncestry checks that out.Revision is an ancestor of out.Head.
+func (src *AnchorSource) verifyAncestry(ctx context.Context, out *Anchor) bool {
+	ancestor, err := src.Git.IsAncestor(ctx, out.Revision, out.Head)
 	if err != nil {
-		return out.unreadable(fmt.Sprintf("the trust anchor '%s' (%s) cannot be compared with HEAD: %s",
-			src.Ref, shortRevision(revision), errText(err)),
-			"fetch more history so that the anchor and HEAD are both present")
+		out.unreadable(anchorIssue{
+			detail: fmt.Sprintf("the trust anchor '%s' (%s) cannot be compared with HEAD: %s",
+				src.Ref, shortRevision(out.Revision), errText(err)),
+			fix: "fetch more history so that the anchor and HEAD are both present",
+		})
+
+		return false
 	}
 
 	if !ancestor {
-		return out.unreadable(fmt.Sprintf("the trust anchor '%s' (%s) is not an ancestor of HEAD (%s)",
-			src.Ref, shortRevision(revision), shortRevision(head)),
-			"rebase or merge the trust anchor into the candidate, or set the correct reference (in a shallow clone: git fetch --deepen=<n>)")
+		out.unreadable(anchorIssue{
+			detail: fmt.Sprintf("the trust anchor '%s' (%s) is not an ancestor of HEAD (%s)",
+				src.Ref, shortRevision(out.Revision), shortRevision(out.Head)),
+			fix: "rebase or merge the trust anchor into the candidate, or set the correct reference (in a shallow clone: git fetch --deepen=<n>)",
+		})
+
+		return false
 	}
 
+	return true
+}
+
+// loadWorkspace reads and parses the workspace file at the resolved anchor revision.
+func (src *AnchorSource) loadWorkspace(ctx context.Context, out *Anchor) {
 	rel := filepath.ToSlash(filepath.Base(src.WorkspacePath))
 
-	data, found, err := src.Git.ShowFile(ctx, revision, rel)
+	data, found, err := src.Git.ShowFile(ctx, out.Revision, rel)
 
 	switch {
 	case err != nil:
-		return out.unreadable(fmt.Sprintf("cannot read %s at the trust anchor: %s", rel, errText(err)), "")
+		out.unreadable(anchorIssue{detail: fmt.Sprintf("cannot read %s at the trust anchor: %s", rel, errText(err))})
+
+		return
 	case !found:
-		return out.unreadable(fmt.Sprintf("%s does not exist at the trust anchor '%s' (%s)", rel, src.Ref, shortRevision(revision)),
-			"the workspace file with the authority configuration must be on the trust anchor first")
+		out.unreadable(anchorIssue{
+			detail: fmt.Sprintf("%s does not exist at the trust anchor '%s' (%s)", rel, src.Ref, shortRevision(out.Revision)),
+			fix:    "the workspace file with the authority configuration must be on the trust anchor first",
+		})
+
+		return
 	}
 
 	loaded, err := workspace.LoadBytes(src.WorkspacePath, data, src.Profile)
 	if err != nil {
-		return out.unreadable(fmt.Sprintf("%s at the trust anchor is not valid: %s", rel, errText(err)), "")
+		out.unreadable(anchorIssue{detail: fmt.Sprintf("%s at the trust anchor is not valid: %s", rel, errText(err))})
+
+		return
 	}
 
 	out.Config = loaded.Assessments
-	out.Enforcement = slices.Clone(loaded.Check.Enforcement)
-
-	if out.Enforcement == nil {
-		out.Enforcement = []workspace.EnforcementEntry{}
-	}
-
-	return out
+	out.Enforcement = nilToEmpty(slices.Clone(loaded.Check.Enforcement))
 }
 
 // unreadable marks the anchor unreadable with the detail and the fix.
-func (a *Anchor) unreadable(detail, fix string) *Anchor {
+func (a *Anchor) unreadable(issue anchorIssue) *Anchor {
 	a.Config = nil
 	a.Enforcement = []workspace.EnforcementEntry{}
-	a.Unreadable = &VerifyUnknown{Reason: ReasonTrustAnchorUnreadable, Detail: detail}
+	a.Unreadable = &VerifyUnknown{Reason: ReasonTrustAnchorUnreadable, Detail: issue.detail}
 
 	opts := []diag.Option{}
-	if fix != "" {
-		opts = append(opts, diag.WithSuggestion(fix))
+	if issue.fix != "" {
+		opts = append(opts, diag.WithSuggestion(issue.fix))
 	}
 
-	d := diag.New(diag.ASM007, diag.Detail(detail), opts...)
+	d := diag.New(diag.ASM007, diag.Detail(issue.detail), opts...)
 	a.Diagnostic = &d
 
 	return a
@@ -203,9 +270,9 @@ type Difference struct {
 }
 
 // Differences compares the working-tree workspace with the anchor and lists what the candidate changed:
-// the trust anchor setting, the authorities, the required assessments, and the `check.enforcement` entries.
-// It is empty when the candidate equals the anchor, and always empty when the anchor is unreadable (nothing
-// can be compared; the unreadable anchor is reported on its own). The list is sorted.
+// the trust anchor setting, the digest mode, the pre-authorized envelopes, the authorities, the required assessments,
+// and the `check.enforcement` entries. It is empty when the candidate equals the anchor, and always empty when the
+// anchor is unreadable (nothing can be compared; the unreadable anchor is reported on its own). The list is sorted.
 func (a *Anchor) Differences(candidate *workspace.Workspace) []Difference {
 	out := []Difference{}
 
@@ -227,6 +294,12 @@ func (a *Anchor) Differences(candidate *workspace.Workspace) []Difference {
 		out = append(out, Difference{Item: "trustAnchor", Detail: "the trust anchor setting differs from the anchor"})
 	}
 
+	if anchorDigestMode(&anchorCfg) != anchorDigestMode(&candCfg) {
+		out = append(out, Difference{Item: "digestMode", Detail: "assessments.digestMode differs from the anchor"})
+	}
+
+	out = append(out, diffByID("envelope", anchorCfg.PreAuthorizedEnvelopes, candCfg.PreAuthorizedEnvelopes,
+		func(v workspace.PreAuthorizedEnvelope) string { return v.ID })...)
 	out = append(out, diffByID("authority", anchorCfg.Authorities, candCfg.Authorities,
 		func(v workspace.Authority) string { return v.ID })...)
 	out = append(out, diffByID("required", anchorCfg.Required, candCfg.Required,
@@ -245,6 +318,14 @@ func (a *Anchor) Differences(candidate *workspace.Workspace) []Difference {
 	})
 
 	return out
+}
+
+func anchorDigestMode(cfg *workspace.Assessments) string {
+	if cfg.DigestMode == "" {
+		return DigestModeStrict
+	}
+
+	return cfg.DigestMode
 }
 
 func nilToEmpty(list []workspace.EnforcementEntry) []workspace.EnforcementEntry {

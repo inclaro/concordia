@@ -19,72 +19,116 @@ import (
 // A trust anchor that cannot be read is not an error here: the verifier reports every record as `unknown`.
 // The only errors are a failing git or a failing fact source.
 func assessmentEvalInput(ctx context.Context, app *Context, wsp *workspace.Workspace, set *assessment.Set) (*assessment.EvalInput, error) {
-	cfg := wsp.Assessments
-	if cfg == nil {
-		cfg = &workspace.Assessments{Paths: workspace.DefaultAssessmentPaths(), Authorities: []workspace.Authority{}, Required: []workspace.RequiredAssessment{}}
-	}
-
+	cfg := assessmentConfig(wsp)
 	git := app.Git(wsp.Root)
-
-	ref := ""
-	if cfg.TrustAnchor != nil {
-		ref = cfg.TrustAnchor.Ref
-	}
-
+	ref := trustAnchorRef(cfg)
 	anchor := assessment.ReadAnchor(ctx, &assessment.AnchorSource{
 		Git: git, Ref: ref, WorkspacePath: wsp.Path, Profile: wsp.Profile,
 	})
 
-	required := cfg.Required
-	if ref != "" && anchor.Readable() {
-		required = anchor.Required()
-	}
-
-	// The authority digest is of the configuration that verification uses: the anchor's when one is readable.
-	authorities := cfg.Authorities
-	if ref != "" && anchor.Readable() && anchor.Config != nil {
-		authorities = anchor.Config.Authorities
-	}
-
-	files, problems, err := policy.LoadWorkspaceFiles(wsp)
+	policyDigest, err := loadWorkspacePolicyDigest(wsp)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := policy.ThrowOnErrors(problems); err != nil {
-		return nil, err
-	}
-
-	policyDigest := assessment.PolicyDigest(files)
-
-	in := &assessment.EvalInput{ //nolint:varnamelen // in is the input that the function builds.
+	input := &assessment.EvalInput{
 		Set: set,
 		Verifier: assessment.NewAuthorities(&assessment.AuthorityOptions{
 			Git: git, Anchor: anchor, Root: wsp.Root, Getenv: app.IO.Getenv, Offline: app.Opts.Offline,
 		}),
-		Required: required,
 		Limits: impact.Limits{
 			MaxDepth: cfg.AnalysisLimits.MaxDepth, MaxVisited: cfg.AnalysisLimits.MaxVisited, MaxSeconds: cfg.AnalysisLimits.MaxSeconds,
 		},
-		Now:             app.Now,
-		PolicyDigest:    policyDigest,
-		AuthorityDigest: assessment.AuthorityDigest(authorities),
+		Now:          app.Now,
+		PolicyDigest: policyDigest,
 	}
 
-	if contracts := app.Deps.ReviewContracts; contracts != nil {
-		in.Contract, in.Contracts = contracts.Current, contracts.Known
+	applyAssessmentConfig(input, cfg, ref, anchor)
+
+	if err := attachReviewDeps(ctx, app, wsp, input); err != nil {
+		return nil, err
 	}
 
-	if app.Deps.ReviewFacts != nil {
-		facts, err := app.Deps.ReviewFacts(ctx, app, wsp)
-		if err != nil {
-			return nil, err
+	return input, nil
+}
+
+func assessmentConfig(wsp *workspace.Workspace) *workspace.Assessments {
+	if wsp.Assessments != nil {
+		return wsp.Assessments
+	}
+
+	return &workspace.Assessments{
+		Paths:       workspace.DefaultAssessmentPaths(),
+		Authorities: []workspace.Authority{},
+		Required:    []workspace.RequiredAssessment{},
+	}
+}
+
+func trustAnchorRef(cfg *workspace.Assessments) string {
+	if cfg.TrustAnchor == nil {
+		return ""
+	}
+
+	return cfg.TrustAnchor.Ref
+}
+
+func applyAssessmentConfig(input *assessment.EvalInput, cfg *workspace.Assessments, ref string, anchor *assessment.Anchor) {
+	required := cfg.Required
+	digestMode := cfg.DigestMode
+	envelopes := cfg.PreAuthorizedEnvelopes
+	authorities := cfg.Authorities
+
+	if hasReadableAnchor(ref, anchor) {
+		required = anchor.Required()
+		digestMode = anchor.DigestMode()
+		envelopes = anchor.PreAuthorizedEnvelopes()
+
+		// The authority digest is of the configuration that verification uses: the anchor's when one is readable.
+		if anchor.Config != nil {
+			authorities = anchor.Config.Authorities
 		}
-
-		in.Facts = facts
 	}
 
-	return in, nil
+	input.Required = required
+	input.DigestMode = digestMode
+	input.AuthorityDigest = assessment.AuthorityDigest(authorities)
+	input.PreAuthorizedEnvelopes = assessment.PreAuthorizedEnvelopesFrom(envelopes)
+}
+
+func hasReadableAnchor(ref string, anchor *assessment.Anchor) bool {
+	return ref != "" && anchor.Readable()
+}
+
+func loadWorkspacePolicyDigest(wsp *workspace.Workspace) (string, error) {
+	files, problems, err := policy.LoadWorkspaceFiles(wsp)
+	if err != nil {
+		return "", err
+	}
+
+	if err := policy.ThrowOnErrors(problems); err != nil {
+		return "", err
+	}
+
+	return assessment.PolicyDigest(files), nil
+}
+
+func attachReviewDeps(ctx context.Context, app *Context, wsp *workspace.Workspace, input *assessment.EvalInput) error {
+	if contracts := app.Deps.ReviewContracts; contracts != nil {
+		input.Contract, input.Contracts = contracts.Current, contracts.Known
+	}
+
+	if app.Deps.ReviewFacts == nil {
+		return nil
+	}
+
+	facts, err := app.Deps.ReviewFacts(ctx, app, wsp)
+	if err != nil {
+		return err
+	}
+
+	input.Facts = facts
+
+	return nil
 }
 
 // assessmentBase gives the directory below which `assessment approve` and `revoke` write records: the first

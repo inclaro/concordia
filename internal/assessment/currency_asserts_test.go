@@ -195,7 +195,11 @@ func currencyQualityInput(t *testing.T) (*assessment.EvalInput, *fakeFacts) {
 		t.Fatal(err)
 	}
 
-	scenario := impact.V1().NewItem(impact.KindQualityScenario, "QS-LATENCY-1", impact.Facets{"scenario": {"QS-LATENCY-1"}}, nil, nil)
+	scenario := impact.V1().NewItem(&impact.ItemInput{
+		Kind:     impact.KindQualityScenario,
+		Identity: "QS-LATENCY-1",
+		Facets:   impact.Facets{"scenario": {"QS-LATENCY-1"}},
+	})
 	facts := newFacts(entryPoint("k8s:ingress/api", "api.example.com"))
 	facts.matches[impact.KindQualityScenario] = found(scenario)
 

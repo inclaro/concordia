@@ -723,7 +723,7 @@
             "type": "object",
             "required": ["kind", "subject", "change", "comparison", "relaxation", "digest", "detail"],
             "properties": {
-              "kind": { "enum": ["rule", "enforcement", "authority"] },
+              "kind": { "enum": ["rule", "enforcement", "authority", "digest-mode", "envelope"] },
               "subject": { "type": "string", "minLength": 1 },
               "change": { "enum": ["added", "removed", "modified"] },
               "comparison": { "enum": ["stricter", "equal", "looser", "incomparable"] },

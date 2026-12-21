@@ -179,8 +179,13 @@ func reviewEvalInput(env *runEnv, phase *reviewIn, run *reviewRun, facts *Review
 	cfg := wspace.Assessments
 
 	required := cfg.Required
+	digestMode := cfg.DigestMode
+	envelopes := cfg.PreAuthorizedEnvelopes
+
 	if run.anchor.Readable() && run.anchorConfigured {
 		required = run.anchor.Required()
+		digestMode = run.anchor.DigestMode()
+		envelopes = run.anchor.PreAuthorizedEnvelopes()
 	}
 
 	verifier := assessment.NewAuthorities(&assessment.AuthorityOptions{
@@ -190,6 +195,7 @@ func reviewEvalInput(env *runEnv, phase *reviewIn, run *reviewRun, facts *Review
 	input := &assessment.EvalInput{
 		Set: run.set, Verifier: verifier, Required: required, Facts: facts, Now: env.now,
 		PolicyDigest: assessment.PolicyDigest(phase.policyFiles), AuthorityDigest: reviewAuthorityDigest(wspace, run.anchor),
+		DigestMode: digestMode, PreAuthorizedEnvelopes: assessment.PreAuthorizedEnvelopesFrom(envelopes),
 		Limits: impact.Limits{MaxDepth: cfg.AnalysisLimits.MaxDepth, MaxVisited: cfg.AnalysisLimits.MaxVisited, MaxSeconds: cfg.AnalysisLimits.MaxSeconds},
 	}
 

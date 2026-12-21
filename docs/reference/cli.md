@@ -868,6 +868,14 @@ Records an explicit `human-ratified` YAML decision artifact under `.concordia/ra
 concordia ratify --witness <id> [--kind attestation|architecture|waiver] [--from <ref>] [--to <ref>] [--by <actor>] [--reason <text>] [--output <path>] [--format pretty|json]
 ```
 
+## stats
+
+Aggregates per-rule active, baselined, waived, expired-waiver, and unknown counts across historical results files (`.concordia/runs/` or `--results`) and flags rules whose effective false-positive rate `(baselined + waived) / totalFindings` exceeds `--fp-threshold` (default `0.10`).
+
+```text
+concordia stats [--history <dir>] [--results <file>...] [--fp-threshold 0.10] [--format pretty|json]
+```
+
 ## clean
 
 Removes caches, generated files, or the CBM project.

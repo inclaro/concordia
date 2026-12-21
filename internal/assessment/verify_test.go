@@ -347,3 +347,34 @@ func TestVerifySetWithAnUnreadableAnchorIsUnknownWithOneDiagnostic(t *testing.T)
 		t.Fatalf("verified = %+v", got)
 	}
 }
+
+func TestAnchorDifferencesReportsDigestModeAndEnvelopes(t *testing.T) {
+	t.Parallel()
+
+	base := protectedWorkspace("alice@example.com")
+	git := anchorRepo(map[string]string{"concordia.yaml": base})
+	anchor := readAnchor(t, git, "origin/main")
+
+	changed := strings.Replace(
+		base,
+		"assessments:\n",
+		"assessments:\n  digestMode: tiered\n  preAuthorizedEnvelopes:\n    - id: ENV-IMPL\n      maxTier: tier-2-recommended\n      allowedKinds: [implementation]\n",
+		1,
+	)
+	diffs := anchor.Differences(verifyLoadWorkspace(t, verifyWriteWorkspace(t, changed)))
+
+	items := make([]string, 0, len(diffs))
+	for _, d := range diffs {
+		items = append(items, d.Item)
+	}
+
+	if got := strings.Join(items, ","); got != "digestMode,envelope ENV-IMPL" {
+		t.Fatalf("differences = %s (%+v), want digestMode,envelope ENV-IMPL", got, diffs)
+	}
+
+	// Explicit digestMode: strict matches omitted digestMode on anchor.
+	strictOnly := strings.Replace(base, "assessments:\n", "assessments:\n  digestMode: strict\n", 1)
+	if diffs := anchor.Differences(verifyLoadWorkspace(t, verifyWriteWorkspace(t, strictOnly))); len(diffs) != 0 {
+		t.Fatalf("explicit strict vs omitted anchor differences = %+v, want none", diffs)
+	}
+}

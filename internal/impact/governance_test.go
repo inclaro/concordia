@@ -25,7 +25,7 @@ func anchorState() impact.GovernanceState {
 	}
 }
 
-func cloneState(s impact.GovernanceState) impact.GovernanceState {
+func cloneState(s impact.GovernanceState) impact.GovernanceState { //nolint:gocritic // test helper mirrors GovernanceState value semantics.
 	out := impact.GovernanceState{
 		Rules:       slices.Clone(s.Rules),
 		Enforcement: slices.Clone(s.Enforcement),
@@ -226,7 +226,7 @@ func TestIncomparableChangeIsARelaxationAndEveryKindIsOne(t *testing.T) {
 	}
 }
 
-func deepClone(s impact.GovernanceState) impact.GovernanceState {
+func deepClone(s impact.GovernanceState) impact.GovernanceState { //nolint:gocritic // test helper mirrors GovernanceState value semantics.
 	out := cloneState(s)
 	for i := range out.Rules {
 		out.Rules[i].Scope = slices.Clone(out.Rules[i].Scope)
@@ -379,5 +379,111 @@ func TestRuleIDs(t *testing.T) {
 	want := []string{"REV-APR-001", "REV-DSP-001", "REV-CAP-001", "REV-GOV-001"}
 	if got := impact.RuleIDs(); !slices.Equal(got, want) {
 		t.Errorf("RuleIDs = %v", got)
+	}
+}
+
+type governanceChangeExpect struct {
+	kind       impact.SettingKind
+	op         impact.ChangeKind
+	comparison impact.Comparison
+	relaxation bool
+}
+
+func assertSingleGovernanceChange(t *testing.T, changes []impact.SettingChange, want governanceChangeExpect) {
+	t.Helper()
+
+	if len(changes) != 1 {
+		t.Fatalf("changes = %+v, want 1", changes)
+	}
+
+	if want.kind != "" {
+		checkEq(t, "kind", changes[0].Kind, want.kind)
+	}
+
+	if want.op != "" {
+		checkEq(t, "op", changes[0].Op, want.op)
+	}
+
+	if want.comparison != "" {
+		checkEq(t, "comparison", changes[0].Comparison, want.comparison)
+	}
+
+	wantRelax := 0
+	if want.relaxation {
+		wantRelax = 1
+	}
+
+	checkEq(t, "relaxations", len(impact.Relaxations(changes)), wantRelax)
+}
+
+func stateWithEnvelopePaths(base *impact.GovernanceState, paths []string) impact.GovernanceState {
+	out := deepClone(*base)
+	out.Envelopes = []impact.EnvelopeSetting{{
+		ID:           "ENV-IMPL",
+		MaxTier:      string(impact.Tier2Recommended),
+		AllowedPaths: paths,
+		AllowedKinds: []string{string(impact.KindImplementation)},
+	}}
+
+	return out
+}
+
+func TestDigestModeAndEnvelopeGovernanceChanges(t *testing.T) {
+	base := anchorState()
+
+	strict := deepClone(base)
+	strict.DigestMode = "strict"
+
+	// Empty and explicit strict are equivalent.
+	checkEq(t, "empty -> strict changes", len(impact.Changes(base, strict)), 0)
+
+	tiered := deepClone(base)
+	tiered.DigestMode = "tiered"
+
+	withEnv := stateWithEnvelopePaths(&base, []string{"services/billing/**"})
+	modEnv := stateWithEnvelopePaths(&base, []string{"services/**"})
+
+	cases := []struct {
+		name      string
+		anchor    impact.GovernanceState
+		candidate impact.GovernanceState
+		want      governanceChangeExpect
+	}{
+		{
+			name:      "strict to tiered is a relaxation",
+			anchor:    base,
+			candidate: tiered,
+			want:      governanceChangeExpect{kind: impact.SettingDigestMode, comparison: impact.Looser, relaxation: true},
+		},
+		{
+			name:      "tiered to strict is stricter",
+			anchor:    tiered,
+			candidate: strict,
+			want:      governanceChangeExpect{comparison: impact.Stricter, relaxation: false},
+		},
+		{
+			name:      "adding an envelope is a relaxation",
+			anchor:    base,
+			candidate: withEnv,
+			want:      governanceChangeExpect{kind: impact.SettingEnvelope, op: impact.ChangeAdded, relaxation: true},
+		},
+		{
+			name:      "modifying an envelope is incomparable",
+			anchor:    withEnv,
+			candidate: modEnv,
+			want:      governanceChangeExpect{kind: impact.SettingEnvelope, comparison: impact.Incomparable, relaxation: true},
+		},
+		{
+			name:      "removing an envelope is stricter",
+			anchor:    withEnv,
+			candidate: base,
+			want:      governanceChangeExpect{comparison: impact.Stricter, relaxation: false},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertSingleGovernanceChange(t, impact.Changes(tc.anchor, tc.candidate), tc.want)
+		})
 	}
 }

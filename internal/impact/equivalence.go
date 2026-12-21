@@ -44,7 +44,7 @@ func NewRegistry(contracts ...Contract) Registry {
 }
 
 // Builtin gives the contracts that this release ships.
-func Builtin() Registry { return NewRegistry(V1()) }
+func Builtin() Registry { return NewRegistry(V1(), V2()) }
 
 // Lookup gives the contract of a version.
 func (r Registry) Lookup(version string) (Contract, bool) {
@@ -72,78 +72,109 @@ func (r Registry) Versions() []string {
 //
 // A non-nil error means a mark exists but does not hold; the result is false then.
 func (r Registry) EquivalentFrom(current, from string) (bool, error) {
-	return r.equivalentFrom(current, from, map[string]bool{})
-}
-
-func (r Registry) equivalentFrom(current, from string, seen map[string]bool) (bool, error) {
 	if current == from {
 		return true, nil
 	}
-
-	if seen[current] {
-		return false, nil
-	}
-
-	seen[current] = true
 
 	target, ok := r.contracts[current]
 	if !ok {
 		return false, nil
 	}
 
+	search := equivalenceSearch{
+		contracts: r.contracts,
+		seen:      map[string]bool{},
+		goal:      from,
+	}
+
+	return search.walk(&target)
+}
+
+type equivalenceSearch struct {
+	contracts map[string]Contract
+	seen      map[string]bool
+	goal      string
+}
+
+func (s *equivalenceSearch) walk(target *Contract) (bool, error) {
+	if target.Version == s.goal {
+		return true, nil
+	}
+
+	if s.seen[target.Version] {
+		return false, nil
+	}
+
+	s.seen[target.Version] = true
+
 	var firstErr error
 
-	for _, claim := range target.Equivalent {
-		earlier, known := r.contracts[claim.From]
-		if !known {
-			firstErr = cmp.Or(firstErr, fmt.Errorf("%w: %s names the unknown version %s", ErrEquivalenceInvalid, current, claim.From))
-
-			continue
-		}
-
-		if err := verifyEquivalence(target, earlier, claim); err != nil {
-			firstErr = cmp.Or(firstErr, err)
-
-			continue
-		}
-
-		ok, err := r.equivalentFrom(claim.From, from, seen)
-		if err != nil {
-			firstErr = cmp.Or(firstErr, err)
-		}
-
-		if ok {
+	for i := range target.Equivalent {
+		matched, err := s.tryClaim(target, &target.Equivalent[i])
+		if matched {
 			return true, nil
 		}
+
+		firstErr = cmp.Or(firstErr, err)
 	}
 
 	return false, firstErr
 }
 
-// verifyEquivalence checks one marked step.
-func verifyEquivalence(next, from Contract, claim Equivalence) error {
-	covered := map[Kind]bool{}
-
-	for _, fixture := range claim.Fixtures {
-		covered[fixture.Kind] = true
+func (s *equivalenceSearch) tryClaim(target *Contract, claim *Equivalence) (bool, error) {
+	earlier, known := s.contracts[claim.From]
+	if !known {
+		return false, fmt.Errorf("%w: %s names the unknown version %s", ErrEquivalenceInvalid, target.Version, claim.From)
 	}
+
+	if err := verifyEquivalence(target, &earlier, claim); err != nil {
+		return false, err
+	}
+
+	return s.walk(&earlier)
+}
+
+// verifyEquivalence checks one marked step.
+func verifyEquivalence(next, from *Contract, claim *Equivalence) error {
+	covered := fixtureKinds(claim.Fixtures)
 
 	for _, kind := range kinds {
-		if !covered[kind] {
-			return fmt.Errorf("%w: %s from %s has no fixture for kind %s", ErrEquivalenceInvalid, next.Version, from.Version, kind)
-		}
-
-		for _, field := range from.Fields[kind] {
-			if !slices.Contains(next.Fields[kind], field) {
-				return fmt.Errorf("%w: %s drops field %s of kind %s", ErrEquivalenceInvalid, next.Version, field, kind)
-			}
+		if err := verifyKindEquivalence(next, from, kind, covered); err != nil {
+			return err
 		}
 	}
 
-	for _, fixture := range claim.Fixtures {
-		if next.Digest(fixture, nil) != from.Digest(fixture, nil) {
+	return verifyFixtureDigests(next, from, claim.Fixtures)
+}
+
+func fixtureKinds(fixtures []Item) map[Kind]bool {
+	covered := make(map[Kind]bool, len(fixtures))
+	for i := range fixtures {
+		covered[fixtures[i].Kind] = true
+	}
+
+	return covered
+}
+
+func verifyKindEquivalence(next, from *Contract, kind Kind, covered map[Kind]bool) error {
+	if !covered[kind] {
+		return fmt.Errorf("%w: %s from %s has no fixture for kind %s", ErrEquivalenceInvalid, next.Version, from.Version, kind)
+	}
+
+	for _, field := range from.Fields[kind] {
+		if !slices.Contains(next.Fields[kind], field) {
+			return fmt.Errorf("%w: %s drops field %s of kind %s", ErrEquivalenceInvalid, next.Version, field, kind)
+		}
+	}
+
+	return nil
+}
+
+func verifyFixtureDigests(next, from *Contract, fixtures []Item) error {
+	for i := range fixtures {
+		if next.Digest(fixtures[i], nil) != from.Digest(fixtures[i], nil) {
 			return fmt.Errorf("%w: %s and %s give different digests for %s %s",
-				ErrEquivalenceInvalid, next.Version, from.Version, fixture.Kind, fixture.Identity)
+				ErrEquivalenceInvalid, next.Version, from.Version, fixtures[i].Kind, fixtures[i].Identity)
 		}
 	}
 

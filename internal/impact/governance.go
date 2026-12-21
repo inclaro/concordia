@@ -64,6 +64,10 @@ const (
 	SettingEnforcement SettingKind = "enforcement"
 	// SettingAuthority is one entry of `assessments.authorities`.
 	SettingAuthority SettingKind = "authority"
+	// SettingDigestMode is `assessments.digestMode`.
+	SettingDigestMode SettingKind = "digest-mode"
+	// SettingEnvelope is one entry of `assessments.preAuthorizedEnvelopes`.
+	SettingEnvelope SettingKind = "envelope"
 )
 
 // Setting is one governed configuration that a candidate could weaken: a RuleSetting, an
@@ -117,6 +121,21 @@ type AuthoritySetting struct {
 	Paths     []string `json:"paths"`
 	// Signers are the signer identities, each as `identity|issuer|publicKey`.
 	Signers []string `json:"signers"`
+}
+
+// DigestModeSetting is `assessments.digestMode`.
+type DigestModeSetting struct {
+	Mode string `json:"mode"`
+}
+
+// EnvelopeSetting is one entry of `assessments.preAuthorizedEnvelopes`.
+type EnvelopeSetting struct {
+	ID                      string   `json:"id"`
+	MaxTier                 string   `json:"maxTier"`
+	ApprovedBy              string   `json:"approvedBy,omitempty"`
+	AllowedPaths            []string `json:"allowedPaths,omitempty"`
+	AllowedKinds            []string `json:"allowedKinds,omitempty"`
+	AllowNewExternalTargets bool     `json:"allowNewExternalTargets,omitempty"`
 }
 
 // RoleGovernance is the role of the authorities that can accept a relaxation.
@@ -219,6 +238,48 @@ func (a AuthoritySetting) compare(candidate Setting) Comparison { //nolint:gocri
 	return equalOrIncomparable(same)
 }
 
+// SettingKind implements Setting.
+func (DigestModeSetting) SettingKind() SettingKind { return SettingDigestMode }
+
+// Subject implements Setting.
+func (DigestModeSetting) Subject() string { return "digestMode" }
+
+func (d DigestModeSetting) compare(candidate Setting) Comparison {
+	cand, ok := candidate.(DigestModeSetting)
+	if !ok {
+		return Incomparable
+	}
+
+	return rankComparison(rankIn(digestModeRanks, normalizedDigestMode(d.Mode)), rankIn(digestModeRanks, normalizedDigestMode(cand.Mode)))
+}
+
+// SettingKind implements Setting.
+func (EnvelopeSetting) SettingKind() SettingKind { return SettingEnvelope }
+
+// Subject implements Setting.
+func (e EnvelopeSetting) Subject() string { return e.ID } //nolint:gocritic // plain-data setting; the Setting interface needs value receivers.
+
+func (e EnvelopeSetting) compare(candidate Setting) Comparison { //nolint:gocritic // plain-data setting; the Setting interface needs value receivers.
+	cand, ok := candidate.(EnvelopeSetting)
+	if !ok {
+		return Incomparable
+	}
+
+	same := e.ID == cand.ID && e.MaxTier == cand.MaxTier && e.ApprovedBy == cand.ApprovedBy &&
+		sameSet(e.AllowedPaths, cand.AllowedPaths) && sameSet(e.AllowedKinds, cand.AllowedKinds) &&
+		e.AllowNewExternalTargets == cand.AllowNewExternalTargets
+
+	return equalOrIncomparable(same)
+}
+
+func normalizedDigestMode(mode string) string {
+	if mode == "" {
+		return "strict"
+	}
+
+	return mode
+}
+
 func equalOrIncomparable(same bool) Comparison {
 	if same {
 		return Equal
@@ -242,9 +303,10 @@ const (
 )
 
 var (
-	severityRanks  = map[string]int{"error": rankStrictest, "warning": rankMiddle, "info": rankLoosest}
-	onUnknownRanks = map[string]int{"fail": rankStrictest, "warn": rankMiddle, "ignore": rankLoosest}
-	modeRanks      = map[string]int{modeMandatory: rankStrictest, modeAdvisory: rankMiddle, modeShadow: rankLoosest}
+	severityRanks   = map[string]int{"error": rankStrictest, "warning": rankMiddle, "info": rankLoosest}
+	onUnknownRanks  = map[string]int{"fail": rankStrictest, "warn": rankMiddle, "ignore": rankLoosest}
+	modeRanks       = map[string]int{modeMandatory: rankStrictest, modeAdvisory: rankMiddle, modeShadow: rankLoosest}
+	digestModeRanks = map[string]int{"strict": rankStrictest, "tiered": rankLoosest}
 )
 
 // rankIn is the rank of the value in the order, or rankUnknown when it is not in the order.
@@ -340,9 +402,11 @@ func combine(axes ...Comparison) Comparison {
 
 // GovernanceState is the governed configuration, read from the trust anchor or from the candidate.
 type GovernanceState struct {
+	DigestMode  string               `json:"digestMode,omitempty"`
 	Rules       []RuleSetting        `json:"rules"`
 	Enforcement []EnforcementSetting `json:"enforcement"`
 	Authorities []AuthoritySetting   `json:"authorities"`
+	Envelopes   []EnvelopeSetting    `json:"envelopes,omitempty"`
 }
 
 // SettingChange is one difference between the anchor and the candidate.
@@ -373,12 +437,16 @@ const orderSubject = "order"
 //     the entry set is not known); an added entry is stricter when mandatory and looser otherwise
 //     (it can shadow a later entry); the order of the entries that both sides have must not change;
 //   - an added, removed, or modified authority is incomparable.
+//
+//nolint:gocritic // plain-data value; public API takes state by value.
 func Changes(anchor, candidate GovernanceState) []SettingChange {
 	var out []SettingChange
 
 	out = append(out, diffSettings(settingsOf(anchor.Rules), settingsOf(candidate.Rules), SettingRule, rulePresence)...)
 	out = append(out, diffSettings(settingsOf(anchor.Enforcement), settingsOf(candidate.Enforcement), SettingEnforcement, enforcementPresence)...)
 	out = append(out, diffSettings(settingsOf(anchor.Authorities), settingsOf(candidate.Authorities), SettingAuthority, authorityPresence)...)
+	out = append(out, diffSettings(digestModeSettingsOf(anchor.DigestMode), digestModeSettingsOf(candidate.DigestMode), SettingDigestMode, rulePresence)...)
+	out = append(out, diffSettings(settingsOf(anchor.Envelopes), settingsOf(candidate.Envelopes), SettingEnvelope, envelopePresence)...)
 
 	if enforcementReordered(anchor.Enforcement, candidate.Enforcement) {
 		out = append(out, newChange(&SettingChange{
@@ -408,6 +476,10 @@ func Relaxations(changes []SettingChange) []SettingChange {
 	}
 
 	return out
+}
+
+func digestModeSettingsOf(mode string) []Setting {
+	return []Setting{DigestModeSetting{Mode: normalizedDigestMode(mode)}}
 }
 
 func settingsOf[T Setting](list []T) []Setting {
@@ -453,6 +525,11 @@ var (
 	authorityPresence = presencePolicy{
 		removed: presenceOutcome{mandatory: Incomparable, other: Incomparable},
 		added:   presenceOutcome{mandatory: Incomparable, other: Incomparable},
+	}
+	// Adding a pre-authorized envelope relaxes review currency; removing one makes it stricter.
+	envelopePresence = presencePolicy{
+		removed: presenceOutcome{mandatory: Stricter, other: Stricter},
+		added:   presenceOutcome{mandatory: Looser, other: Looser},
 	}
 )
 
@@ -687,7 +764,7 @@ func CheckGovernance(anchor Anchor, candidate GovernanceState, records []Governa
 		return unreadableAnchorResult(anchor.Detail)
 	}
 
-	governance := governanceAuthorityIDs(anchor.State)
+	governance := governanceAuthorityIDs(&anchor.State)
 	result := GovernanceResult{Verdict: GovernancePass, Changes: Changes(anchor.State, candidate), Obligations: []GovernanceObligation{}}
 
 	for _, change := range Relaxations(result.Changes) {
@@ -715,7 +792,7 @@ func unreadableAnchorResult(detail string) GovernanceResult {
 }
 
 // governanceAuthorityIDs is the set of ids of the anchor's authorities with the role governance.
-func governanceAuthorityIDs(state GovernanceState) map[string]bool {
+func governanceAuthorityIDs(state *GovernanceState) map[string]bool {
 	ids := map[string]bool{}
 
 	for _, a := range state.Authorities {

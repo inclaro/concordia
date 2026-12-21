@@ -65,27 +65,54 @@ func governanceChanges(ctx context.Context, env *runEnv, wspace *workspace.Works
 // enforcement entries that select review rules, and the authorities. Both sides of the comparison use this one
 // function, so that the comparison never depends on how a setting was written.
 func governanceState(wspace *workspace.Workspace) impact.GovernanceState {
-	state := impact.GovernanceState{Rules: []impact.RuleSetting{}, Enforcement: []impact.EnforcementSetting{}, Authorities: []impact.AuthoritySetting{}}
-
-	for i := range wspace.Policies.Packs {
-		if use := &wspace.Policies.Packs[i]; isReviewPackUse(use.Use) {
-			state.Rules = append(state.Rules, reviewRuleSettings(wspace, use)...)
-		}
-	}
-
-	for i := range wspace.Check.Enforcement {
-		if e := &wspace.Check.Enforcement[i]; selectsReviewRules(e) {
-			state.Enforcement = append(state.Enforcement, enforcementSettingOf(e))
-		}
+	state := impact.GovernanceState{
+		Rules:       reviewRuleSettingsOf(wspace),
+		Enforcement: reviewEnforcementSettingsOf(wspace),
+		Authorities: []impact.AuthoritySetting{},
+		Envelopes:   []impact.EnvelopeSetting{},
 	}
 
 	if wspace.Assessments != nil {
-		for i := range wspace.Assessments.Authorities {
-			state.Authorities = append(state.Authorities, authoritySettingOf(&wspace.Assessments.Authorities[i]))
-		}
+		populateAssessmentGovernance(&state, wspace.Assessments)
 	}
 
 	return state
+}
+
+func reviewRuleSettingsOf(wspace *workspace.Workspace) []impact.RuleSetting {
+	rules := []impact.RuleSetting{}
+
+	for i := range wspace.Policies.Packs {
+		if use := &wspace.Policies.Packs[i]; isReviewPackUse(use.Use) {
+			rules = append(rules, reviewRuleSettings(wspace, use)...)
+		}
+	}
+
+	return rules
+}
+
+func reviewEnforcementSettingsOf(wspace *workspace.Workspace) []impact.EnforcementSetting {
+	entries := []impact.EnforcementSetting{}
+
+	for i := range wspace.Check.Enforcement {
+		if e := &wspace.Check.Enforcement[i]; selectsReviewRules(e) {
+			entries = append(entries, enforcementSettingOf(e))
+		}
+	}
+
+	return entries
+}
+
+func populateAssessmentGovernance(state *impact.GovernanceState, cfg *workspace.Assessments) {
+	state.DigestMode = cfg.DigestMode
+
+	for i := range cfg.Authorities {
+		state.Authorities = append(state.Authorities, authoritySettingOf(&cfg.Authorities[i]))
+	}
+
+	for i := range cfg.PreAuthorizedEnvelopes {
+		state.Envelopes = append(state.Envelopes, envelopeSettingOf(&cfg.PreAuthorizedEnvelopes[i]))
+	}
 }
 
 func isReviewPackUse(use string) bool {
@@ -118,15 +145,40 @@ func authoritySettingOf(a *workspace.Authority) impact.AuthoritySetting {
 	return setting
 }
 
+func envelopeSettingOf(e *workspace.PreAuthorizedEnvelope) impact.EnvelopeSetting {
+	return impact.EnvelopeSetting{
+		ID:                      e.ID,
+		MaxTier:                 e.MaxTier,
+		ApprovedBy:              e.ApprovedBy,
+		AllowedPaths:            slices.Clone(e.AllowedPaths),
+		AllowedKinds:            slices.Clone(e.AllowedKinds),
+		AllowNewExternalTargets: e.AllowNewExternalTargets,
+	}
+}
+
 // selectsReviewRules says whether a `check.enforcement` entry applies to review rules: it names the review pack,
 // the assessment-currency family, or a REV rule, or it selects every rule.
-func selectsReviewRules(e *workspace.EnforcementEntry) bool {
-	if e.Family == "" && e.Pack == "" && len(e.Rules) == 0 {
+func selectsReviewRules(entry *workspace.EnforcementEntry) bool {
+	if selectsAllRules(entry) {
 		return true
 	}
 
-	return e.Family == string(policy.FamilyAssessmentCurrency) || e.Pack == "review-currency" ||
-		slices.ContainsFunc(e.Rules, isReviewRuleID)
+	switch {
+	case entry.Family == string(policy.FamilyAssessmentCurrency):
+		return true
+	case entry.Pack == "review-currency":
+		return true
+	default:
+		return slices.ContainsFunc(entry.Rules, isReviewRuleID)
+	}
+}
+
+func selectsAllRules(entry *workspace.EnforcementEntry) bool {
+	if entry.Family != "" || entry.Pack != "" {
+		return false
+	}
+
+	return len(entry.Rules) == 0
 }
 
 func isReviewRuleID(id string) bool {

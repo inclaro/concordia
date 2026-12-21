@@ -140,6 +140,26 @@
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
         },
+        "digestMode": {
+          "type": "string",
+          "enum": ["strict", "tiered"]
+        },
+        "preAuthorizedEnvelopes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "maxTier"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "maxTier": { "type": "string", "enum": ["tier-2-recommended", "tier-3-no-impact"] },
+              "approvedBy": { "type": "string", "minLength": 1 },
+              "allowedPaths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "allowedKinds": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "allowNewExternalTargets": { "type": "boolean" }
+            }
+          }
+        },
         "trustAnchor": {
           "type": "object",
           "required": ["ref"],

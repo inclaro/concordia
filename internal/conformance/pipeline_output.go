@@ -19,9 +19,14 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
-func writeOutputFile(abs, shown string, data []byte) error {
-	if err := fsutil.WriteFileAtomic(abs, data); err != nil {
-		return diag.Fail(diag.REP001, diag.Params{"path": shown, "detail": err.Error()})
+type outputTarget struct {
+	abs   string
+	shown string
+}
+
+func writeOutputFile(target outputTarget, data []byte) error {
+	if err := fsutil.WriteFileAtomic(target.abs, data); err != nil {
+		return diag.Fail(diag.REP001, diag.Params{"path": target.shown, "detail": err.Error()})
 	}
 
 	return nil
@@ -53,6 +58,11 @@ type manifest struct {
 // RunManifestPath gives the workspace-relative "/" path of the manifest of a run.
 func RunManifestPath(runID string) string {
 	return ".concordia/runs/" + runID + "/manifest.json"
+}
+
+// RunResultsPath gives the workspace-relative "/" path of the persisted JSON results of a run.
+func RunResultsPath(runID string) string {
+	return ".concordia/runs/" + runID + "/results.json"
 }
 
 // RequireCompleteRun refuses a run whose manifest under root says it is not `complete`
@@ -109,6 +119,12 @@ type evidenceFile struct {
 	SchemaVersion string        `json:"schemaVersion"`
 }
 
+type runFileWriter struct {
+	opts   *CheckOptions
+	wspace *workspace.Workspace
+	run    *Run
+}
+
 // writeRunFiles writes the incomplete run manifest, `report.outputs`, the canonical JSON, the
 // evidence files, and last the `complete` run manifest. A stopped context leaves it `incomplete`.
 func writeRunFiles(ctx context.Context, opts *CheckOptions, wspace *workspace.Workspace, run *Run) error {
@@ -116,39 +132,19 @@ func writeRunFiles(ctx context.Context, opts *CheckOptions, wspace *workspace.Wo
 		return errors.New("no report renderer: set Deps.RenderReport or SkipReports")
 	}
 
-	manifestPath := RunManifestPath(run.Run.ID)
-	manifestAbs := filepath.Join(wspace.Root, filepath.FromSlash(manifestPath))
+	writer := &runFileWriter{opts: opts, wspace: wspace, run: run}
 
-	writeManifest := func(status string) error {
-		text, err := canonjson.Marshal(manifest{
-			Status: status, Run: run.Run, Toolchain: run.Toolchain, Inputs: run.Inputs, Summary: run.Summary, Observability: run.Observability,
-			Analysis: run.Analysis, AssuranceRedactions: assuranceManifestRedactions(run),
-		})
-		if err != nil {
-			return fmt.Errorf("encode manifest: %w", err)
-		}
-
-		return writeOutputFile(manifestAbs, manifestPath, text)
-	}
-
-	if err := writeManifest(ManifestIncomplete); err != nil {
+	if err := writer.writeManifest(ManifestIncomplete); err != nil {
 		return err
 	}
 
-	outputs := slices.Clone(wspace.Report.Outputs)
-	if !slices.ContainsFunc(outputs, func(o workspace.ReportOutput) bool { return o.Format == workspace.ReportJSON }) {
-		outputs = append(outputs, workspace.DefaultReportOutput())
+	renderedJSON, err := writer.writeReportOutputs()
+	if err != nil {
+		return err
 	}
 
-	for _, o := range outputs {
-		data, err := opts.Deps.RenderReport(o.Format, run)
-		if err != nil {
-			return fmt.Errorf("render %s report: %w", o.Format, err)
-		}
-
-		if err := writeOutputFile(wspace.ResolveInRoot(o.Path), o.Path, data); err != nil {
-			return err
-		}
+	if err := writer.writePersistedResults(renderedJSON); err != nil {
+		return err
 	}
 
 	if err := writeEvidenceFiles(opts, run); err != nil {
@@ -159,7 +155,64 @@ func writeRunFiles(ctx context.Context, opts *CheckOptions, wspace *workspace.Wo
 		return fmt.Errorf("run files: %w", err)
 	}
 
-	return writeManifest(ManifestComplete)
+	return writer.writeManifest(ManifestComplete)
+}
+
+func (w *runFileWriter) writeManifest(status string) error {
+	manifestPath := RunManifestPath(w.run.Run.ID)
+	manifestAbs := filepath.Join(w.wspace.Root, filepath.FromSlash(manifestPath))
+
+	text, err := canonjson.Marshal(manifest{
+		Status: status, Run: w.run.Run, Toolchain: w.run.Toolchain, Inputs: w.run.Inputs, Summary: w.run.Summary,
+		Observability: w.run.Observability, Analysis: w.run.Analysis, AssuranceRedactions: assuranceManifestRedactions(w.run),
+	})
+	if err != nil {
+		return fmt.Errorf("encode manifest: %w", err)
+	}
+
+	return writeOutputFile(outputTarget{abs: manifestAbs, shown: manifestPath}, text)
+}
+
+func resolvedReportOutputs(wspace *workspace.Workspace) []workspace.ReportOutput {
+	outputs := slices.Clone(wspace.Report.Outputs)
+	if !slices.ContainsFunc(outputs, func(o workspace.ReportOutput) bool { return o.Format == workspace.ReportJSON }) {
+		outputs = append(outputs, workspace.DefaultReportOutput())
+	}
+
+	return outputs
+}
+
+func (w *runFileWriter) writeReportOutputs() ([]byte, error) {
+	var renderedJSON []byte
+
+	for _, o := range resolvedReportOutputs(w.wspace) {
+		data, err := w.opts.Deps.RenderReport(o.Format, w.run)
+		if err != nil {
+			return nil, fmt.Errorf("render %s report: %w", o.Format, err)
+		}
+
+		if o.Format == workspace.ReportJSON && renderedJSON == nil {
+			renderedJSON = data
+		}
+
+		target := outputTarget{abs: w.wspace.ResolveInRoot(o.Path), shown: o.Path}
+		if err := writeOutputFile(target, data); err != nil {
+			return nil, err
+		}
+	}
+
+	return renderedJSON, nil
+}
+
+func (w *runFileWriter) writePersistedResults(renderedJSON []byte) error {
+	if len(renderedJSON) == 0 || w.run.Run.ID == "" {
+		return nil
+	}
+
+	resultsRel := RunResultsPath(w.run.Run.ID)
+	resultsAbs := filepath.Join(w.wspace.Root, filepath.FromSlash(resultsRel))
+
+	return writeOutputFile(outputTarget{abs: resultsAbs, shown: resultsRel}, renderedJSON)
 }
 
 func writeEvidenceFiles(opts *CheckOptions, run *Run) error {
@@ -198,7 +251,8 @@ func writeEvidenceFiles(opts *CheckOptions, run *Run) error {
 			return fmt.Errorf("encode evidence %s: %w", name, err)
 		}
 
-		if err := writeOutputFile(filepath.Join(dir, name), opts.EvidenceDir+"/"+name, text); err != nil {
+		target := outputTarget{abs: filepath.Join(dir, name), shown: opts.EvidenceDir + "/" + name}
+		if err := writeOutputFile(target, text); err != nil {
 			return err
 		}
 	}

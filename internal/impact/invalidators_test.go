@@ -255,7 +255,11 @@ func fixtureItems(t *testing.T) []impact.Item {
 			facets[field] = []string{field + "-value"}
 		}
 
-		items = append(items, v1.NewItem(kind, "fixture-"+string(kind), facets, nil, nil))
+		items = append(items, v1.NewItem(&impact.ItemInput{
+			Kind:     kind,
+			Identity: "fixture-" + string(kind),
+			Facets:   facets,
+		}))
 	}
 
 	return items

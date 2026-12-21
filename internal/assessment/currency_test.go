@@ -128,7 +128,11 @@ func TestAnUnrelatedChangeKeepsCurrency(t *testing.T) {
 	approve(t, in, "ASM-EDGE-v1-0001", atDecision)
 
 	factsOf(t, in).matches[impact.KindRoleBinding] = found(
-		impact.V1().NewItem(impact.KindRoleBinding, "k8s:rolebinding/other", impact.Facets{"roleReference": {"admin"}}, nil, nil))
+		impact.V1().NewItem(&impact.ItemInput{
+			Kind:     impact.KindRoleBinding,
+			Identity: "k8s:rolebinding/other",
+			Facets:   impact.Facets{"roleReference": {"admin"}},
+		}))
 
 	res := edgeResult(t, evaluate(t, in))
 	wantState(t, &res.Currency, assessment.CurrencyCurrent, "")
@@ -356,7 +360,11 @@ func TestIncrementalApprovals(t *testing.T) {
 
 	api := entryPoint("k8s:ingress/api", "api.example.com")
 	route := entryPoint("k8s:ingress/route", "route.example.com")
-	role := impact.V1().NewItem(impact.KindRoleBinding, "k8s:rolebinding/web", impact.Facets{"roleReference": {"admin"}}, nil, nil)
+	role := impact.V1().NewItem(&impact.ItemInput{
+		Kind:     impact.KindRoleBinding,
+		Identity: "k8s:rolebinding/web",
+		Facets:   impact.Facets{"roleReference": {"admin"}},
+	})
 
 	build := func(t *testing.T, delta func(*assessment.Delta)) (*assessment.EvalInput, *assessment.Approval) {
 		t.Helper()
