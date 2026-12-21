@@ -1,15 +1,8 @@
 {
   "runs": {
     "fail": {
-      "findings": [
-        {
-          "message": "Duplicate sequence-number 1 detected. path: /1/sequence-number",
-          "path": "/flows/flow/transitions",
-          "rule": "flow-transitions-have-unique-sequence-numbers",
-          "severity": "error"
-        }
-      ],
-      "hasErrors": true,
+      "findings": [],
+      "hasErrors": false,
       "hasWarnings": false,
       "jsonSchema": false,
       "loadError": false
@@ -56,12 +49,6 @@
           "path": "/",
           "rule": "architecture-has-nodes-relationships",
           "severity": "error"
-        },
-        {
-          "message": "Duplicate sequence-number 1 detected. path: /1/sequence-number",
-          "path": "/flows/flow/transitions",
-          "rule": "flow-transitions-have-unique-sequence-numbers",
-          "severity": "error"
         }
       ],
       "hasErrors": true,
@@ -70,5 +57,5 @@
       "loadError": false
     }
   },
-  "tag": "cli-v1.70.0"
+  "tag": "cli-v1.76.0"
 }
