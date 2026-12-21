@@ -709,7 +709,7 @@ Exit codes: 0; 2; 5 when a renderer that a source uses is missing (`CO-PRV-003`)
 Compares the architecture, bindings, observed state, and findings of two states.
 
 ```text
-concordia diff [--from <side>] [--to <side>] [--kind <kind>]
+concordia diff [--from <side>] [--to <side>] [--kind <kind>] [--witnesses]
 ```
 
 | Option | Value | Default | Description |
@@ -717,6 +717,7 @@ concordia diff [--from <side>] [--to <side>] [--kind <kind>]
 | `--from` | `worktree`, git ref, results file, or bundle (`.tar.gz`) | `HEAD` | Left side. |
 | `--to` | `worktree`, git ref, results file, or bundle (`.tar.gz`) | `worktree` | Right side. |
 | `--kind` | `intent`, `observed`, `bindings`, `findings`, `all` | `all` | What to compare. With `all`, kinds that one side cannot give are listed as skipped. An explicit kind that is not available gives `CO-WRK-010`. |
+| `--witnesses` | flag | off | Emit deterministic behavioral witnesses for newly reachable CALM pairs, newly opened/reintroduced findings, and weakened governance controls/config. |
 
 `--format` accepts `pretty` (default) and `json`. Any other value gives `CO-WRK-010`. The `findings` kind includes the coverage and waiver sections.
 
@@ -857,6 +858,14 @@ Clones an in-memory graph (never modifying repository files), injects targeted s
 
 ```text
 concordia policy prove [--rule <id>...] [--format pretty|json]
+```
+
+## ratify
+
+Records an explicit `human-ratified` YAML decision artifact under `.concordia/ratifications/<witness-id>.yaml` for a semantic behavioral or governance witness produced by `concordia diff --witnesses`.
+
+```text
+concordia ratify --witness <id> [--kind attestation|architecture|waiver] [--from <ref>] [--to <ref>] [--by <actor>] [--reason <text>] [--output <path>] [--format pretty|json]
 ```
 
 ## clean

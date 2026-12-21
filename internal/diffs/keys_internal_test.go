@@ -18,6 +18,7 @@ func TestControlKeysDoNotCollide(t *testing.T) {
 		t.Fatalf("added=%+v", got.Added)
 	}
 }
+
 func TestWaiverExpirationFromUnknownState(t *testing.T) {
 	for _, old := range []string{"", "expired"} {
 		t.Run("old="+old, func(t *testing.T) {

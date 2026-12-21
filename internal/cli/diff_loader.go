@@ -190,7 +190,7 @@ func (l *diffLoader) worktree(ctx context.Context) (*diffSide, error) {
 		return nil, err
 	}
 
-	side := &diffSide{kind: sideWorktree, value: sideWorktree}
+	side := &diffSide{kind: sideWorktree, value: sideWorktree, wsp: wsp}
 
 	if side.model, err = l.worktreeModel(ctx, wsp); err != nil {
 		return nil, err
@@ -240,47 +240,59 @@ type gitSnapshot struct {
 }
 
 func (l *diffLoader) gitRef(ctx context.Context, ref string) (*diffSide, error) {
-	wsp, err := l.workspace()
-	if err != nil {
-		return nil, err
-	}
-
-	git := l.app.Git(wsp.Root)
-
-	rev, err := git.ResolveRef(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-
-	dir, err := l.tempDir()
+	snapshot, source, err := l.prepareGitSnapshot(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
 
 	side := &diffSide{kind: sideGitRef, value: ref}
 
-	source, err := gitRefSource(wsp)
-	if err != nil {
-		return nil, err
-	}
-
-	clone := *wsp
-	clone.Root = dir
-	snapshot := gitSnapshot{git: git, rev: rev, wsp: &clone, disk: wsp}
-
 	if side.model, err = snapshot.model(ctx, source); err != nil {
 		return nil, err
 	}
 
-	if err := snapshot.writeBindingFiles(ctx, wsp.Bindings.Files); err != nil {
+	if err := snapshot.writeBindingFiles(ctx, snapshot.disk.Bindings.Files); err != nil {
 		return nil, err
 	}
 
-	if side.bindings, err = bindingsOf(&clone, side.model); err != nil {
+	if side.bindings, err = bindingsOf(snapshot.wsp, side.model); err != nil {
 		return nil, err
+	}
+
+	if refWsp := snapshot.workspace(ctx, l.app.Opts.Profile); refWsp != nil {
+		side.wsp = refWsp
 	}
 
 	return side, nil
+}
+
+func (l *diffLoader) prepareGitSnapshot(ctx context.Context, ref string) (gitSnapshot, string, error) {
+	wsp, err := l.workspace()
+	if err != nil {
+		return gitSnapshot{}, "", err
+	}
+
+	git := l.app.Git(wsp.Root)
+
+	rev, err := git.ResolveRef(ctx, ref)
+	if err != nil {
+		return gitSnapshot{}, "", err
+	}
+
+	dir, err := l.tempDir()
+	if err != nil {
+		return gitSnapshot{}, "", err
+	}
+
+	source, err := gitRefSource(wsp)
+	if err != nil {
+		return gitSnapshot{}, "", err
+	}
+
+	clone := *wsp
+	clone.Root = dir
+
+	return gitSnapshot{git: git, rev: rev, wsp: &clone, disk: wsp}, source, nil
 }
 
 // gitRefSource gives the workspace-relative architecture source that a git ref can read.
@@ -321,6 +333,41 @@ func (s gitSnapshot) model(ctx context.Context, source string) (*intent.Architec
 	}
 
 	return loadModelFile(ctx, target, modelLoadContext(s.wsp, urlMapping), nil)
+}
+
+// workspace loads the workspace configuration as of the revision, or nil if absent/unloadable.
+func (s gitSnapshot) workspace(ctx context.Context, profile string) *workspace.Workspace {
+	wsRel := workspaceRelPath(s.disk)
+
+	data, found, err := s.git.ShowFile(ctx, s.rev, wsRel)
+	if err != nil || !found {
+		return nil
+	}
+
+	target := filepath.Join(s.wsp.Root, filepath.FromSlash(wsRel))
+	if err := fsutil.WriteFileAtomic(target, data); err != nil {
+		return nil
+	}
+
+	loaded, err := workspace.Load(target, profile)
+	if err != nil {
+		return nil
+	}
+
+	return loaded
+}
+
+func workspaceRelPath(disk *workspace.Workspace) string {
+	if disk == nil || disk.Path == "" {
+		return workspace.DefaultFile
+	}
+
+	rel, err := filepath.Rel(disk.Root, disk.Path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return workspace.DefaultFile
+	}
+
+	return filepath.ToSlash(rel)
 }
 
 // writeBindingFiles copies the binding files that patterns match from the revision into the directory.
@@ -380,7 +427,7 @@ func (l *diffLoader) bundle(ctx context.Context, arg, abs string) (*diffSide, er
 		return nil, err
 	}
 
-	side := &diffSide{kind: sideBundle, value: arg, run: run}
+	side := &diffSide{kind: sideBundle, value: arg, run: run, wsp: wsp}
 
 	if side.model, err = bundleModel(ctx, wsp); err != nil {
 		return nil, err
