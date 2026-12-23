@@ -29,6 +29,7 @@ type RunInputs struct {
 	QueryPlanDigest string     `json:"queryPlanDigest"`
 	Patterns        []InputRef `json:"patterns"`
 	Decorators      []InputRef `json:"decorators"`
+	Flows           []InputRef `json:"flows,omitempty"`
 	Policies        []InputRef `json:"policies"`
 	Bindings        []InputRef `json:"bindings"`
 	Traces          []InputRef `json:"traces,omitempty"`

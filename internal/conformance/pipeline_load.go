@@ -121,6 +121,7 @@ func (c *inputLoader) loadModel(ctx context.Context, wspace *workspace.Workspace
 	}
 
 	inp.model = loaded.Model
+	inp.flowPaths = loaded.LocalInputs
 	inp.lockPath = workspace.LockPathFor(wspace.Root)
 
 	return append(refs, loaded.Resources...), nil

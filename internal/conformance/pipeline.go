@@ -356,6 +356,7 @@ type inputs struct {
 	selected       policy.ApplyControlsResult
 	patternPaths   []string
 	decoratorPaths []string
+	flowPaths      []string
 	waivers        []exceptions.Waiver
 	// scoped is the verification state of the scoped waivers of the register. nil when it has none.
 	scoped *scopedState

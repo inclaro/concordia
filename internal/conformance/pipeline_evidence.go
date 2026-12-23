@@ -268,7 +268,7 @@ func (c *evidenceReader) queryProjects(ctx context.Context, input *evidenceIn) (
 		c.diags = append(c.diags, part.Diagnostics...)
 		part.Diagnostics = nil
 
-		prefixEvidence(&part, proj.prefix)
+		PrefixEvidence(&part, proj.prefix)
 
 		evidence.filesByProj[i] = proj.prefixed(files)
 		evidence.cbmFiles = append(evidence.cbmFiles, evidence.filesByProj[i]...)
@@ -291,8 +291,8 @@ func (c *evidenceReader) queryProjects(ctx context.Context, input *evidenceIn) (
 	return evidence, nil
 }
 
-// prefixEvidence gives the paths of the evidence of a project other than the primary one the prefix @<name>/.
-func prefixEvidence(part *observation.EvidenceQueryResult, prefix string) {
+// PrefixEvidence gives the paths of the evidence of a project other than the primary one the prefix @<name>/.
+func PrefixEvidence(part *observation.EvidenceQueryResult, prefix string) {
 	if prefix == "" {
 		return
 	}

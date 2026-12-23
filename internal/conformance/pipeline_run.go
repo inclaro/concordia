@@ -368,6 +368,12 @@ func runFileInputs(root string, inp *inputs, out *RunInputs) error {
 		return err
 	}
 
+	if len(inp.flowPaths) > 0 {
+		if out.Flows, err = inputRefs(root, inp.flowPaths); err != nil {
+			return err
+		}
+	}
+
 	if out.Bindings, err = inputRefs(root, runWorkspacePaths(root, inp.bindings.Files)); err != nil {
 		return err
 	}

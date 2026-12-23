@@ -42,6 +42,9 @@ type LoadResult struct {
 	Diagnostics []diag.Diagnostic
 	// Resources are the url-mapped remote resources that the document uses (input to workspace.VerifyLock).
 	Resources []workspace.ResourceRef
+	// LocalInputs are workspace-confined local files read indirectly during loading,
+	// such as standalone CALM 1.4 flow documents targeted by decorators.
+	LocalInputs []string
 }
 
 // ExitCodeForDiagnostics gives the exit code that the diagnostics imply: 6
@@ -182,11 +185,15 @@ func (l *loader) run() LoadResult {
 	// the CALM CLI rules: JSON Schema, patterns, Spectral rules, controls, node details
 	l.calmRules(data, version, l.patternFiles(self), self != nil)
 
+	var localInputs []string
+
 	if len(l.ctx.Decorators) > 0 {
-		resources = append(resources, l.checkDecorators(version, seen)...)
+		decResources, decLocalInputs := l.checkDecorators(version, seen)
+		resources = append(resources, decResources...)
+		localInputs = decLocalInputs
 	}
 
-	return LoadResult{Model: l.buildModel(loadedDocument{data: data, version: version}), Diagnostics: l.diagnostics, Resources: resources}
+	return LoadResult{Model: l.buildModel(loadedDocument{data: data, version: version}), Diagnostics: l.diagnostics, Resources: resources, LocalInputs: localInputs}
 }
 
 // loadDocument reads the architecture file into the loader. When it cannot, it

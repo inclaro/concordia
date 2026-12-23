@@ -3,12 +3,15 @@ package intent_test
 import (
 	"encoding/json"
 	"maps"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/testutil"
 	"github.com/inclaro/concordia/internal/workspace"
@@ -229,6 +232,8 @@ func (w *decoratorWant) check(t *testing.T, r *intent.LoadResult) {
 			t.Fatalf("diagnostics = %+v", r.Diagnostics)
 		}
 
+		w.checkResource(t, r)
+
 		return
 	}
 
@@ -287,7 +292,7 @@ func (w *decoratorWant) checkResource(t *testing.T, r *intent.LoadResult) {
 func TestLoadValidatesDecorators(t *testing.T) {
 	t.Parallel()
 
-	cases := slices.Concat(decoratorTargetCases(t), decoratorStandardCases(t))
+	cases := slices.Concat(decoratorTargetCases(t), decoratorStandardCases(t), decoratorFlowTargetCases(t))
 
 	for i := range cases {
 		tc := &cases[i]
@@ -298,6 +303,85 @@ func TestLoadValidatesDecorators(t *testing.T) {
 			r := tc.load(t)
 			tc.want.check(t, &r)
 		})
+	}
+}
+
+func decoratorFlowTargetCases(t *testing.T) []decoratorCase {
+	t.Helper()
+
+	const flowURL = "https://example.org/flows/checkout.flow.json"
+
+	flowDoc := func(archURL string) string {
+		return `{"unique-id":"checkout-flow","name":"Checkout","description":"d","architecture-url":"` + archURL + `","transitions":[{"relationship-unique-id":"r","sequence-number":1,"description":"s"}]}`
+	}
+
+	return []decoratorCase{
+		{
+			name: "calm 1.4 flow target linked to architecture",
+			calm: "1.4",
+			files: decoratorOne(t, "flow", func(m map[string]any) {
+				m["target-type"] = []any{"flow"}
+				m["target"] = []any{"../flows/checkout.flow.json"}
+				m["applies-to"] = []any{"checkout-flow", "web"}
+			}),
+			extra: map[string]string{"flows/checkout.flow.json": flowDoc("../a.calm.json")},
+		},
+		{
+			name: "calm 1.4 flow target linked to another architecture",
+			calm: "1.4",
+			files: decoratorOne(t, "flow-other", func(m map[string]any) {
+				m["target-type"] = []any{"flow"}
+				m["target"] = []any{"../flows/checkout.flow.json"}
+				m["applies-to"] = []any{"checkout-flow"}
+			}),
+			extra: map[string]string{"flows/checkout.flow.json": flowDoc("../other.calm.json")},
+			want:  decoratorWant{code: diag.INT010, pointer: "/target"},
+		},
+		{
+			name: "calm 1.4 url-mapped flow target",
+			calm: "1.4",
+			files: decoratorOne(t, "flow-mapped", func(m map[string]any) {
+				m["target-type"] = []any{"flow"}
+				m["target"] = []any{flowURL}
+				m["applies-to"] = []any{"checkout-flow", "web"}
+			}),
+			mapping: map[string]string{flowURL: "flows/checkout.flow.json"},
+			extra:   map[string]string{"flows/checkout.flow.json": flowDoc("../a.calm.json")},
+			want:    decoratorWant{resource: flowURL},
+		},
+		{
+			name: "calm 1.4 unresolved remote flow target",
+			calm: "1.4",
+			files: decoratorOne(t, "flow-remote", func(m map[string]any) {
+				m["target-type"] = []any{"flow"}
+				m["target"] = []any{flowURL}
+				m["applies-to"] = []any{"checkout-flow"}
+			}),
+			want: decoratorWant{code: diag.INT012, uri: "d/flow-remote.json", pointer: "/target", notCode: diag.INT010},
+		},
+		{
+			name: "calm 1.4 flow target missing unique-id",
+			calm: "1.4",
+			files: decoratorOne(t, "flow-no-id", func(m map[string]any) {
+				m["target-type"] = []any{"flow"}
+				m["target"] = []any{"../flows/no-id.flow.json"}
+				m["applies-to"] = []any{"web"}
+			}),
+			extra: map[string]string{
+				"flows/no-id.flow.json": `{"name":"Checkout","description":"d","architecture-url":"../a.calm.json","transitions":[{"relationship-unique-id":"r","sequence-number":1,"description":"s"}]}`,
+			},
+			want: decoratorWant{code: diag.INT010, pointer: "/target"},
+		},
+		{
+			name: "calm 1.4 flow target escapes root",
+			calm: "1.4",
+			files: decoratorOne(t, "flow-escape", func(m map[string]any) {
+				m["target-type"] = []any{"flow"}
+				m["target"] = []any{"../../outside.flow.json"}
+				m["applies-to"] = []any{"checkout-flow"}
+			}),
+			want: decoratorWant{code: diag.INT001, uri: "d/flow-escape.json", pointer: "/target", detail: "path leaves the root", notCode: diag.INT010},
+		},
 	}
 }
 
@@ -320,4 +404,47 @@ func TestLoadRefusesDecoratorStandardOutsideWorkspace(t *testing.T) {
 	})
 	want := decoratorWant{code: diag.INT001, uri: "decorator.json", pointer: "/$schema", detail: "path leaves the root"}
 	want.check(t, &result)
+}
+
+func TestLoadDecoratorFlowTargetThroughSymlinkedRoot(t *testing.T) {
+	t.Parallel()
+
+	realDir := t.TempDir()
+	tree := decoratorTree(&decoratorCase{
+		calm: "1.4",
+		extra: map[string]string{
+			"flows/checkout.flow.json": `{"unique-id":"checkout-flow","name":"Checkout","description":"d","architecture-url":"../a.calm.json","transitions":[{"relationship-unique-id":"r","sequence-number":1,"description":"s"}]}`,
+			"d/flow.json": decorator(t, func(doc map[string]any) {
+				doc["target-type"] = []any{"flow"}
+				doc["target"] = []any{"../flows/checkout.flow.json"}
+				doc["applies-to"] = []any{"checkout-flow", "web"}
+			}),
+		},
+	})
+	testutil.WriteTree(t, realDir, tree)
+
+	linkDir := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink creation unavailable on windows: %v", err)
+		}
+
+		t.Fatalf("symlink %s -> %s: %v", linkDir, realDir, err)
+	}
+
+	result := intent.LoadArchitecture(filepath.Join(linkDir, "a.calm.json"), intent.LoadContext{
+		Root: linkDir, Decorators: []string{filepath.Join(linkDir, "d", "flow.json")},
+	})
+	if len(result.Diagnostics) != 0 {
+		t.Fatalf("diagnostics = %+v, want none", result.Diagnostics)
+	}
+
+	if len(result.LocalInputs) != 1 {
+		t.Fatalf("local inputs = %+v, want 1 flow document", result.LocalInputs)
+	}
+
+	rel, err := fsutil.ToPosixRelative(linkDir, result.LocalInputs[0])
+	if err != nil || rel != "flows/checkout.flow.json" {
+		t.Fatalf("local input rel = %q (err=%v), want flows/checkout.flow.json", rel, err)
+	}
 }

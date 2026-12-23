@@ -282,10 +282,10 @@ cd /tmp/concordia-docs/brownfield && jq -r '.findings[] | select(.disposition=="
 ```
 
 ```output
-sha256:c5bd2b0bfe8cb6abbf973f6830d7cc020f0547d22ca53c06bd63a3bd770fbf12 CORE-BND-001
-sha256:5db432403167c6d1d583f69ca60e569eeeeda338186b09af5a8d61d8868c3f87 PAY-API-001
-sha256:8f80cee53faab69ba74b2e520b4129995c5ca723fbe38e1fa3555e53afeabe16 PAY-API-001
-sha256:9ca10bfa401c4422f833b4f7109ee241f98e25bd72ab9b8fc2809ab519e6b449 PAY-API-001
+sha256:509ccf3476fafaf20b68ebe5ae8a0c4c65593d88459208e62db8b8e10dc43ac8 CORE-BND-001
+sha256:823fb3c756f5e720f87cd92c5504b19f869b618fe9853ba222aa6f6eda97efb2 PAY-API-001
+sha256:a31a9c5049997f51ea6c7597f9816c537f140a95114446975a266019c0efb552 PAY-API-001
+sha256:ae787258085db317c6e68e3e6cd6490f78c622d9ed048136f5c4d91dc366d161 PAY-API-001
 ```
 
 You add one waiver for each fingerprint. The loop reads the fingerprints with the same filter, so you do not copy them by hand. In a real project, the expiry is the planned end of the migration. Here you pick a date far in the future, so that this page works on any day. The example ships an empty `exceptions/waivers.yaml`, and each command adds a waiver to it.
@@ -312,7 +312,7 @@ cd /tmp/concordia-docs/brownfield && sed -n '1,7p' exceptions/waivers.yaml
 ```output
 waivers:
   - id: WV-1
-    finding: sha256:c5bd2b0bfe8cb6abbf973f6830d7cc020f0547d22ca53c06bd63a3bd770fbf12
+    finding: sha256:509ccf3476fafaf20b68ebe5ae8a0c4c65593d88459208e62db8b8e10dc43ac8
     rule: CORE-BND-001
     owner: team-payments
     reason: Refund migration in progress

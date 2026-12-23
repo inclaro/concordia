@@ -7,7 +7,7 @@ A retail bank runs its payments on a set of services. The payments service autho
 
 In this tutorial, you run Concordia on a copy of the bank's code and ask the questions that the incident raised. Would Concordia have caught it? What else is waiting to break? Can the public load balancer reach the ledger database? Is the decision about the ledger enforced? And when the ledger code changes, does the threat model still hold?
 
-You need `concordia`, Codebase Memory 0.12.1 (`codebase-memory-mcp`), `git`, and `jq` on your `PATH`. Run every command from the root of a Concordia checkout. The tour takes about ten minutes.
+You need `concordia`, Codebase Memory 0.13.0 (`codebase-memory-mcp`), `git`, and `jq` on your `PATH`. Run every command from the root of a Concordia checkout. The tour takes about ten minutes.
 
 ```bash
 concordia --version
@@ -17,7 +17,7 @@ concordia --version
 concordia dev
 calm-schema 1.2,1.3,1.4
 cbm-adapter concordia-cbm/v2
-cbm 0.12.1
+cbm 0.13.0
 ```
 
 ## 1. Copy the bank's code
@@ -287,8 +287,8 @@ Remediation: Remove the security group rule that admits the load balancer group 
 Rule owner: team-platform
 Subjects: calm:node:public-load-balancer
 Targets: calm:node:ledger-db
-Finding 0375…de4
-  Fingerprint: sha256:03752564dacfb15d175792e9bb0bc88d8766a97460efc2171a5df5c31b1f8de4
+Finding 2d85…d6d
+  Fingerprint: sha256:2d85c921970b25362cc79499e4ceb7b04c7d7c4db2aab822f3f68ae5ea117d6d
   Kind: obligation-violation
   Message: effective network access from public-load-balancer to ledger-db (environment production): open: tcp/5432 from aws_lb.public to aws_db_instance.ledger (aws_security_group.gateway egress[0], aws_vpc_security_group_egress_rule.gateway_out rule, aws_vpc_security_group_ingress_rule.ledger_from_gateway rule)
   Source: calm:node:public-load-balancer
@@ -416,7 +416,7 @@ cd /tmp/concordia-docs/tour && concordia assessment status --at 2030-01-01 --no-
 ```
 
 ```output
-Assessment currency at 2030-01-01T00:00:00.000Z (digest contract review-digest/1, capability profile cbm-0.12.1)
+Assessment currency at 2030-01-01T00:00:00.000Z (digest contract review-digest/1, capability profile cbm-0.13.0)
 
 ASM-LEDGER v1: review-required
   security, production, outcome satisfactory, review state ready-for-review, assessments/ledger-threat-model.yaml:2
@@ -441,7 +441,7 @@ cd /tmp/concordia-docs/tour && concordia assessment approve ASM-LEDGER --reviewe
 Assessment ASM-LEDGER@v1 (security, environment production, outcome satisfactory)
 Title: Ledger threat model
 Version digest: sha256:84bcfd1e0b9726c58b713629dcbdb290c67986edb07d8bf928cd5454f4683d14
-Digest contract: review-digest/1, capability profile: cbm-0.12.1
+Digest contract: review-digest/1, capability profile: cbm-0.13.0
 Dependencies (2):
   implementation file:services/ledger-service/src/api/index.ts sha256:d2cf74efc13b873087d8ed23aebbd3f23e79086d48e961272fba2a94efc40d0a
   trust-context calm:node:ledger-db#trust sha256:dfa04e62291492287ba56c388f2731e8f1e9864aab1e8fae3135356a32f6c49b
@@ -460,7 +460,7 @@ cd /tmp/concordia-docs/tour && concordia assessment approve ASM-LEDGER --reviewe
 Assessment ASM-LEDGER@v1 (security, environment production, outcome satisfactory)
 Title: Ledger threat model
 Version digest: sha256:84bcfd1e0b9726c58b713629dcbdb290c67986edb07d8bf928cd5454f4683d14
-Digest contract: review-digest/1, capability profile: cbm-0.12.1
+Digest contract: review-digest/1, capability profile: cbm-0.13.0
 Dependencies (2):
   implementation file:services/ledger-service/src/api/index.ts sha256:d2cf74efc13b873087d8ed23aebbd3f23e79086d48e961272fba2a94efc40d0a
   trust-context calm:node:ledger-db#trust sha256:dfa04e62291492287ba56c388f2731e8f1e9864aab1e8fae3135356a32f6c49b
@@ -488,7 +488,7 @@ cd /tmp/concordia-docs/tour && concordia assessment status --at 2030-01-01 --no-
 ```
 
 ```output
-Assessment currency at 2030-01-01T00:00:00.000Z (digest contract review-digest/1, capability profile cbm-0.12.1)
+Assessment currency at 2030-01-01T00:00:00.000Z (digest contract review-digest/1, capability profile cbm-0.13.0)
 
 ASM-LEDGER v1: current
   security, production, outcome satisfactory, review state approved, assessments/ledger-threat-model.yaml:2
@@ -596,7 +596,7 @@ cd /tmp/concordia-docs/tour && concordia assessment status --at 2030-01-01 --no-
 ```
 
 ```output
-Assessment currency at 2030-01-01T00:00:00.000Z (digest contract review-digest/1, capability profile cbm-0.12.1)
+Assessment currency at 2030-01-01T00:00:00.000Z (digest contract review-digest/1, capability profile cbm-0.13.0)
 
 ASM-LEDGER v1: review-required
   security, production, outcome satisfactory, review state review-required, assessments/ledger-threat-model.yaml:2

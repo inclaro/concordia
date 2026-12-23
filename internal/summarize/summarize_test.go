@@ -67,3 +67,62 @@ func TestBuildDetectsCyclesAPIOutliersAndGitOutliers(t *testing.T) {
 		t.Errorf("pretty output missing cycle headline:\n%s", pretty)
 	}
 }
+
+func TestInferModuleFromPathProjectPrefix(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"services/payments/a.go", "services/payments"},
+		{"main.go", "root"},
+		{"@backend/services/payments/a.go", "@backend/services/payments"},
+		{"@backend/services/ledger/b.go", "@backend/services/ledger"},
+		{"@backend/main.go", "@backend/root"},
+	}
+
+	for _, tc := range cases {
+		if got := summarize.InferModuleFromPath(tc.raw); got != tc.want {
+			t.Errorf("InferModuleFromPath(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestBuildKeepsSecondaryProjectModulesDistinct(t *testing.T) {
+	t.Parallel()
+
+	ev := &observation.EvidenceQueryResult{
+		Nodes: map[string]observation.ObservedNode{
+			"n1": {ObservedID: "n1", FilePath: "@backend/services/payments/a.go"},
+			"n2": {ObservedID: "n2", FilePath: "@backend/services/ledger/b.go"},
+			"n3": {ObservedID: "n3", FilePath: "@backend/main.go"},
+		},
+		Edges: []*observation.EvidenceEdge{
+			{From: "n1", To: "n2", Kind: observation.KindImports},
+			{From: "n2", To: "n1", Kind: observation.KindImports},
+		},
+	}
+
+	summary := summarize.Build(&summarize.Input{Evidence: ev})
+	if summary.Stats.Cycles != 1 {
+		t.Fatalf("cycles = %d, want 1 (modules = %+v)", summary.Stats.Cycles, summary.Modules)
+	}
+
+	wantRoots := map[string]string{
+		"@backend/services/payments": "@backend/services/payments/**",
+		"@backend/services/ledger":   "@backend/services/ledger/**",
+		"@backend/root":              "@backend/*",
+	}
+
+	gotRoots := map[string]string{}
+	for _, mod := range summary.Modules {
+		gotRoots[mod.ID] = mod.SourceRoot
+	}
+
+	for id, want := range wantRoots {
+		if gotRoots[id] != want {
+			t.Errorf("module %s SourceRoot = %q, want %q (all = %+v)", id, gotRoots[id], want, gotRoots)
+		}
+	}
+}

@@ -108,7 +108,7 @@ func fetchSummaryEvidence(
 		app:         app,
 		wsp:         wsp,
 		conn:        conn,
-		nativeKinds: []string{edgeKindImports, edgeKindCalls, "HTTP_CALLS", "USAGE"},
+		nativeKinds: []string{edgeKindImports, edgeKindCalls, "INHERITS", "IMPLEMENTS", "HTTP_CALLS", "USAGE"},
 	}
 
 	merged, err := fetcher.fetchAll(ctx)
@@ -151,6 +151,8 @@ func (f *summaryEvidenceFetcher) fetchProject(ctx context.Context, index int) (*
 	if err != nil {
 		return nil, err
 	}
+
+	conformance.PrefixEvidence(&part, f.wsp.PathPrefix(proj))
 
 	return &part, nil
 }

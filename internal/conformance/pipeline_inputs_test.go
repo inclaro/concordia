@@ -393,3 +393,58 @@ func TestCheckRecordsDecoratorInputs(t *testing.T) {
 		t.Errorf("code = %s, want CO-INT-009", e.Diagnostic.Code)
 	}
 }
+
+func TestCheckRecordsLocalFlowAndLocksRemoteFlow(t *testing.T) {
+	t.Parallel()
+
+	localFlow := `{"unique-id":"local-flow","name":"Local","description":"d","architecture-url":"../architecture/a.calm.json","transitions":[{"relationship-unique-id":"r","sequence-number":1,"description":"s"}]}`
+	remoteFlow := `{"unique-id":"remote-flow","name":"Remote","description":"d","architecture-url":"https://example.org/a.calm.json","transitions":[{"relationship-unique-id":"r","sequence-number":1,"description":"s"}]}`
+
+	var requests atomic.Int32
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(remoteFlow))
+	}))
+	t.Cleanup(srv.Close)
+
+	remoteURL := srv.URL + "/flow.json"
+	arch := strings.Replace(archText(nil), "/release/1.2/", "/release/1.4/", 1)
+	dec := `{"unique-id":"d-flow","type":"deployment","target-type":["flow"],"target":["../flows/checkout.flow.json","` + remoteURL + `"],"applies-to":["local-flow","remote-flow","billing-service"],"data":{"status":"completed"}}`
+	ws := strings.Replace(wsText(""), "architecture: {source: architecture/a.calm.json}",
+		"architecture: {source: architecture/a.calm.json, urlMapping: architecture/urls.json, decorators: [decorators/d.json]}", 1)
+
+	setup := newSetup(t, map[string]string{
+		"architecture/a.calm.json": arch,
+		"architecture/urls.json":   `{"https://example.org/a.calm.json": "a.calm.json"}`,
+		"flows/checkout.flow.json": localFlow,
+		"decorators/d.json":        dec,
+	}, &setupOpts{ws: ws})
+	withClient := func(o *conformance.CheckOptions) { o.Deps.HTTPClient = srv.Client() }
+
+	run := setup.mustCheck(t, withClient)
+
+	wantFlows := []conformance.InputRef{{Path: "flows/checkout.flow.json", Digest: "sha256:" + sha(localFlow)}}
+	if !slices.Equal(run.Inputs.Flows, wantFlows) {
+		t.Fatalf("flows = %+v, want %+v", run.Inputs.Flows, wantFlows)
+	}
+
+	lock, found, err := workspace.ReadLock(workspace.LockPathFor(setup.dir))
+	if err != nil || !found {
+		t.Fatalf("lock: found=%v err=%v", found, err)
+	}
+
+	if !slices.ContainsFunc(lock.Resources, func(r workspace.LockResource) bool {
+		return r.URI == remoteURL && strings.HasPrefix(r.Path, ".concordia/cache/resources/")
+	}) {
+		t.Fatalf("lock resources missing %s: %+v", remoteURL, lock.Resources)
+	}
+
+	setup.env.Offline = true
+	setup.mustCheck(t, withClient)
+
+	if requests.Load() != 1 {
+		t.Errorf("remote flow requests = %d, want 1", requests.Load())
+	}
+}

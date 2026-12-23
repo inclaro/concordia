@@ -234,7 +234,7 @@ func (l *exportRefs) addLists(inputs *conformance.RunInputs) {
 	for _, list := range []struct {
 		kind string
 		in   []conformance.InputRef
-	}{{"pattern", inputs.Patterns}, {"decorator", inputs.Decorators}, {"policy", inputs.Policies}, {"binding", inputs.Bindings}, {traceReference, inputs.Traces}} {
+	}{{"pattern", inputs.Patterns}, {"decorator", inputs.Decorators}, {"flow", inputs.Flows}, {"policy", inputs.Policies}, {"binding", inputs.Bindings}, {traceReference, inputs.Traces}} {
 		for _, in := range list.in {
 			l.add(list.kind, in)
 		}
@@ -269,7 +269,7 @@ func inputRefsOf(inputs *conformance.RunInputs) []conformance.InputRef {
 		}
 	}
 
-	for _, list := range [][]conformance.InputRef{inputs.Patterns, inputs.Decorators, inputs.Policies, inputs.Bindings, inputs.Traces} {
+	for _, list := range [][]conformance.InputRef{inputs.Patterns, inputs.Decorators, inputs.Flows, inputs.Policies, inputs.Bindings, inputs.Traces} {
 		refs = append(refs, list...)
 	}
 

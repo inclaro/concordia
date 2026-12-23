@@ -54,6 +54,11 @@
       "type": "object",
       "required": ["workspace", "architecture", "policies", "bindings", "environments", "indexResults"],
       "properties": {
+        "flows": {
+          "description": "Local flow documents read indirectly during decorator validation. Left out when none were read (additive, schemaVersion stays 1.1).",
+          "type": "array",
+          "items": { "$ref": "#/$defs/inputRef" }
+        },
         "decisions": {
           "description": "The decision register files and the lifecycle profile that the ADR governance checks read. Left out when no register is configured (additive, schemaVersion stays 1.1).",
           "type": "array",

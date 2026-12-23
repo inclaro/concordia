@@ -229,13 +229,31 @@ func moduleOfNode(node *observation.ObservedNode, bset *binding.Set) (modID, sou
 	return InferModuleFromPath(node.FilePath), inferRootGlob(node.FilePath), false
 }
 
+func splitProjectPrefix(clean string) (prefix, rest string) {
+	if !strings.HasPrefix(clean, "@") {
+		return "", clean
+	}
+
+	head, tail, ok := strings.Cut(clean, "/")
+	if !ok {
+		return "", clean
+	}
+
+	if len(head) <= 1 || tail == "" {
+		return "", clean
+	}
+
+	return head + "/", tail
+}
+
 // InferModuleFromPath derives a stable logical module identifier from a POSIX file path.
 func InferModuleFromPath(rawPath string) string {
 	clean := strings.TrimPrefix(path.Clean(fsutil.ToPosix(rawPath)), "./")
-	parts := strings.Split(clean, "/")
+	prefix, rest := splitProjectPrefix(clean)
+	parts := strings.Split(rest, "/")
 
 	if len(parts) == 1 {
-		return "root"
+		return prefix + "root"
 	}
 
 	containers := map[string]bool{
@@ -244,16 +262,20 @@ func InferModuleFromPath(rawPath string) string {
 	}
 
 	if containers[parts[0]] && len(parts) >= 3 {
-		return parts[0] + "/" + parts[1]
+		return prefix + parts[0] + "/" + parts[1]
 	}
 
-	return parts[0]
+	return prefix + parts[0]
 }
 
 func inferRootGlob(rawPath string) string {
 	mod := InferModuleFromPath(rawPath)
 	if mod == "root" {
 		return "*"
+	}
+
+	if prefix, isRoot := strings.CutSuffix(mod, "/root"); isRoot {
+		return prefix + "/*"
 	}
 
 	return mod + "/**"
