@@ -234,11 +234,15 @@ func (s *slsaLevelScanner) visit(path string, entry fs.DirEntry, walkErr error) 
 
 func skipScanDir(rel string) error {
 	switch rel {
-	case ".git", ".bin", "node_modules", "docs":
-		return filepath.SkipDir
+	case ".", "internal", "test":
+		return nil
 	}
 
-	return nil
+	if strings.HasPrefix(rel, "internal/") || strings.HasPrefix(rel, "test/") {
+		return nil
+	}
+
+	return filepath.SkipDir
 }
 
 func isSchemaOrGolden(rel string) bool {

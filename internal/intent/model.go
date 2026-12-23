@@ -1,4 +1,4 @@
-// Package intent loads and validates the CALM 1.2 or 1.3 architecture document and
+// Package intent loads and validates the CALM 1.2, 1.3, or 1.4 architecture document and
 // builds the architecture model that policies, bindings and conformance use.
 package intent
 

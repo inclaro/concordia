@@ -1165,7 +1165,8 @@ func TestFoundationAcceptance(t *testing.T) {
 		}{
 			{"1.2", diag.INT008, 2},
 			{"1.3", "", -1},
-			{"1.4", diag.INT003, 2},
+			{"1.4", "", -1},
+			{"1.5", diag.INT003, 2},
 		} {
 			files := map[string]string{
 				"architecture/infra.calm.json": strings.Replace(foundationArchitectureText, "release/1.2/meta/calm.json", "release/"+tc.release+"/meta/calm.json", 1),

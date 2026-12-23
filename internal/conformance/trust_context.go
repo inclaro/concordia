@@ -3,6 +3,7 @@ package conformance
 import (
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/intent"
@@ -103,18 +104,77 @@ func (d *trustDerivation) relationshipCrossings(rel *intent.RelationshipDeclarat
 func (d *trustDerivation) flowStepCrossings(flow *intent.FlowDeclaration, rels map[string]*intent.RelationshipDeclaration) []trust.Crossing {
 	var out []trust.Crossing
 
+	labels := flowStepLabels(flow.ID, flow.Transitions)
+
 	for i := range flow.Transitions {
 		step := &flow.Transitions[i]
 		if rel, ok := rels[step.RelationshipID]; ok {
-			out = append(out, d.stepCrossings(flow.ID, step, rel)...)
+			out = append(out, d.stepCrossings(labels[i], step, rel)...)
 		}
 	}
 
 	return out
 }
 
+type stepGroupKey struct {
+	relID string
+	seq   int
+}
+
+type stepMultiplicity struct {
+	seqTotal  int
+	pairTotal int
+	pairIndex int
+}
+
+// flowStepLabels gives a unique base ID per transition in a flow. Unique
+// sequence numbers keep "<flow>/<seq>"; parallel transitions sharing a sequence
+// number append "/<relID>", and repeated "(seq, relID)" pairs append ":<n>".
+func flowStepLabels(flowName string, transitions []intent.FlowTransition) []string {
+	seqCounts := map[int]int{}
+	pairCounts := map[stepGroupKey]int{}
+
+	for i := range transitions {
+		t := &transitions[i]
+		seqCounts[t.Sequence]++
+		pairCounts[stepGroupKey{seq: t.Sequence, relID: t.RelationshipID}]++
+	}
+
+	seen := map[stepGroupKey]int{}
+	labels := make([]string, len(transitions))
+
+	for i := range transitions {
+		t := &transitions[i]
+		key := stepGroupKey{seq: t.Sequence, relID: t.RelationshipID}
+		seen[key]++
+		labels[i] = formatStepLabel(flowName, t, stepMultiplicity{
+			seqTotal:  seqCounts[t.Sequence],
+			pairTotal: pairCounts[key],
+			pairIndex: seen[key],
+		})
+	}
+
+	return labels
+}
+
+var stepRelIDEscaper = strings.NewReplacer("%", "%25", "/", "%2F", ":", "%3A")
+
+func formatStepLabel(flowName string, step *intent.FlowTransition, mult stepMultiplicity) string {
+	base := flowName + "/" + strconv.Itoa(step.Sequence)
+	if mult.seqTotal <= 1 {
+		return base
+	}
+
+	base += "/" + stepRelIDEscaper.Replace(step.RelationshipID)
+	if mult.pairTotal <= 1 {
+		return base
+	}
+
+	return base + ":" + strconv.Itoa(mult.pairIndex)
+}
+
 // stepCrossings gives the crossings of one step: the pairs of its relationship, reversed when the step runs backwards.
-func (d *trustDerivation) stepCrossings(flowName string, step *intent.FlowTransition, rel *intent.RelationshipDeclaration) []trust.Crossing {
+func (d *trustDerivation) stepCrossings(baseID string, step *intent.FlowTransition, rel *intent.RelationshipDeclaration) []trust.Crossing {
 	pairs := relationshipPairs(rel)
 	out := make([]trust.Crossing, 0, len(pairs))
 
@@ -125,7 +185,7 @@ func (d *trustDerivation) stepCrossings(flowName string, step *intent.FlowTransi
 		}
 
 		out = append(out, trust.Crossings(d.input.Vocab, &trust.Flow{
-			ID:   flowName + "/" + strconv.Itoa(step.Sequence) + stepSuffix(rel, pair[1]),
+			ID:   baseID + stepSuffix(rel, pair[1]),
 			Kind: trust.FlowStep, Relationship: rel.ID,
 			Source: d.endpoint(src), Destination: d.endpoint(dst), Classification: relationshipClass(rel),
 		})...)

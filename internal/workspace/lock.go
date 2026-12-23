@@ -21,7 +21,7 @@ import (
 )
 
 // CalmSchemaVersions are the supported CALM schema releases.
-var CalmSchemaVersions = []string{"1.2", "1.3"}
+var CalmSchemaVersions = []string{"1.2", "1.3", "1.4"}
 
 // cbmDigestPattern is the form of the `resolved.cbm.sha256` of a lock: `sha256:` and 64 lower-case hex digits.
 var cbmDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -35,7 +35,7 @@ const (
 	// and of a lock without `resolved.calm.schemaVersion`.
 	DefaultCalmSchemaVersion = "1.2"
 	// LatestCalmSchemaVersion is the CALM schema release that `init` writes.
-	LatestCalmSchemaVersion = "1.3"
+	LatestCalmSchemaVersion = "1.4"
 
 	lockVersion    = 1
 	unknownVersion = "unknown"

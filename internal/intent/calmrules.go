@@ -25,7 +25,6 @@ const (
 	ruleNodesReferenced        = "architecture-nodes-must-be-referenced"
 	ruleUniqueIDs              = "unique-ids-must-be-unique-in-architecture"
 	ruleFlowRelationshipExists = "flow-transitions-references-existing-relationship-in-architecture"
-	ruleFlowSequenceUnique     = "flow-transitions-have-unique-sequence-numbers"
 )
 
 // jsSpaceClass is the JavaScript regular expression class \s.
@@ -388,7 +387,6 @@ func checkFlows(res *findings, root match) {
 	transitions := selectPath(root, "flows", "*", "transitions")
 
 	checkFlowRelationships(res, root, transitions)
-	checkFlowSequenceNumbers(res, transitions)
 }
 
 func checkFlowRelationships(res *findings, root match, transitions []match) {
@@ -399,27 +397,5 @@ func checkFlowRelationships(res *findings, root match, transitions []match) {
 		if truthy(target.value) && !relIDs.has(target.value) {
 			res.add(ruleFlowRelationshipExists, diag.INT014, target.path, fmt.Sprintf("'%s' does not refer to the unique-id of an existing relationship.", jsString(target.value)))
 		}
-	}
-}
-
-func checkFlowSequenceNumbers(res *findings, transitions []match) {
-	for _, list := range transitions {
-		if truthy(list.value) {
-			checkSequenceNumbersOfList(res, list)
-		}
-	}
-}
-
-func checkSequenceNumbersOfList(res *findings, list match) {
-	seen := valueSet{}
-
-	for _, n := range props(children(list), "sequence-number") {
-		if !seen.has(n.value) {
-			seen.add(n.value)
-
-			continue
-		}
-
-		res.add(ruleFlowSequenceUnique, diag.INT014, list.path, fmt.Sprintf("Duplicate sequence-number %s detected. path: %s", jsString(n.value), pointerOf(n.path[len(list.path):])))
 	}
 }

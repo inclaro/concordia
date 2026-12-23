@@ -111,6 +111,60 @@ func TestDeriveTrustKeepsFlowStepDirection(t *testing.T) {
 	}
 }
 
+func TestDeriveTrustDisambiguatesParallelFlowTransitions(t *testing.T) {
+	model := trustModel()
+	model.Flows = []intent.FlowDeclaration{{ID: "checkout", Transitions: []intent.FlowTransition{
+		{RelationshipID: "web-to-api", Sequence: 1, Direction: "source-to-destination"},
+		{RelationshipID: "a-to-b", Sequence: 1, Direction: "source-to-destination"},
+		{RelationshipID: "web-to-api", Sequence: 2, Direction: "source-to-destination"},
+		{RelationshipID: "web-to-api", Sequence: 2, Direction: "destination-to-source"},
+	}}}
+
+	res := deriveTrust(&trustInput{Model: model, Vocab: trust.NewVocabulary(nil, nil)}).trust
+
+	want := map[string]string{
+		"checkout/1/web-to-api":   "web-to-api",
+		"checkout/1/a-to-b":       "a-to-b",
+		"checkout/2/web-to-api:1": "web-to-api",
+		"checkout/2/web-to-api:2": "web-to-api",
+	}
+
+	for id, rel := range want {
+		c := crossingsOf(t, res, id)["zone"]
+		if c.Relationship != rel {
+			t.Errorf("%s relationship = %q, want %q", id, c.Relationship, rel)
+		}
+	}
+}
+
+func TestDeriveTrustEscapesColonInParallelRelationshipID(t *testing.T) {
+	model := trustModel()
+	model.Relationships = append(model.Relationships,
+		intent.RelationshipDeclaration{ID: "r", Kind: intent.RelConnects, Source: "web", Targets: []string{"api"}},
+		intent.RelationshipDeclaration{ID: "r:1", Kind: intent.RelConnects, Source: "ns-a", Targets: []string{"ns-b"}},
+	)
+	model.Flows = []intent.FlowDeclaration{{ID: "checkout", Transitions: []intent.FlowTransition{
+		{RelationshipID: "r", Sequence: 1, Direction: "source-to-destination"},
+		{RelationshipID: "r", Sequence: 1, Direction: "destination-to-source"},
+		{RelationshipID: "r:1", Sequence: 1, Direction: "source-to-destination"},
+	}}}
+
+	res := deriveTrust(&trustInput{Model: model, Vocab: trust.NewVocabulary(nil, nil)}).trust
+
+	want := map[string]string{
+		"checkout/1/r:1":   "r",
+		"checkout/1/r:2":   "r",
+		"checkout/1/r%3A1": "r:1",
+	}
+
+	for id, rel := range want {
+		c := crossingsOf(t, res, id)["zone"]
+		if c.Relationship != rel {
+			t.Errorf("%s relationship = %q, want %q", id, c.Relationship, rel)
+		}
+	}
+}
+
 // Sorted by flow, then dimension.
 func TestDeriveTrustSortsCrossingsByFlowThenDimension(t *testing.T) {
 	res := trustDefaultResult()

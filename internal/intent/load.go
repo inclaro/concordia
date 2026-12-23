@@ -131,7 +131,7 @@ type loadedDocument struct {
 	data    []byte
 }
 
-// LoadArchitecture loads a CALM 1.2 or 1.3 document. Problems are diagnostics; the
+// LoadArchitecture loads a CALM 1.2, 1.3, or 1.4 document. Problems are diagnostics; the
 // model is built from whatever structure is usable. The path is relative to
 // ctx.Root or absolute (an OS path).
 func LoadArchitecture(file string, ctx LoadContext) LoadResult { //nolint:gocritic // LoadArchitecture is public API and takes the context by value.

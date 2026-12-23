@@ -278,7 +278,7 @@ func TestDoctorPrettyOutput(t *testing.T) {
 	res := doctorRun(t, initialized(t), nil)
 	requireExit0(t, &res)
 
-	if !strings.Contains(res.Stdout, "calm-schema     available    1.2,1.3\n") || !strings.Contains(res.Stdout, "structurizr     missing      optional: Structurizr CLI not found\n") {
+	if !strings.Contains(res.Stdout, "calm-schema     available    1.2,1.3,1.4\n") || !strings.Contains(res.Stdout, "structurizr     missing      optional: Structurizr CLI not found\n") {
 		t.Errorf("stdout = %q", res.Stdout)
 	}
 

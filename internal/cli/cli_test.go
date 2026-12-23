@@ -45,7 +45,7 @@ func TestVersionPrintsFourLines(t *testing.T) {
 		t.Errorf("line 1 = %q", lines[0])
 	}
 
-	if lines[1] != "calm-schema 1.2,1.3" {
+	if lines[1] != "calm-schema 1.2,1.3,1.4" {
 		t.Errorf("line 2 = %q", lines[1])
 	}
 

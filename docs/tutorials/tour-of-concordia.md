@@ -15,7 +15,7 @@ concordia --version
 
 ```output
 concordia dev
-calm-schema 1.2,1.3
+calm-schema 1.2,1.3,1.4
 cbm-adapter concordia-cbm/v2
 cbm 0.12.1
 ```

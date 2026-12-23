@@ -45,7 +45,7 @@ func newModelCmd(host *Host) *cobra.Command {
 
 	validate := &cobra.Command{
 		Use:   cmdValidate,
-		Short: "Validate a CALM 1.2 or 1.3 architecture (with patterns, decorators, and Concordia extensions), patterns, or a timeline",
+		Short: "Validate a CALM 1.2, 1.3, or 1.4 architecture (with patterns, decorators, and Concordia extensions), patterns, or a timeline",
 		Args:  cobra.NoArgs,
 		RunE: host.Action(func(ctx context.Context, app *Context, _ []string) (int, error) {
 			return modelValidate(ctx, app, &opts)

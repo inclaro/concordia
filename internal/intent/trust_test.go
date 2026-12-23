@@ -109,8 +109,8 @@ func requireTrustInvalidInput(t *testing.T, r *intent.LoadResult) {
 func TestTrustDimensionsOnNode(t *testing.T) {
 	t.Parallel()
 
-	// Scenario: SEC-01 dimensions on a node. Valid under CALM 1.2 and 1.3.
-	for _, release := range []string{"1.2", "1.3"} {
+	// Scenario: SEC-01 dimensions on a node. Valid under CALM 1.2, 1.3, and 1.4.
+	for _, release := range []string{"1.2", "1.3", "1.4"} {
 		t.Run("release "+release, func(t *testing.T) {
 			t.Parallel()
 

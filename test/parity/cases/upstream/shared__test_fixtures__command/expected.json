@@ -163,16 +163,9 @@
       "jsonSchema": false,
       "loadError": false
     },
-    "validate__flows__flows-spectral-sequence-non-unique": {
-      "findings": [
-        {
-          "message": "Duplicate sequence-number 1 detected. path: /1/sequence-number",
-          "path": "/flows/flow-1/transitions",
-          "rule": "flow-transitions-have-unique-sequence-numbers",
-          "severity": "error"
-        }
-      ],
-      "hasErrors": true,
+    "validate__flows__flows-parallel-transitions": {
+      "findings": [],
+      "hasErrors": false,
       "hasWarnings": false,
       "jsonSchema": false,
       "loadError": false
@@ -259,5 +252,5 @@
       "loadError": false
     }
   },
-  "tag": "cli-v1.72.0"
+  "tag": "cli-v1.76.1"
 }

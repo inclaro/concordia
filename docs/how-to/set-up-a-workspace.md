@@ -6,7 +6,7 @@ This guide shows you how to create a Concordia workspace in an existing reposito
 
 - [Concordia installed](install.md).
 - A git repository with source code.
-- Optional: a CALM 1.2 or 1.3 architecture file. Without one, `init` writes an empty architecture.
+- Optional: a CALM 1.2, 1.3, or 1.4 architecture file. Without one, `init` writes an empty architecture.
 
 ## Create the workspace
 

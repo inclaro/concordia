@@ -191,7 +191,7 @@ var entries = []Entry{
 	{Code: WRK099, Severity: SeverityError, ExitCode: Internal, Message: "internal error: {detail}"},
 	{Code: INT001, Severity: SeverityError, ExitCode: InvalidInput, Message: "CALM document cannot be read: {detail}"},
 	{Code: INT002, Severity: SeverityError, ExitCode: InvalidInput, Message: "CALM schema violation: {detail}"},
-	{Code: INT003, Severity: SeverityError, ExitCode: InvalidInput, Message: "CALM schema version not supported: {schema}", Suggestion: "Concordia supports CALM schema releases 1.2 and 1.3"},
+	{Code: INT003, Severity: SeverityError, ExitCode: InvalidInput, Message: "CALM schema version not supported: {schema}", Suggestion: "Concordia supports CALM schema releases 1.2, 1.3, and 1.4"},
 	{Code: INT004, Severity: SeverityError, ExitCode: InvalidInput, Message: "duplicate unique-id: {id}"},
 	{Code: INT005, Severity: SeverityError, ExitCode: InvalidInput, Message: "relationship endpoint not found: {id}"},
 	{Code: INT006, Severity: SeverityError, ExitCode: InvalidInput, Message: "pattern violation: {detail}"},

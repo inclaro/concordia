@@ -126,7 +126,7 @@ Use `concordia cbm align` to confirm which CBM binary is active, whether it matc
 
 ## model validate
 
-Validates a CALM 1.2 or 1.3 architecture document with its patterns, decorators, and Concordia extensions; or CALM patterns alone; or a CALM timeline. It gives the results of `calm validate` of the CALM CLI: the same modes and the same rules, and each such diagnostic names its CALM CLI rule in `rule`. See [architecture](architecture.md).
+Validates a CALM 1.2, 1.3, or 1.4 architecture document with its patterns, decorators, and Concordia extensions; or CALM patterns alone; or a CALM timeline. It gives the results of `calm validate` of the CALM CLI: the same modes and the same rules, and each such diagnostic names its CALM CLI rule in `rule`. See [architecture](architecture.md).
 
 ```text
 concordia model validate [--architecture <path>] [--pattern <path>]... [--decorator <path>]... [--strict]

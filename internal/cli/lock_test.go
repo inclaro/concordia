@@ -45,11 +45,11 @@ func (r *lockCalmRepin) expectRepinTo12(t *testing.T) {
 	r.writeArch(t, calmVersion{"1.2"})
 
 	res := r.update(t)
-	if res.Code != 0 || !strings.HasPrefix(res.Stdout, "updated calm schema 1.3 -> 1.2\n") {
+	if res.Code != 0 || !strings.HasPrefix(res.Stdout, "updated calm schema 1.4 -> 1.2\n") {
 		t.Fatalf("exit code = %d, stdout = %q, stderr = %q", res.Code, res.Stdout, res.Stderr)
 	}
 
-	if !strings.Contains(res.Stdout, "calm-schema: 1.3 -> 1.2") {
+	if !strings.Contains(res.Stdout, "calm-schema: 1.4 -> 1.2") {
 		t.Fatalf("the report does not name the calm release change: %q", res.Stdout)
 	}
 
@@ -65,7 +65,7 @@ func TestLockUpdateRepinsTheCalmSchema(t *testing.T) {
 	}
 
 	repin := &lockCalmRepin{dir: dir}
-	repin.lockHas(t, calmVersion{"1.3"})
+	repin.lockHas(t, calmVersion{"1.4"})
 	repin.expectRepinTo12(t)
 
 	res := repin.update(t)
@@ -73,7 +73,7 @@ func TestLockUpdateRepinsTheCalmSchema(t *testing.T) {
 		t.Fatalf("exit code = %d, stdout = %q, stderr = %q", res.Code, res.Stdout, res.Stderr)
 	}
 
-	repin.writeArch(t, calmVersion{"1.4"})
+	repin.writeArch(t, calmVersion{"1.5"})
 
 	res = repin.update(t)
 	if res.Code != 2 || !strings.Contains(res.Stderr, "CO-INT-003") {
