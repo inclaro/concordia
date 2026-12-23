@@ -236,7 +236,7 @@ func resourceRuleGrants(rule *PolicyRule, req *Request) bool {
 }
 
 // resourceMatches matches one `resources` entry: `*` (every resource and subresource), `pods` (the resource only),
-// `pods/log`, `pods/*` (every subresource of pods), and `*/scale` (that subresource of every resource).
+// `pods/log`, `pods/*` (every subresource of pods), `*/scale` (that subresource of every resource), and `*/*` (all subresources).
 func resourceMatches(pattern, resource, subresource string) bool {
 	if pattern == "*" {
 		return true
@@ -244,6 +244,10 @@ func resourceMatches(pattern, resource, subresource string) bool {
 
 	if subresource == "" {
 		return pattern == resource
+	}
+
+	if pattern == "*/*" {
+		return true
 	}
 
 	return pattern == resource+"/"+subresource || pattern == resource+"/*" || pattern == "*/"+subresource
@@ -284,6 +288,8 @@ func subjectMatcher(subject Subject, groups []string) func(Subject) bool {
 		ident.user = serviceAccountUser + ident.account.Namespace + ":" + ident.account.Name
 		ident.groups = append(ident.groups, groupAuthenticated, groupServiceAccounts,
 			groupServiceAccounts+":"+ident.account.Namespace)
+	case subject.Kind == KindUser && subject.Name == "system:anonymous":
+		ident.groups = append(ident.groups, groupUnauthenticated)
 	case subject.Kind == KindUser:
 		ident.groups = append(ident.groups, groupAuthenticated)
 	}

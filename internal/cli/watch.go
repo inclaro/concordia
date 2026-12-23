@@ -16,6 +16,8 @@ import (
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/digest"
+	"github.com/inclaro/concordia/internal/redact"
 	"github.com/inclaro/concordia/internal/reporting"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -25,7 +27,6 @@ const (
 	watchRulesChanged = "changed"
 	minDebounceMs     = 200
 	defaultDebounceMs = 1000
-	fingerprintShort  = 12
 	transitionVerdict = "verdict"
 	transitionNew     = "new"
 	transitionDone    = "resolved"
@@ -68,7 +69,7 @@ func newWatchCmd(host *Host) *cobra.Command {
 		}),
 	}
 
-	addChoiceFlag(cmd, false, &opts.rules, "rules", "rules to report: changed|all", watchRulesAll, watchRulesChanged)
+	addChoiceFlag(cmd, choiceFlag{target: &opts.rules, name: "rules", usage: "rules to report: changed|all", choices: []string{watchRulesAll, watchRulesChanged}})
 	cmd.Flags().IntVar(&opts.debounce, "debounce", defaultDebounceMs, "milliseconds between source polls (at least 200)")
 	cmd.Flags().BoolVar(&opts.render, "render", false, "write the Structurizr DSL after each cycle")
 
@@ -150,6 +151,18 @@ func liveFindings(run *conformance.Run) map[string]*conformance.Finding {
 	return live
 }
 
+func findingLocation(finding *conformance.Finding) string {
+	if finding.Location == nil {
+		return ""
+	}
+
+	if finding.Location.Line > 0 {
+		return fmt.Sprintf("%s:%d", finding.Location.Path, finding.Location.Line)
+	}
+
+	return finding.Location.Path
+}
+
 // newFindingTransitions lists the live findings of next that prevLive does not have.
 func newFindingTransitions(next *conformance.Run, prevLive map[string]*conformance.Finding) []transition {
 	var out []transition
@@ -164,15 +177,13 @@ func newFindingTransitions(next *conformance.Run, prevLive map[string]*conforman
 			continue
 		}
 
-		item := transition{Type: transitionNew, RuleID: finding.RuleID, Fingerprint: finding.Fingerprint, Message: finding.Message}
-		if finding.Location != nil {
-			item.Location = finding.Location.Path
-			if finding.Location.Line > 0 {
-				item.Location += fmt.Sprintf(":%d", finding.Location.Line)
-			}
-		}
-
-		out = append(out, item)
+		out = append(out, transition{
+			Type:        transitionNew,
+			RuleID:      finding.RuleID,
+			Fingerprint: finding.Fingerprint,
+			Message:     finding.Message,
+			Location:    findingLocation(finding),
+		})
 	}
 
 	return out
@@ -183,9 +194,9 @@ func (t *transition) pretty() string {
 	case transitionVerdict:
 		return fmt.Sprintf("%s %s %s -> %s", t.Time, t.RuleID, t.From, t.To)
 	case transitionNew:
-		return strings.TrimSpace(fmt.Sprintf("%s NEW %s %s %s %s", t.Time, t.RuleID, shortFingerprint(t.Fingerprint), t.Message, t.Location))
+		return strings.TrimSpace(fmt.Sprintf("%s NEW %s %s %s %s", t.Time, t.RuleID, firstHex(t.Fingerprint), t.Message, t.Location))
 	case transitionDone:
-		return fmt.Sprintf("%s RESOLVED %s %s", t.Time, t.RuleID, shortFingerprint(t.Fingerprint))
+		return fmt.Sprintf("%s RESOLVED %s %s", t.Time, t.RuleID, firstHex(t.Fingerprint))
 	default:
 		code := 0
 		if t.ExitCode != nil {
@@ -194,15 +205,6 @@ func (t *transition) pretty() string {
 
 		return fmt.Sprintf("%s SUMMARY exit %d: %d active, %d unknown", t.Time, code, t.active, t.unknown)
 	}
-}
-
-func shortFingerprint(fp string) string {
-	fp = strings.TrimPrefix(fp, "sha256:")
-	if len(fp) > fingerprintShort {
-		return fp[:fingerprintShort]
-	}
-
-	return fp
 }
 
 func watchHandler(ctx context.Context, app *Context, opts *watchOptions) (int, error) {
@@ -215,8 +217,8 @@ func watchHandler(ctx context.Context, app *Context, opts *watchOptions) (int, e
 		format = reporting.FormatPretty
 	}
 
-	if format != reporting.FormatPretty && format != modelFormatJSON {
-		return diag.InvalidInput, diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("unsupported format '%s' (pretty, json)", format)))
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return diag.InvalidInput, err
 	}
 
 	wsp, err := app.LoadWorkspace()
@@ -226,28 +228,7 @@ func watchHandler(ctx context.Context, app *Context, opts *watchOptions) (int, e
 
 	monitor := &watcher{app: app, wsp: wsp, opts: opts, json: format == modelFormatJSON}
 
-	monitor.cycle(ctx, true)
-
-	ticker := time.NewTicker(time.Duration(opts.debounce) * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return diag.Interrupted, nil
-		case <-ticker.C:
-		}
-
-		key := monitor.sourceKey(ctx)
-
-		switch monitor.tick.decide(key, monitor.generations) {
-		case tickIndexAndCheck:
-			monitor.cycle(ctx, true)
-		case tickCheckOnly:
-			monitor.cycle(ctx, false)
-		case tickNone:
-		}
-	}
+	return monitor.runLoop(ctx), nil
 }
 
 // tickAction is what the watch loop does on one tick.
@@ -284,7 +265,6 @@ func (s *tickState) decide(key string, generation func() string) tickAction {
 
 	if s.pending && key == s.pendingKey {
 		s.pending = false
-		s.lastKey = key
 
 		return tickIndexAndCheck
 	}
@@ -304,26 +284,82 @@ type watcher struct {
 	json bool
 }
 
-// sourceKey identifies the source state: for each project the revision and the dirty-tree digest.
+func (w *watcher) runLoop(ctx context.Context) int {
+	w.cycle(ctx, true)
+
+	ticker := time.NewTicker(time.Duration(w.opts.debounce) * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return diag.Interrupted
+		case <-ticker.C:
+		}
+
+		if done, code := w.tickOnce(ctx); done {
+			return code
+		}
+	}
+}
+
+func (w *watcher) tickOnce(ctx context.Context) (done bool, code int) {
+	if ctx.Err() != nil {
+		return true, diag.Interrupted
+	}
+
+	switch w.tick.decide(w.sourceKey(ctx), w.generations) {
+	case tickIndexAndCheck:
+		if err := w.reload(); err != nil {
+			w.fail(err)
+
+			return false, 0
+		}
+
+		w.cycle(ctx, true)
+	case tickCheckOnly:
+		w.cycle(ctx, false)
+	case tickNone:
+	}
+
+	return false, 0
+}
+
+func (w *watcher) reload() error {
+	wsp, err := w.app.LoadWorkspace()
+	if err != nil {
+		return err
+	}
+
+	w.wsp = wsp
+
+	return nil
+}
+
+// sourceKey identifies the workspace content and each project's revision and dirty-tree digest.
 func (w *watcher) sourceKey(ctx context.Context) string {
 	var key strings.Builder
+
+	if sum, err := digest.OfFile(w.app.WorkspacePath); err == nil {
+		key.WriteString("workspace=" + sum + "\n")
+	}
 
 	isGenerated := conformance.GeneratedPathFilter(w.wsp)
 
 	for _, project := range w.wsp.Observation.Projects {
 		git := w.app.Git(w.wsp.AbsProjectRoot(&project))
 		revision, _ := git.Revision(ctx)
-		digest := ""
+		dirtyDigest := ""
 
 		if dirty, err := git.DirtyFiles(ctx); err == nil {
 			if w.wsp.PathPrefix(&project) == "" {
 				dirty = slices.DeleteFunc(slices.Clone(dirty), isGenerated)
 			}
 
-			digest, _ = workspace.DirtyTreeDigest(w.wsp.AbsProjectRoot(&project), dirty)
+			dirtyDigest, _ = workspace.DirtyTreeDigest(w.wsp.AbsProjectRoot(&project), dirty)
 		}
 
-		key.WriteString(project.Name + "=" + revision + ":" + digest + "\n")
+		key.WriteString(project.Name + "=" + revision + ":" + dirtyDigest + "\n")
 	}
 
 	return key.String()
@@ -364,18 +400,26 @@ func (w *watcher) fail(err error) {
 	w.app.Err(err.Error() + "\n")
 }
 
-// cycle runs one index (when withIndex) and one check, then prints the transitions.
-func (w *watcher) cycle(ctx context.Context, withIndex bool) {
-	if withIndex {
-		if _, err := indexProjects(ctx, w.app, w.wsp, &indexOptions{}); err != nil {
-			w.fail(err)
-
-			return
-		}
+func (w *watcher) maybeIndex(ctx context.Context, withIndex bool) error {
+	if !withIndex {
+		return nil
 	}
 
-	w.tick.lastKey = w.sourceKey(ctx)
-	w.tick.lastGeneration = w.generations()
+	return indexProjects(ctx, w.app, w.wsp, &indexOptions{})
+}
+
+func (w *watcher) maybeRender(ctx context.Context, run *conformance.Run) error {
+	if !w.opts.render {
+		return nil
+	}
+
+	return renderDSLFromRun(ctx, w.app, &renderOptions{}, run)
+}
+
+func (w *watcher) executeCycle(ctx context.Context, withIndex bool) (*conformance.Run, error) {
+	if err := w.maybeIndex(ctx, withIndex); err != nil {
+		return nil, err
+	}
 
 	options := &conformance.CheckOptions{Env: checkEnv(w.app), Deps: checkDeps(w.app)}
 	if w.opts.rules == watchRulesChanged {
@@ -384,16 +428,27 @@ func (w *watcher) cycle(ctx context.Context, withIndex bool) {
 
 	run, err := conformance.RunCheck(ctx, options)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := w.maybeRender(ctx, run); err != nil {
+		return nil, err
+	}
+
+	return run, nil
+}
+
+// cycle runs one index (when withIndex) and one check, then prints the transitions.
+func (w *watcher) cycle(ctx context.Context, withIndex bool) {
+	run, err := w.executeCycle(ctx, withIndex)
+	if err != nil {
 		w.fail(err)
 
 		return
 	}
 
-	if w.opts.render {
-		if err = renderDSLFromRun(ctx, w.app, &renderOptions{}, run); err != nil {
-			w.fail(err)
-		}
-	}
+	w.tick.lastKey = w.sourceKey(ctx)
+	w.tick.lastGeneration = w.generations()
 
 	now := w.app.Now().UTC().Format(time.RFC3339)
 	list := transitions(w.prev, run)
@@ -407,7 +462,7 @@ func (w *watcher) cycle(ctx context.Context, withIndex bool) {
 
 func (w *watcher) print(t *transition) {
 	if !w.json {
-		w.app.Out(t.pretty() + "\n")
+		w.app.Out(redact.SanitizeLine(t.pretty()) + "\n")
 
 		return
 	}

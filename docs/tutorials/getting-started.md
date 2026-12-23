@@ -17,9 +17,9 @@ concordia --version
 
 ```output
 concordia dev
-calm-schema 1.2,1.3
+calm-schema 1.2,1.3,1.4
 cbm-adapter concordia-cbm/v2
-cbm 0.12.1
+cbm 0.13.0
 ```
 
 The output shows that Concordia found CBM. Without CBM, Concordia cannot read code.
@@ -128,7 +128,7 @@ cd /tmp/concordia-docs/getting-started && concordia bind validate
 ```
 
 ```output
-bindings valid: 11 binding(s), 60/246 observed node(s) bound, 0 unbound file(s)
+bindings valid: 11 binding(s), 65/261 observed node(s) bound, 0 unbound file(s)
 ```
 
 All 11 bindings are valid. `0 unbound file(s)` means that every file CBM read belongs to an architecture node. This does not mean that every rule checks every file. Each rule checks only its own scope: for example, `PAY-API-001` checks only the access from the payments service to the fraud service.

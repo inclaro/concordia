@@ -3,6 +3,7 @@ package statement
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/cosign"
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -122,7 +124,7 @@ func (v *Verifier) Verify(ctx context.Context, input *VerifyInput) (Verification
 		out.Signature = SignatureNoProducer
 
 		return out, nil
-	case input.Offline && input.TrustedRoot == "":
+	case offlineUnavailable(input):
 		out.Signature = SignatureUnavailable
 
 		return out, nil
@@ -133,6 +135,14 @@ func (v *Verifier) Verify(ctx context.Context, input *VerifyInput) (Verification
 		return Verification{}, err
 	}
 
+	if err := out.verifyProducers(ctx, exe, input); err != nil {
+		return Verification{}, err
+	}
+
+	return out, nil
+}
+
+func (out *Verification) verifyProducers(ctx context.Context, exe string, input *VerifyInput) error {
 	predicateType := input.Loaded.Statement.PredicateType
 	kind := ClaimKind(predicateType)
 
@@ -141,12 +151,21 @@ func (v *Verifier) Verify(ctx context.Context, input *VerifyInput) (Verification
 	ordered := orderProducers(input.Producers, kind)
 
 	for i := range ordered {
-		err := cosign.VerifyBlobAttestation(ctx, exe, input.Path, predicateType, signer(&ordered[i], input))
+		if input.Offline && isRemoteKey(&ordered[i]) {
+			continue
+		}
+
+		err := verifyProducer(ctx, exe, &ordered[i], input)
+
+		if err != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+
 		if err == nil {
 			out.Signature = SignatureVerified
 			out.ProducerID = ordered[i].ID
 
-			return out, nil
+			return nil
 		}
 
 		if failure == "" {
@@ -157,7 +176,18 @@ func (v *Verifier) Verify(ctx context.Context, input *VerifyInput) (Verification
 	out.Signature = SignatureFailed
 	out.Failure = failure
 
-	return out, nil
+	return nil
+}
+
+func verifyProducer(ctx context.Context, exe string, producer *workspace.Producer, input *VerifyInput) error {
+	opts, err := signer(producer, input)
+	if err != nil {
+		return err
+	}
+
+	return cosign.VerifyBlobAttestation(ctx, &cosign.VerifyAttestationRequest{
+		Cosign: exe, Bundle: input.Path, PredicateType: input.Loaded.Statement.PredicateType, Options: opts,
+	})
 }
 
 // path gives the cosign executable, looked up once.
@@ -181,7 +211,7 @@ func (v *Verifier) path() (string, error) {
 			return "", failure
 		}
 
-		return "", err //nolint:wrapcheck // cosign.Path gives only a *diag.Error.
+		return "", err
 	}
 
 	v.exe = exe
@@ -208,21 +238,64 @@ func orderProducers(producers []workspace.Producer, kind string) []workspace.Pro
 	return sorted
 }
 
+func isRemoteKey(producer *workspace.Producer) bool {
+	auth := producer.Authentication
+
+	return auth.Method == workspace.AuthCosignKey && strings.Contains(auth.Key, "://") && !strings.HasPrefix(auth.Key, "env://")
+}
+
+func hasOfflineProducer(producers []workspace.Producer) bool {
+	for i := range producers {
+		if !isRemoteKey(&producers[i]) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func offlineUnavailable(input *VerifyInput) bool {
+	if !input.Offline {
+		return false
+	}
+
+	return input.TrustedRoot == "" || !hasOfflineProducer(input.Producers)
+}
+
 // signer turns the authentication of a producer into cosign verification options.
-func signer(producer *workspace.Producer, input *VerifyInput) cosign.VerifyOptions {
+func signer(producer *workspace.Producer, input *VerifyInput) (cosign.VerifyOptions, error) {
 	opts := cosign.VerifyOptions{TrustedRoot: input.TrustedRoot}
 
 	switch producer.Authentication.Method {
 	case workspace.AuthCosignKey:
-		opts.Key = producer.Authentication.Key
-		// A key that is a file is workspace-relative; a KMS or env:// reference has a scheme and is passed as is.
-		if !strings.Contains(opts.Key, "://") && !filepath.IsAbs(opts.Key) {
-			opts.Key = filepath.Join(input.Root, filepath.FromSlash(opts.Key))
+		key, err := signerKey(input.Root, producer.Authentication.Key)
+		if err != nil {
+			return opts, fmt.Errorf("producer %s key: %w", producer.ID, err)
 		}
+
+		opts.Key = key
 	case workspace.AuthCosignKeyless:
 		opts.Identity = producer.Authentication.Identity
 		opts.Issuer = producer.Authentication.Issuer
 	}
 
-	return opts
+	return opts, nil
+}
+
+// signerKey confines file keys while leaving KMS and environment references unchanged.
+func signerKey(root, key string) (string, error) {
+	if strings.Contains(key, "://") {
+		return key, nil
+	}
+
+	if filepath.IsAbs(key) {
+		rel, err := filepath.Rel(root, key)
+		if err != nil {
+			return "", err
+		}
+
+		key = rel
+	}
+
+	return fsutil.Confine(root, filepath.ToSlash(key))
 }

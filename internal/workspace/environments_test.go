@@ -17,9 +17,10 @@ func TestLoadEnvironmentsValid(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(w.Environments) != 2 || w.Environments[0].ID != "prod" || w.Environments[0].Cluster != "c1" || len(w.Environments[0].Sources) != 2 {
-		t.Errorf("%+v", w.Environments)
-	}
+	requireEqual(t, "environment count", len(w.Environments), 2)
+	expectEqual(t, "first environment id", w.Environments[0].ID, "prod")
+	expectEqual(t, "first environment cluster", w.Environments[0].Cluster, "c1")
+	expectEqual(t, "first environment source count", len(w.Environments[0].Sources), 2)
 }
 
 func TestLoadEnvironmentsInvalidGivesWRK002(t *testing.T) {

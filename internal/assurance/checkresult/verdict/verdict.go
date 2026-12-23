@@ -117,52 +117,78 @@ type Outcome struct {
 //     and then the verdict is `unknown` with `no-evidence-supplied`; next to a passed or failed result it is ignored.
 //   - Only inadmissible results, or none, give `unknown` with `no-evidence-supplied`. An inadmissible result never
 //     gives `pass` or `violation`.
-func Evaluate(check string, results []Admitted) Outcome {
-	out := Outcome{Check: check}
+type checkBuckets struct {
+	passed       []Admitted
+	failed       []Admitted
+	skipped      []Admitted
+	inadmissible []Admitted
+}
 
-	var passed, failed, skipped, inadmissible []Admitted
+func (b *checkBuckets) hasConflict() bool {
+	return len(b.passed) > 0 && len(b.failed) > 0
+}
+
+func partitionResults(check string, results []Admitted) checkBuckets {
+	var buckets checkBuckets
 
 	for _, result := range results {
 		if result.Result.Check != check {
 			continue
 		}
 
-		switch {
-		case !result.Admission.Admissible:
-			inadmissible = append(inadmissible, result)
-		case result.Result.Outcome == statement.OutcomePassed:
-			passed = append(passed, result)
-		case result.Result.Outcome == statement.OutcomeFailed || result.Result.Outcome == statement.OutcomeErrored:
-			failed = append(failed, result)
+		if !result.Admission.Admissible {
+			buckets.inadmissible = append(buckets.inadmissible, result)
+
+			continue
+		}
+
+		switch result.Result.Outcome {
+		case statement.OutcomePassed:
+			buckets.passed = append(buckets.passed, result)
+		case statement.OutcomeFailed, statement.OutcomeErrored:
+			buckets.failed = append(buckets.failed, result)
 		default:
-			skipped = append(skipped, result)
+			buckets.skipped = append(buckets.skipped, result)
 		}
 	}
 
+	return buckets
+}
+
+func resolveVerdict(check string, buckets *checkBuckets) Outcome {
+	out := Outcome{Check: check}
+
 	switch {
-	case len(passed) > 0 && len(failed) > 0:
+	case buckets.hasConflict():
 		out.Verdict, out.Reason = Unknown, ReasonEvidenceConflict
-		out.Evidence = evidence(passed, failed)
-		out.Details = []string{conflictDetail(check, passed, failed)}
+		out.Evidence = evidence(buckets.passed, buckets.failed)
+		out.Details = []string{conflictDetail(check, buckets.passed, buckets.failed)}
 		out.Diagnostics = []diag.Diagnostic{
-			diag.New(diag.PRV012, diag.Detail(out.Details[0]), diag.WithSource(diag.Source{URI: sorted(passed)[0].Path})),
+			diag.New(diag.PRV012, diag.Detail(out.Details[0]), diag.WithSource(diag.Source{URI: sorted(buckets.passed)[0].Path})),
 		}
-	case len(failed) > 0:
+	case len(buckets.failed) > 0:
 		out.Verdict = Violation
-		out.Evidence = evidence(failed)
-	case len(passed) > 0:
+		out.Evidence = evidence(buckets.failed)
+	case len(buckets.passed) > 0:
 		out.Verdict = Pass
-		out.Evidence = evidence(passed)
-	case len(skipped) > 0:
+		out.Evidence = evidence(buckets.passed)
+	case len(buckets.skipped) > 0:
 		out.Verdict, out.Reason = Unknown, ReasonNoEvidenceSupplied
-		out.Evidence = evidence(skipped)
+		out.Evidence = evidence(buckets.skipped)
 		out.Details = []string{DetailSkipped}
 	default:
 		out.Verdict, out.Reason = Unknown, ReasonNoEvidenceSupplied
 		out.Details = []string{DetailNoAdmissibleResult}
 	}
 
-	for _, result := range sorted(inadmissible) {
+	return out
+}
+
+func Evaluate(check string, results []Admitted) Outcome {
+	buckets := partitionResults(check, results)
+	out := resolveVerdict(check, &buckets)
+
+	for _, result := range sorted(buckets.inadmissible) {
 		out.Details = append(out.Details, inadmissibleDetail(&result))
 	}
 

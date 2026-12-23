@@ -8,11 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/inclaro/concordia/internal/assurance/claims"
+	"github.com/inclaro/concordia/internal/assurance/sarif"
 	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/deployment"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/digest"
+	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
 	"github.com/inclaro/concordia/internal/workspace"
@@ -38,17 +41,37 @@ type projectEvidence struct {
 	failures     []observation.ScopeFailure
 }
 
-// fetchEvidence reads the edges of the kinds that the plans need (plus DEFINES to get
-// all nodes) of each project, verifies the freeze, and resolves the bindings of the
-// observed nodes. Paths of other projects get the prefix @<name>/.
-func (c *checker) fetchEvidence(ctx context.Context, wspace *workspace.Workspace, state *frozen, inp *inputs) (*fetched, error) {
-	return c.fetchEvidenceOf(ctx, wspace, state, inp, requiredNativeKinds(wspace, inp.selected.Plans))
+type evidenceIn struct {
+	workspace   *workspace.Workspace
+	state       *frozen
+	inputs      *inputs
+	assurance   *assuranceRun
+	nativeKinds []string
 }
 
-// fetchEvidenceOf is fetchEvidence for an explicit list of native edge kinds. The review facts
-// (LoadReviewFacts) read it with the kinds that review dependencies need.
-func (c *checker) fetchEvidenceOf(ctx context.Context, wspace *workspace.Workspace, state *frozen, inp *inputs, nativeKinds []string) (*fetched, error) {
-	evidence, err := c.queryProjects(ctx, state, nativeKinds)
+// evidenceReader accumulates diagnostics only during one evidence query phase.
+type evidenceReader struct {
+	*runEnv
+	assurance *assuranceRun
+	diags     []diag.Diagnostic
+}
+
+type sarifEvidenceBuilder struct {
+	result     *observation.EvidenceQueryResult
+	nodeByFile map[string]string
+}
+
+func fetchEvidence(ctx context.Context, env *runEnv, input *evidenceIn) (*fetched, []diag.Diagnostic, error) {
+	reader := &evidenceReader{runEnv: env, assurance: input.assurance}
+	out, err := reader.fetchEvidenceOf(ctx, input)
+
+	return out, reader.diags, err
+}
+
+func (c *evidenceReader) fetchEvidenceOf(ctx context.Context, input *evidenceIn) (*fetched, error) {
+	wspace, state, inp := input.workspace, input.state, input.inputs
+
+	evidence, err := c.queryProjects(ctx, input)
 	if err != nil {
 		return nil, err
 	}
@@ -56,30 +79,40 @@ func (c *checker) fetchEvidenceOf(ctx context.Context, wspace *workspace.Workspa
 	result := &evidence.result
 
 	c.phase("observation")
-	c.normalizeEvidence(wspace, state, result)
+	c.normalizeEvidence(ctx, wspace, state, result)
 
 	if err := c.addRuntimeTraces(wspace, state, inp, result); err != nil {
 		return nil, err
 	}
 
+	c.addAssuranceTelemetry(result)
+
+	scannerNodes := c.addAssuranceScanners(result)
+
 	// A binding conflict, a cardinality breach, or a required binding without a
 	// match stops the run. Synthesized entities (images) and one entity for each
 	// image digest that an edge references take part in resolution like nodes.
-	assured := c.addAssuranceEvidence()
+	assured := addAssuranceEvidence(c.assurance)
 
 	observed := observedNodes(state, result.Nodes, evidence.filesByProj)
 	observed = append(observed, result.Entities...)
 	observed = append(observed, binding.ImageDigestNodes(result.Edges)...)
 
-	// The planned resources take part in the resolution, so that an `infraResource` binding can name a plan address.
-	// They are not facts of the graph: the ones that no binding reaches are not counted as unbound observations.
+	// The planned and rendered-only resources take part in resolution so `infraResource` and `workload` bindings
+	// targeting plans or unrendered Helm/Kustomize templates satisfy `required: true`. Unmatched synthetic nodes are
+	// excluded from UnboundObserved.
+	var addedRendered []observation.ObservedNode
 	if assured != nil {
+		addedRendered = assured.missingRenderedNodes(observed)
 		observed = append(observed, assured.planNodes...)
+		observed = append(observed, addedRendered...)
 	}
 
 	bindingSet := binding.Resolve(inp.bindings.Bindings, observed, binding.BuildFiles(evidence.cbmFiles), binding.WithClusterOf(clusterOf(wspace)))
+
 	if assured != nil {
-		bindingSet.UnboundObserved -= assured.unboundPlanNodes(&bindingSet)
+		unboundExcluded := slices.Concat(addedRendered, scannerNodes)
+		bindingSet.UnboundObserved -= assured.unboundAssuranceNodes(&bindingSet, unboundExcluded)
 	}
 
 	problems := withoutFailedDependents(&inp.bindings, wspace, state.projectNames(), evidence.failures)
@@ -199,14 +232,22 @@ func needsPlacement(plans []policy.RulePlan) bool {
 
 // queryProjects fetches the evidence of each project and merges it. A query-level failure in one project marks its
 // coverage `failed` and the run goes on; connection-level and process errors stop the run (exit 3 or 5).
-func (c *checker) queryProjects(ctx context.Context, state *frozen, nativeKinds []string) (*projectEvidence, error) {
+func (c *evidenceReader) queryProjects(ctx context.Context, input *evidenceIn) (*projectEvidence, error) {
+	wspace, state := input.workspace, input.state
+	bindings := input.inputs.bindings.Bindings
 	evidence := &projectEvidence{filesByProj: make([][]string, len(state.projects))}
 	digests := make([]string, 0, len(state.projects))
 
 	for i := range state.projects {
 		proj := &state.projects[i]
+		opts := codeFetchOptions(wspace, proj, bindings, input.inputs.selected.Plans)
 
-		part, files, err := fetchProject(ctx, state.conn.Provider, proj, nativeKinds)
+		part, files, err := fetchProject(ctx, &projectFetch{
+			provider:    state.conn.Provider,
+			project:     proj,
+			nativeKinds: input.nativeKinds,
+			opts:        opts,
+		})
 		if err != nil {
 			failure, scoped := scopeFailureOf(proj.project.Name, err)
 			if !scoped {
@@ -227,7 +268,7 @@ func (c *checker) queryProjects(ctx context.Context, state *frozen, nativeKinds 
 		c.diags = append(c.diags, part.Diagnostics...)
 		part.Diagnostics = nil
 
-		prefixEvidence(&part, proj.prefix)
+		PrefixEvidence(&part, proj.prefix)
 
 		evidence.filesByProj[i] = proj.prefixed(files)
 		evidence.cbmFiles = append(evidence.cbmFiles, evidence.filesByProj[i]...)
@@ -250,8 +291,8 @@ func (c *checker) queryProjects(ctx context.Context, state *frozen, nativeKinds 
 	return evidence, nil
 }
 
-// prefixEvidence gives the paths of the evidence of a project other than the primary one the prefix @<name>/.
-func prefixEvidence(part *observation.EvidenceQueryResult, prefix string) {
+// PrefixEvidence gives the paths of the evidence of a project other than the primary one the prefix @<name>/.
+func PrefixEvidence(part *observation.EvidenceQueryResult, prefix string) {
 	if prefix == "" {
 		return
 	}
@@ -276,7 +317,7 @@ func prefixEvidence(part *observation.EvidenceQueryResult, prefix string) {
 }
 
 // normalizeEvidence resolves cross-project edges and annotates the merged evidence with the environments and the profile.
-func (c *checker) normalizeEvidence(wspace *workspace.Workspace, state *frozen, result *observation.EvidenceQueryResult) {
+func (c *evidenceReader) normalizeEvidence(ctx context.Context, wspace *workspace.Workspace, state *frozen, result *observation.EvidenceQueryResult) {
 	if state.multi() {
 		c.resolveCrossProjectEdges(state, result)
 	}
@@ -291,10 +332,28 @@ func (c *checker) normalizeEvidence(wspace *workspace.Workspace, state *frozen, 
 		// Placement is derived from the attributed workload nodes, so it comes last.
 		observation.DerivePlacement(result, clusterOf(wspace))
 	}
+
+	if files, _, err := workspaceFilesOf(ctx, state); err == nil {
+		readFile := func(path string) ([]byte, error) { return readWorkspaceFile(state, path) }
+
+		observation.VerifyCodeEdges(result, &observation.EdgeVerifyInput{
+			Files: files,
+			Read:  readFile,
+		})
+
+		if derivesPodRefs(state) && len(wspace.Environments) > 0 {
+			observation.DerivePodTemplateRefs(result, &observation.PodRefInput{
+				Files:     files,
+				Attribute: wspace.Attribute,
+				Read:      readFile,
+				ClusterOf: clusterOf(wspace),
+			})
+		}
+	}
 }
 
 // resolveCrossProjectEdges resolves the edges between projects and records the dropped ones.
-func (c *checker) resolveCrossProjectEdges(state *frozen, result *observation.EvidenceQueryResult) {
+func (c *evidenceReader) resolveCrossProjectEdges(state *frozen, result *observation.EvidenceQueryResult) {
 	if dropped := observation.ResolveCrossProject(result, state.projectNames()); dropped > 0 {
 		c.diags = append(c.diags, diag.New(diag.OBS015, diag.Params{"count": dropped}))
 	}
@@ -308,9 +367,25 @@ func markPossiblyLossyEdges(state *frozen, result *observation.EvidenceQueryResu
 		return
 	}
 
-	if profile, ok := observation.ProfileFor(state.caps.ExecutableVersion, state.caps.AdapterSchema); ok {
+	if profile, ok := observation.CompatibleProfileFor(state.caps.ExecutableVersion, state.caps.AdapterSchema); ok {
 		observation.MarkPossiblyLossy(result.Edges, profile)
 	}
+}
+
+// derivesPodRefs says whether the build declares pod-template reference families as supported.
+func derivesPodRefs(state *frozen) bool {
+	for _, kind := range []observation.CanonicalEdgeKind{
+		observation.KindUsesRuntimeIdentity,
+		observation.KindReferencesSecret,
+		observation.KindReferencesConfiguration,
+		observation.KindReferencesStorage,
+	} {
+		if fam, ok := state.caps.Families[string(kind)]; ok && fam.Level != observation.SupportUnsupported {
+			return true
+		}
+	}
+
+	return false
 }
 
 // derivesPlacement says whether the build declares the `placed-in` family as supported. A build whose profile does
@@ -384,7 +459,7 @@ func observedNodes(state *frozen, nodes map[string]observation.ObservedNode, fil
 }
 
 // addRuntimeTraces merges the runtime-trace evidence of observation.runtime into result.
-func (c *checker) addRuntimeTraces(wspace *workspace.Workspace, state *frozen, inp *inputs, result *observation.EvidenceQueryResult) error {
+func (c *evidenceReader) addRuntimeTraces(wspace *workspace.Workspace, state *frozen, inp *inputs, result *observation.EvidenceQueryResult) error {
 	runtimeCfg := wspace.Observation.Runtime
 	if runtimeCfg == nil {
 		return nil
@@ -403,10 +478,10 @@ func (c *checker) addRuntimeTraces(wspace *workspace.Workspace, state *frozen, i
 
 	evidence, err := observation.LoadRuntimeTraces(&observation.RuntimeInput{
 		Root: wspace.Root, Files: files, Environment: runtimeCfg.Environment,
-		MaxAge: time.Duration(runtimeCfg.MaxAgeDays) * 24 * time.Hour, Now: c.now(), GraphGeneration: state.generation,
+		MaxAge: time.Duration(runtimeCfg.MaxAgeDays) * 24 * time.Hour, Now: c.startedAt, GraphGeneration: state.generation,
 	})
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	if result.Nodes == nil {
@@ -425,4 +500,173 @@ func (c *checker) addRuntimeTraces(wspace *workspace.Workspace, state *frozen, i
 	}
 
 	return nil
+}
+
+// addAssuranceTelemetry merges runtime service-graph nodes and edges loaded
+// from `assurance.telemetry` into the evidence graph so `concordia check`
+// evaluates runtime topology against CALM intent and policy rules.
+func (c *evidenceReader) addAssuranceTelemetry(result *observation.EvidenceQueryResult) {
+	if !c.hasAssuranceTelemetry() {
+		return
+	}
+
+	ensureResultNodes(result)
+
+	added := false
+
+	for _, snap := range c.assurance.ev.Telemetry {
+		if snap == nil {
+			continue
+		}
+
+		maps.Copy(result.Nodes, snap.Nodes)
+
+		if len(snap.Edges) > 0 {
+			result.Edges = append(result.Edges, snap.Edges...)
+			added = true
+		}
+	}
+
+	if added {
+		observation.SortEdges(result.Edges, result.Nodes)
+	}
+}
+
+func (c *evidenceReader) hasAssuranceTelemetry() bool {
+	return hasAssuranceEvidence(c.assurance) && len(c.assurance.ev.Telemetry) > 0
+}
+
+func (c *evidenceReader) hasAssuranceScanners() bool {
+	return hasAssuranceEvidence(c.assurance) && len(c.assurance.ev.Scanners) > 0
+}
+
+func ensureResultNodes(result *observation.EvidenceQueryResult) {
+	if result.Nodes == nil {
+		result.Nodes = map[string]observation.ObservedNode{}
+	}
+}
+
+// addAssuranceScanners translates SARIF findings mapped to encrypted-in-transit into
+// canonical `calls-service` edges with protocol=http so obligations such as
+// PAY-TLS-001 evaluate real plaintext-HTTP findings without false passes.
+func (c *evidenceReader) addAssuranceScanners(result *observation.EvidenceQueryResult) []observation.ObservedNode {
+	if !c.hasAssuranceScanners() {
+		return nil
+	}
+
+	ensureResultNodes(result)
+
+	builder := sarifEvidenceBuilder{
+		result:     result,
+		nodeByFile: indexNodeByFile(result.Nodes),
+	}
+
+	var addedTargets []observation.ObservedNode
+
+	for _, report := range c.assurance.ev.Scanners {
+		if !isEncryptedInTransitReport(report) {
+			continue
+		}
+
+		addedTargets = append(addedTargets, builder.addReport(report)...)
+	}
+
+	if len(addedTargets) > 0 {
+		observation.SortEdges(result.Edges, result.Nodes)
+	}
+
+	return addedTargets
+}
+
+func isEncryptedInTransitReport(report *sarif.Report) bool {
+	return report != nil && report.MapsToClaim == string(claims.EncryptedInTransit)
+}
+
+func (builder *sarifEvidenceBuilder) addReport(report *sarif.Report) []observation.ObservedNode {
+	targets := make([]observation.ObservedNode, 0, len(report.Findings))
+	for idx := range report.Findings {
+		targets = append(targets, builder.addFinding(report, idx))
+	}
+
+	return targets
+}
+
+func (builder *sarifEvidenceBuilder) addFinding(report *sarif.Report, idx int) observation.ObservedNode {
+	finding := &report.Findings[idx]
+	normPath := fsutil.ToPosix(finding.FilePath)
+	fromID := builder.sourceNodeID(report, idx, normPath)
+
+	toID := fmt.Sprintf("sarif:%s:%d:http", report.ScannerID, idx)
+	targetNode := observation.ObservedNode{
+		ObservedID:    toID,
+		Label:         "ServiceEndpoint",
+		QualifiedName: fmt.Sprintf("http://%s/%s", report.Tool, finding.RuleID),
+		FilePath:      normPath,
+		Environment:   report.Environment,
+	}
+	builder.result.Nodes[toID] = targetNode
+
+	builder.result.Edges = append(builder.result.Edges, &observation.EvidenceEdge{
+		ID:          fmt.Sprintf("sarif-edge:%s:%d", report.ScannerID, idx),
+		From:        fromID,
+		To:          toID,
+		Kind:        observation.KindCallsService,
+		NativeKind:  "CALLS_SERVICE",
+		Role:        observation.RoleParsedSourceFact,
+		Confidence:  observation.ConfidenceResolved,
+		Resolution:  observation.ResolutionExplicitlyBound,
+		Environment: report.Environment,
+		SourceSpan:  &observation.SourceSpan{Path: normPath, Line: finding.StartLine},
+		Properties: map[string]string{
+			protocolKey:   "http",
+			"tls":         "false",
+			"sarifRuleId": finding.RuleID,
+			"sarifTool":   report.Tool,
+			"scannerId":   report.ScannerID,
+		},
+	})
+
+	return targetNode
+}
+
+func (builder *sarifEvidenceBuilder) sourceNodeID(report *sarif.Report, idx int, normPath string) string {
+	if fromID, ok := builder.nodeByFile[normPath]; ok {
+		return fromID
+	}
+
+	fromID := fmt.Sprintf("sarif:%s:%d:src", report.ScannerID, idx)
+	builder.result.Nodes[fromID] = observation.ObservedNode{
+		ObservedID:    fromID,
+		Label:         "File",
+		QualifiedName: normPath,
+		FilePath:      normPath,
+		StartLine:     report.Findings[idx].StartLine,
+		Environment:   report.Environment,
+	}
+	builder.nodeByFile[normPath] = fromID
+
+	return fromID
+}
+
+func indexNodeByFile(nodes map[string]observation.ObservedNode) map[string]string {
+	ids := make([]string, 0, len(nodes))
+	for id := range nodes {
+		ids = append(ids, id)
+	}
+
+	slices.SortFunc(ids, canonjson.CompareUTF16)
+
+	byFile := make(map[string]string, len(ids))
+	for _, id := range ids {
+		norm := fsutil.ToPosix(nodes[id].FilePath)
+		if norm == "" {
+			continue
+		}
+
+		if _, exists := byFile[norm]; !exists {
+			byFile[norm] = id
+		}
+	}
+
+	return byFile
 }

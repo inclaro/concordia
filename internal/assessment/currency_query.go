@@ -58,17 +58,27 @@ func undocumentedCurrency(row *workspace.RequiredAssessment) Currency {
 func requiredCurrency(row *workspace.RequiredAssessment, found *Result) Currency {
 	cur := found.Currency
 	cur.Reasons, cur.Details = slices.Clone(cur.Reasons), slices.Clone(cur.Details)
+	cur.RecommendationDetails = slices.Clone(cur.RecommendationDetails)
 
 	before := len(cur.Reasons)
 
 	cur.addRequirementReasons(row, found)
 
-	if len(cur.Reasons) > before && (cur.State == CurrencyCurrent || cur.State == CurrencyUnknown) {
+	if cur.becomesReviewRequired(before) {
 		cur.State = CurrencyReviewRequired
 		cur.UnknownReason = ""
 	}
 
 	return cur
+}
+
+// becomesReviewRequired reports whether newly added reasons turn a current or unknown currency into review-required.
+func (c *Currency) becomesReviewRequired(priorReasons int) bool {
+	if len(c.Reasons) <= priorReasons {
+		return false
+	}
+
+	return c.State == CurrencyCurrent || c.State == CurrencyUnknown
 }
 
 // addRequirementReasons adds a reason for each demand of the required entry that the version does not meet.
@@ -94,15 +104,21 @@ func (c *Currency) addRequirementReasons(row *workspace.RequiredAssessment, foun
 // approvalFromOtherAuthority tells whether a verified approval that still counts is from another authority than the
 // required one.
 func (c *Currency) approvalFromOtherAuthority(required string) bool {
-	if c.Approval == nil || !c.Approval.Verified || required == "" {
-		return false
-	}
-
-	if c.State == CurrencyRevoked || c.State == CurrencyExpired {
+	if required == "" || !c.hasActiveVerifiedApproval() {
 		return false
 	}
 
 	return c.Approval.Authority != required
+}
+
+// hasActiveVerifiedApproval reports whether the currency rests on a verified approval that is neither revoked nor
+// expired.
+func (c *Currency) hasActiveVerifiedApproval() bool {
+	if c.Approval == nil || !c.Approval.Verified {
+		return false
+	}
+
+	return c.State != CurrencyRevoked && c.State != CurrencyExpired
 }
 
 // missingFrom names the first element of the required scope that the assessment scope does not list.

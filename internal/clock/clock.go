@@ -34,7 +34,7 @@ func Parse(text string) (time.Time, error) {
 		}
 	}
 
-	return time.Time{}, err //nolint:wrapcheck // the error of time.Parse already names the text and the layout.
+	return time.Time{}, err
 }
 
 // Now gives the current time in UTC. When CONCORDIA_NOW holds a valid time

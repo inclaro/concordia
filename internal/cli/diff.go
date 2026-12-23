@@ -13,6 +13,8 @@ import (
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/diffs"
 	"github.com/inclaro/concordia/internal/intent"
+	"github.com/inclaro/concordia/internal/redact"
+	"github.com/inclaro/concordia/internal/workspace"
 )
 
 // Kinds of --kind and of the sections of the diff.
@@ -32,21 +34,22 @@ const (
 	sideBundle   = "bundle"
 
 	diffSchemaVersion = "1.0"
-	diffFpLength      = 12
 	percent           = 100
 )
 
 type diffOptions struct {
-	from string
-	to   string
-	kind string
+	from      string
+	to        string
+	kind      string
+	witnesses bool
 }
 
-// diffSide is one resolved side of a diff. A nil model, bindings or run means that the side does not give that data.
+// diffSide is one resolved side of a diff. A nil model, bindings, workspace or run means that the side does not give that data.
 type diffSide struct {
 	model    *intent.ArchitectureModel
 	bindings *[]binding.Binding
 	run      *conformance.Run
+	wsp      *workspace.Workspace
 	kind     string
 	value    string
 }
@@ -62,16 +65,17 @@ type diffSkipped struct {
 }
 
 type diffReport struct {
-	Intent        *diffs.IntentDiff   `json:"intent,omitempty"`
-	Bindings      *diffs.IntentDiff   `json:"bindings,omitempty"`
-	Observed      *diffs.ObservedDiff `json:"observed,omitempty"`
-	Findings      *diffs.FindingDiff  `json:"findings,omitempty"`
-	Coverage      *diffs.CoverageDiff `json:"coverage,omitempty"`
-	Waivers       *diffs.WaiverDiff   `json:"waivers,omitempty"`
-	From          diffEndpoint        `json:"from"`
-	To            diffEndpoint        `json:"to"`
-	SchemaVersion string              `json:"schemaVersion"`
-	Skipped       []diffSkipped       `json:"skipped"`
+	Intent        *diffs.IntentDiff         `json:"intent,omitempty"`
+	Bindings      *diffs.IntentDiff         `json:"bindings,omitempty"`
+	Observed      *diffs.ObservedDiff       `json:"observed,omitempty"`
+	Findings      *diffs.FindingDiff        `json:"findings,omitempty"`
+	Coverage      *diffs.CoverageDiff       `json:"coverage,omitempty"`
+	Waivers       *diffs.WaiverDiff         `json:"waivers,omitempty"`
+	From          diffEndpoint              `json:"from"`
+	To            diffEndpoint              `json:"to"`
+	SchemaVersion string                    `json:"schemaVersion"`
+	Skipped       []diffSkipped             `json:"skipped"`
+	Witnesses     []diffs.BehavioralWitness `json:"witnesses,omitempty"`
 }
 
 func newDiffCmd(host *Host) *cobra.Command {
@@ -88,8 +92,13 @@ func newDiffCmd(host *Host) *cobra.Command {
 
 	cmd.Flags().StringVar(&opts.from, "from", opts.from, "worktree, a git ref, a results file or a bundle (.tar.gz)")
 	cmd.Flags().StringVar(&opts.to, "to", opts.to, "worktree, a git ref, a results file or a bundle (.tar.gz)")
-	addChoiceFlag(cmd, false, &opts.kind, "kind", "what to compare",
-		diffKindAll, diffKindIntent, diffKindObserved, diffKindBindings, diffKindFindings)
+	cmd.Flags().BoolVar(&opts.witnesses, "witnesses", false, "emit semantic behavioral & governance weakening witnesses")
+	addChoiceFlag(cmd, choiceFlag{
+		target:  &opts.kind,
+		name:    "kind",
+		usage:   "what to compare",
+		choices: []string{diffKindAll, diffKindIntent, diffKindObserved, diffKindBindings, diffKindFindings},
+	})
 
 	return cmd
 }
@@ -111,8 +120,8 @@ func diffHandler(ctx context.Context, app *Context, opts *diffOptions) error {
 		format = modelFormatPretty
 	}
 
-	if format != modelFormatPretty && format != modelFormatJSON {
-		return diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("unsupported format '%s' (pretty, json)", format)))
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return err
 	}
 
 	loader := &diffLoader{app: app}
@@ -157,32 +166,59 @@ func buildDiffReport(ctx context.Context, loader *diffLoader, opts *diffOptions)
 		From: diffEndpoint{Kind: from.kind, Value: opts.from}, To: diffEndpoint{Kind: dest.kind, Value: opts.to},
 	}
 
-	kinds := []string{diffKindIntent, diffKindBindings, diffKindObserved, diffKindFindings}
-	if opts.kind != diffKindAll {
-		kinds = []string{opts.kind}
+	if err := applyDiffKinds(report, opts.kind, from, dest); err != nil {
+		return nil, err
 	}
 
-	for _, kind := range kinds {
+	if opts.witnesses {
+		report.Witnesses = diffs.Witnesses(diffs.WitnessInput{
+			FromModel:     from.model,
+			ToModel:       dest.model,
+			FromRun:       from.run,
+			ToRun:         dest.run,
+			FromWorkspace: from.wsp,
+			ToWorkspace:   dest.wsp,
+			Endpoints:     &diffs.WitnessEndpoints{From: opts.from, To: opts.to},
+		})
+	}
+
+	return report, nil
+}
+
+func applyDiffKinds(report *diffReport, requestedKind string, from, dest *diffSide) error {
+	for _, kind := range diffKinds(requestedKind) {
 		if from.has(kind) && dest.has(kind) {
 			fillDiff(report, kind, from, dest)
 
 			continue
 		}
 
-		missing := from
-		if from.has(kind) {
-			missing = dest
-		}
-
-		reason := "not available for " + missing.kind
-		if opts.kind != diffKindAll {
-			return nil, diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("--kind %s is %s", kind, reason)))
+		reason := missingDiffReason(kind, from, dest)
+		if requestedKind != diffKindAll {
+			return diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("--kind %s is %s", kind, reason)))
 		}
 
 		report.Skipped = append(report.Skipped, diffSkipped{Kind: kind, Reason: reason})
 	}
 
-	return report, nil
+	return nil
+}
+
+func diffKinds(requested string) []string {
+	if requested != diffKindAll {
+		return []string{requested}
+	}
+
+	return []string{diffKindIntent, diffKindBindings, diffKindObserved, diffKindFindings}
+}
+
+func missingDiffReason(kind string, from, dest *diffSide) string {
+	missing := from
+	if from.has(kind) {
+		missing = dest
+	}
+
+	return "not available for " + missing.kind
 }
 
 func fillDiff(rep *diffReport, kind string, from, dest *diffSide) {
@@ -216,11 +252,20 @@ func prettyDiff(report *diffReport) string {
 
 	prettyFindings(&out, report)
 
+	if len(report.Witnesses) > 0 {
+		prettyWitnessSection(&out, report.Witnesses)
+	}
+
 	for _, s := range report.Skipped {
 		fmt.Fprintf(&out, "\nSkipped %s: %s\n", s.Kind, s.Reason)
 	}
 
-	return out.String()
+	lines := strings.Split(out.String(), "\n")
+	for i := range lines {
+		lines[i] = redact.SanitizeLine(lines[i])
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 // prettyChangesSection writes the added, removed and changed elements of a section; a nil diff writes nothing.
@@ -284,7 +329,7 @@ func prettyFindingSection(out *strings.Builder, findings *diffs.FindingDiff) {
 				where = fmt.Sprintf(" %s:%d", ref.Location.Path, ref.Location.Line)
 			}
 
-			fmt.Fprintf(out, "%s %s %s %s%s\n", word, ref.RuleID, fp12(ref.Fingerprint), ref.Message, where)
+			fmt.Fprintf(out, "%s %s %s %s%s\n", word, ref.RuleID, firstHex(ref.Fingerprint), ref.Message, where)
 		}
 	}
 
@@ -293,7 +338,7 @@ func prettyFindingSection(out *strings.Builder, findings *diffs.FindingDiff) {
 	line("REINTRODUCED", findings.Reintroduced)
 
 	for _, c := range findings.Changed {
-		fmt.Fprintf(out, "CHANGED %s %s %s -> %s\n", c.RuleID, fp12(c.Fingerprint), c.From, c.To)
+		fmt.Fprintf(out, "CHANGED %s %s %s -> %s\n", c.RuleID, firstHex(c.Fingerprint), c.From, c.To)
 	}
 }
 
@@ -325,11 +370,17 @@ func prettyWaiverSection(out *strings.Builder, waivers *diffs.WaiverDiff) {
 	}
 }
 
-func fp12(fingerprint string) string {
-	h := hexOf(fingerprint)
-	if len(h) > diffFpLength {
-		h = h[:diffFpLength]
-	}
+func prettyWitnessSection(out *strings.Builder, witnesses []diffs.BehavioralWitness) {
+	out.WriteString("\nBehavioral Witnesses\n")
 
-	return h
+	for i := range witnesses {
+		w := &witnesses[i]
+		fmt.Fprintf(out, "[%s] %s (%s) %s\n", strings.ToUpper(string(w.Severity)), w.ID, w.Kind, w.Summary)
+
+		for _, ev := range w.Evidence {
+			fmt.Fprintf(out, "  evidence: %s\n", ev)
+		}
+
+		fmt.Fprintf(out, "  ratify:   %s\n", w.RatifyCommand)
+	}
 }

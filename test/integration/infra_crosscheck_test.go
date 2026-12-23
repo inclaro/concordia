@@ -326,7 +326,11 @@ func exportInfraBundle(t *testing.T, got *infraRun) (stdout, stderr []byte) {
 		NewGit: func(string) workspace.GitPort { return &workspace.FakeGit{Rev: got.rec.HeadSHA, Files: got.files} },
 	}
 
-	code := cli.Run(t.Context(), []string{"--verbose", "--trace", "export", "bundle", "--include-graph", "--include-source-snippets", "violations"}, &stdio, deps, cli.BuildInfo{Version: "test"})
+	code := cli.Run(t.Context(), []string{"--verbose", "--trace", "export", "bundle", "--include-graph", "--include-source-snippets", "violations"}, &cli.RunOptions{
+		IO:    &stdio,
+		Deps:  deps,
+		Build: cli.BuildInfo{Version: "test"},
+	})
 	if code > 1 {
 		t.Fatalf("exit code = %d, stderr = %q", code, errBuf.String())
 	}
@@ -374,7 +378,15 @@ func TestInfraExportBundleKeepsSeededValuesOut(t *testing.T) {
 
 	requireNoInfraSeeds(t, outputs, readInfraSeedEntries(t))
 
-	if !parts.gaps || !parts.snippet || !parts.graph {
+	if !parts.complete() {
 		t.Errorf("the bundle lacks the cross-check gaps (%v), a snippet (%v), or the graph (%v); %d files", parts.gaps, parts.snippet, parts.graph, len(outputs))
 	}
+}
+
+func (p infraBundleParts) complete() bool {
+	if !p.gaps || !p.snippet {
+		return false
+	}
+
+	return p.graph
 }

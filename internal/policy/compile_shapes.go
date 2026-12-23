@@ -28,6 +28,12 @@ type shape struct {
 // shaper compiles the predicate of one kind of rule.
 type shaper func(rule *rawRule, base string) (shape, *diag.Diagnostic)
 
+// ruleTarget pairs a raw rule with its JSON pointer base.
+type ruleTarget struct {
+	rule *rawRule
+	base string
+}
+
 // familySpec says what subjectShape starts: the family, the edges with the pointer of their key, and the pointer
 // of the target key for a family with a target.
 type familySpec struct {
@@ -42,7 +48,7 @@ func (c *compiler) shapeOf(rule *rawRule, base string) (shape, *diag.Diagnostic)
 		return build(rule, base)
 	}
 
-	return c.simpleShape(rule, base)
+	return c.simpleShape(ruleTarget{rule: rule, base: base})
 }
 
 // shaperOf picks the method that compiles the predicate of the rule. It gives nil for a rule that
@@ -115,29 +121,29 @@ func (c *compiler) noPredicateShape(_ *rawRule, base string) (shape, *diag.Diagn
 }
 
 // simpleShape compiles `declaredOnly`, `observedRequired` and `require.edges` (the acyclic family).
-func (c *compiler) simpleShape(rule *rawRule, base string) (shape, *diag.Diagnostic) {
+func (c *compiler) simpleShape(ref ruleTarget) (shape, *diag.Diagnostic) {
 	var (
 		built   shape
 		problem *diag.Diagnostic
 	)
 
-	if built.subjects, problem = c.selectorAt(rule.Subject, base+"/subject"); problem != nil {
+	if built.subjects, problem = c.selectorAt(ref.rule.Subject, ref.base+"/subject"); problem != nil {
 		return built, problem
 	}
 
 	built.targets = []string{}
 
 	switch {
-	case rule.DeclaredOnly != nil:
+	case ref.rule.DeclaredOnly != nil:
 		built.predicate = Predicate{Family: FamilyDeclaredOnly}
-		built.edgeKinds, problem = c.resolveEdges(rule.DeclaredOnly.Edges, base+"/declaredOnly/edges")
-	case rule.ObservedRequired != nil:
+		built.edgeKinds, problem = c.resolveEdges(ref.rule.DeclaredOnly.Edges, ref.base+"/declaredOnly/edges")
+	case ref.rule.ObservedRequired != nil:
 		built.predicate = Predicate{Family: FamilyObservedRequired}
 		// No edges in the rule: the evaluator allows every supported evidence kind of the relationship.
 		built.edgeKinds = c.observableKinds()
 	default:
 		built.predicate = Predicate{Family: FamilyAcyclic, CollapseBy: CollapseByArchitectureBinding}
-		built.edgeKinds, problem = c.resolveEdges(rule.Require.Edges, base+"/require/edges")
+		built.edgeKinds, problem = c.resolveEdges(ref.rule.Require.Edges, ref.base+"/require/edges")
 	}
 
 	return built, problem
@@ -187,7 +193,7 @@ func (c *compiler) forbidShape(rule *rawRule, base string) (shape, *diag.Diagnos
 
 	clauses := allowClausesOf(rule)
 
-	if unknown := c.knownIDs(clauses.calmNodes, base+"/allow/target/calmNodes"); unknown != nil {
+	if unknown := c.knownIDs(selectorNodes{pointer: base + "/allow/target/calmNodes", ids: clauses.calmNodes}); unknown != nil {
 		return result, unknown
 	}
 
@@ -265,57 +271,59 @@ func (c *compiler) layerShape(rule *rawRule, base string) (shape, *diag.Diagnost
 }
 
 // subjectShape starts the shape of a family: the subject, the edge kinds, and no target.
-func (c *compiler) subjectShape(rule *rawRule, base string, spec familySpec) (shape, *diag.Diagnostic) {
+func (c *compiler) subjectShape(ref ruleTarget, spec familySpec) (shape, *diag.Diagnostic) {
 	built := shape{predicate: Predicate{Family: spec.family}, targets: []string{}}
 
 	var problem *diag.Diagnostic
 
-	if built.subjects, problem = c.selectorAt(rule.Subject, base+"/subject"); problem != nil {
+	if built.subjects, problem = c.selectorAt(ref.rule.Subject, ref.base+"/subject"); problem != nil {
 		return built, problem
 	}
 
 	if spec.edges != nil {
-		built.edgeKinds, problem = c.resolveEdges(spec.edges, base+spec.edgesPointer)
+		built.edgeKinds, problem = c.resolveEdges(spec.edges, ref.base+spec.edgesPointer)
 	}
 
 	return built, problem
 }
 
 // targetedShape is subjectShape for a family with a target: the target selector comes after the subject and the edges.
-func (c *compiler) targetedShape(rule *rawRule, base string, spec familySpec, target rawSelector) (shape, *diag.Diagnostic) {
-	built, problem := c.subjectShape(rule, base, spec)
+func (c *compiler) targetedShape(ref ruleTarget, spec familySpec, target rawSelector) (shape, *diag.Diagnostic) {
+	built, problem := c.subjectShape(ref, spec)
 	if problem != nil {
 		return built, problem
 	}
 
-	built.targets, problem = c.selectorAt(target, base+spec.targetPointer)
+	built.targets, problem = c.selectorAt(target, ref.base+spec.targetPointer)
 
 	return built, problem
 }
 
 // pathAndPolicyShape compiles denyPath, allowOnly, independent, publicApiOnly, ownership and budget.
 func (c *compiler) pathAndPolicyShape(rule *rawRule, base string) (shape, *diag.Diagnostic) {
+	ref := ruleTarget{rule: rule, base: base}
+
 	switch {
 	case rule.DenyPath != nil:
-		return c.denyPathShape(rule, base)
+		return c.denyPathShape(ref)
 	case rule.AllowOnly != nil:
-		return c.allowOnlyShape(rule, base)
+		return c.allowOnlyShape(ref)
 	case rule.Independent != nil:
-		return c.subjectShape(rule, base,
+		return c.subjectShape(ref,
 			familySpec{family: FamilyIndependent, edgesPointer: "/independent/edges", edges: rule.Independent.Edges})
 	case rule.PublicAPIOnly != nil:
-		return c.publicAPIShape(rule, base)
+		return c.publicAPIShape(ref)
 	case rule.Ownership != nil:
-		return c.ownershipShape(rule, base)
+		return c.ownershipShape(ref)
 	}
 
-	return c.budgetShape(rule, base)
+	return c.budgetShape(ref)
 }
 
-func (c *compiler) denyPathShape(rule *rawRule, base string) (shape, *diag.Diagnostic) {
-	p := rule.DenyPath
+func (c *compiler) denyPathShape(ref ruleTarget) (shape, *diag.Diagnostic) {
+	p := ref.rule.DenyPath
 
-	built, problem := c.targetedShape(rule, base, familySpec{FamilyDenyPath, "/denyPath/edges", "/denyPath/target", p.Edges}, p.Target)
+	built, problem := c.targetedShape(ref, familySpec{FamilyDenyPath, "/denyPath/edges", "/denyPath/target", p.Edges}, p.Target)
 	built.maxDepth = defaultMaxDepth
 
 	if p.MaxDepth != nil {
@@ -325,25 +333,25 @@ func (c *compiler) denyPathShape(rule *rawRule, base string) (shape, *diag.Diagn
 	return built, problem
 }
 
-func (c *compiler) allowOnlyShape(rule *rawRule, base string) (shape, *diag.Diagnostic) {
-	p := rule.AllowOnly
+func (c *compiler) allowOnlyShape(ref ruleTarget) (shape, *diag.Diagnostic) {
+	p := ref.rule.AllowOnly
 
-	return c.targetedShape(rule, base, familySpec{FamilyAllowOnly, "/allowOnly/edges", "/allowOnly/targets", p.Edges}, p.Targets)
+	return c.targetedShape(ref, familySpec{FamilyAllowOnly, "/allowOnly/edges", "/allowOnly/targets", p.Edges}, p.Targets)
 }
 
-func (c *compiler) ownershipShape(rule *rawRule, base string) (shape, *diag.Diagnostic) {
-	p := rule.Ownership
+func (c *compiler) ownershipShape(ref ruleTarget) (shape, *diag.Diagnostic) {
+	p := ref.rule.Ownership
 
-	built, problem := c.targetedShape(rule, base, familySpec{FamilyOwnership, "/ownership/edges", "/ownership/owners", p.Edges}, p.Owners)
+	built, problem := c.targetedShape(ref, familySpec{FamilyOwnership, "/ownership/edges", "/ownership/owners", p.Edges}, p.Owners)
 	built.direction = directionInbound
 
 	return built, problem
 }
 
-func (c *compiler) publicAPIShape(rule *rawRule, base string) (shape, *diag.Diagnostic) {
-	spec := rule.PublicAPIOnly
+func (c *compiler) publicAPIShape(ref ruleTarget) (shape, *diag.Diagnostic) {
+	spec := ref.rule.PublicAPIOnly
 
-	built, problem := c.subjectShape(rule, base,
+	built, problem := c.subjectShape(ref,
 		familySpec{family: FamilyPublicAPIOnly, edgesPointer: "/publicApiOnly/edges", edges: spec.Edges})
 	if problem != nil {
 		return built, problem
@@ -352,7 +360,7 @@ func (c *compiler) publicAPIShape(rule *rawRule, base string) (shape, *diag.Diag
 	built.predicate.APISourceRoots = uniqSorted(spec.API.SourceRoots)
 
 	if spec.Target != nil {
-		built.targets, problem = c.selectorAt(spec.Target, base+"/publicApiOnly/target")
+		built.targets, problem = c.selectorAt(spec.Target, ref.base+"/publicApiOnly/target")
 
 		return built, problem
 	}
@@ -367,10 +375,10 @@ func (c *compiler) publicAPIShape(rule *rawRule, base string) (shape, *diag.Diag
 	return built, nil
 }
 
-func (c *compiler) budgetShape(rule *rawRule, base string) (shape, *diag.Diagnostic) {
-	budget := rule.Budget
+func (c *compiler) budgetShape(ref ruleTarget) (shape, *diag.Diagnostic) {
+	budget := ref.rule.Budget
 
-	built, problem := c.subjectShape(rule, base, familySpec{family: FamilyBudget, edgesPointer: "/budget/edges", edges: budget.Edges})
+	built, problem := c.subjectShape(ref, familySpec{family: FamilyBudget, edgesPointer: "/budget/edges", edges: budget.Edges})
 	if problem != nil {
 		return built, problem
 	}
@@ -380,15 +388,15 @@ func (c *compiler) budgetShape(rule *rawRule, base string) (shape, *diag.Diagnos
 	switch budget.Measure {
 	case BudgetForbiddenEdges:
 		if budget.Target == nil {
-			d := diag.New(diag.POL001, diag.Detail("budget.target is required for measure forbidden-edges"), c.at(base+"/budget"))
+			d := diag.New(diag.POL001, diag.Detail("budget.target is required for measure forbidden-edges"), c.at(ref.base+"/budget"))
 
 			return built, &d
 		}
 
-		built.targets, problem = c.selectorAt(budget.Target, base+"/budget/target")
+		built.targets, problem = c.selectorAt(budget.Target, ref.base+"/budget/target")
 	default:
 		if budget.Target != nil {
-			d := diag.New(diag.POL001, diag.Detail("budget.target is not allowed for measure cycles"), c.at(base+"/budget/target"))
+			d := diag.New(diag.POL001, diag.Detail("budget.target is not allowed for measure cycles"), c.at(ref.base+"/budget/target"))
 
 			return built, &d
 		}
@@ -403,14 +411,15 @@ func (c *compiler) budgetShape(rule *rawRule, base string) (shape, *diag.Diagnos
 func (c *compiler) requireEdgeShape(rule *rawRule, base string) (shape, *diag.Diagnostic) {
 	e := rule.Require.Edge
 
-	return c.targetedShape(rule, base, familySpec{FamilyRequireEdge, "/require/edge/edges", "/require/edge/target", e.Edges}, e.Target)
+	return c.targetedShape(ruleTarget{rule: rule, base: base},
+		familySpec{FamilyRequireEdge, "/require/edge/edges", "/require/edge/target", e.Edges}, e.Target)
 }
 
 // requireEntityShape compiles `require.entity`.
 func (c *compiler) requireEntityShape(rule *rawRule, base string) (shape, *diag.Diagnostic) {
 	entity := rule.Require.Entity
 
-	built, problem := c.subjectShape(rule, base, familySpec{family: FamilyRequireEntity})
+	built, problem := c.subjectShape(ruleTarget{rule: rule, base: base}, familySpec{family: FamilyRequireEntity})
 	if problem != nil {
 		return built, problem
 	}

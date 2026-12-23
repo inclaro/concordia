@@ -2,6 +2,7 @@ package quality
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/inclaro/concordia/internal/canonjson"
@@ -66,70 +67,104 @@ func (l *Link) CountsAsActive() bool { return l.Status == LinkActive }
 //
 // The links come in the order of the scenarios, then the findings (both sorted by id), then the order written.
 func ResolveLinks(set *Set, states map[string]DecisionState, canonical func(string) string) ([]Link, []*diag.Error) {
-	links := []Link{}
-
-	var errs []*diag.Error
-
-	var byCanonical map[string]DecisionState
-
-	if states != nil {
-		byCanonical = make(map[string]DecisionState, len(states))
-		for id, state := range states {
-			byCanonical[canonical(id)] = state
-		}
+	resolver := linkResolver{
+		byCanonical: indexDecisionStates(states, canonical),
+		canonical:   canonical,
+		links:       []Link{},
 	}
 
-	add := func(kind, owner string, refs []ADRRef) {
-		for _, ref := range refs {
-			link := Link{OwnerKind: kind, Owner: owner, ADR: ref.ID, Canonical: canonical(ref.ID), Location: ref.Location}
-
-			if states == nil {
-				link.Status, link.Detail = LinkUnknown, DetailADRGovernanceNotAvailable
-				links = append(links, link)
-
-				continue
-			}
-
-			state, registered := byCanonical[link.Canonical]
-			if !registered {
-				errs = append(errs, diag.Fail(diag.QUA002, diag.Detail(fmt.Sprintf(
-					"%s %s: addressedBy %s is not a registered decision", kind, owner, ref.ID)), at(ref.Location)))
-
-				continue
-			}
-
-			link.State = state
-
-			switch state {
-			case DecisionActive:
-				link.Status = LinkActive
-			case DecisionSuperseded, DecisionInactive:
-				link.Status, link.ReviewRationale = LinkNotActive, true
-			case DecisionAmbiguous, DecisionUnknown:
-			}
-
-			if link.Status == "" {
-				// ambiguous, unknown, or a state that this package does not know: not evidence of an active rationale.
-				link.Status, link.Detail = LinkUnknown, string(state)
-			}
-
-			links = append(links, link)
-		}
+	for _, sc := range sortedScenarios(set.Scenarios) {
+		resolver.addRefs("scenario", sc.ID, sc.AddressedBy)
 	}
 
-	scenarios := slices.Clone(set.Scenarios)
-	slices.SortStableFunc(scenarios, func(a, b *Scenario) int { return canonjson.CompareUTF16(a.ID, b.ID) })
-
-	for _, sc := range scenarios {
-		add("scenario", sc.ID, sc.AddressedBy)
+	for _, f := range sortedFindings(set.Findings) {
+		resolver.addRefs("finding", f.ID, f.AddressedBy)
 	}
 
-	findings := slices.Clone(set.Findings)
-	slices.SortStableFunc(findings, func(a, b *Finding) int { return canonjson.CompareUTF16(a.ID, b.ID) })
+	return resolver.links, resolver.errs
+}
 
-	for _, f := range findings {
-		add("finding", f.ID, f.AddressedBy)
+type linkResolver struct {
+	byCanonical map[string]DecisionState
+	canonical   func(string) string
+	links       []Link
+	errs        []*diag.Error
+}
+
+func indexDecisionStates(states map[string]DecisionState, canonical func(string) string) map[string]DecisionState {
+	if states == nil {
+		return nil
 	}
 
-	return links, errs
+	byCanonical := make(map[string]DecisionState, len(states))
+	for _, id := range slices.Sorted(maps.Keys(states)) {
+		byCanonical[canonical(id)] = states[id]
+	}
+
+	return byCanonical
+}
+
+func (r *linkResolver) addRefs(kind, owner string, refs []ADRRef) {
+	for _, ref := range refs {
+		r.resolveRef(kind, owner, ref)
+	}
+}
+
+func (r *linkResolver) resolveRef(kind, owner string, ref ADRRef) {
+	link := Link{
+		OwnerKind: kind,
+		Owner:     owner,
+		ADR:       ref.ID,
+		Canonical: r.canonical(ref.ID),
+		Location:  ref.Location,
+	}
+
+	if r.byCanonical == nil {
+		link.Status, link.Detail = LinkUnknown, DetailADRGovernanceNotAvailable
+		r.links = append(r.links, link)
+
+		return
+	}
+
+	state, registered := r.byCanonical[link.Canonical]
+	if !registered {
+		r.errs = append(r.errs, diag.Fail(diag.QUA002, diag.Detail(fmt.Sprintf(
+			"%s %s: addressedBy %s is not a registered decision", kind, owner, ref.ID)), at(ref.Location)))
+
+		return
+	}
+
+	applyDecisionState(&link, state)
+	r.links = append(r.links, link)
+}
+
+func applyDecisionState(link *Link, state DecisionState) {
+	link.State = state
+
+	switch state {
+	case DecisionActive:
+		link.Status = LinkActive
+	case DecisionSuperseded, DecisionInactive:
+		link.Status, link.ReviewRationale = LinkNotActive, true
+	case DecisionAmbiguous, DecisionUnknown:
+	}
+
+	if link.Status == "" {
+		// ambiguous, unknown, or a state that this package does not know: not evidence of an active rationale.
+		link.Status, link.Detail = LinkUnknown, string(state)
+	}
+}
+
+func sortedScenarios(scenarios []*Scenario) []*Scenario {
+	out := slices.Clone(scenarios)
+	slices.SortStableFunc(out, func(a, b *Scenario) int { return canonjson.CompareUTF16(a.ID, b.ID) })
+
+	return out
+}
+
+func sortedFindings(findings []*Finding) []*Finding {
+	out := slices.Clone(findings)
+	slices.SortStableFunc(out, func(a, b *Finding) int { return canonjson.CompareUTF16(a.ID, b.ID) })
+
+	return out
 }

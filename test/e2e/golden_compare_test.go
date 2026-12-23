@@ -35,8 +35,21 @@ func readGolden(t tester, p string) string {
 	return string(data)
 }
 
+// goldenComparison is one golden file and the Go output to compare against it.
+type goldenComparison struct {
+	name   string
+	golden string
+	got    string
+}
+
+// namedContent is a named text payload (golden or generated) parsed during comparison.
+type namedContent struct {
+	name string
+	text string
+}
+
 // goldenComparer compares one golden file with the file of the Go tool.
-type goldenComparer func(t tester, name, golden, got string)
+type goldenComparer func(t tester, cmp goldenComparison)
 
 // goldenSuffixComparers picks the comparison by the end of the file name; the first match wins.
 var goldenSuffixComparers = []struct {
@@ -77,41 +90,41 @@ func goldenResultJSON(base string) bool {
 	return strings.HasSuffix(base, "exceptions_concordia.baseline.json")
 }
 
-// compareFile compares one golden file with the file of the Go tool. name is
+// compareFile compares one golden file with the file of the Go tool. cmp.name is
 // "NN-<path with / replaced by _>".
-func compareFile(t tester, name, golden, got string) {
+func compareFile(t tester, cmp goldenComparison) {
 	t.Helper()
 
-	base := stepPrefix.ReplaceAllString(name, "")
+	base := stepPrefix.ReplaceAllString(cmp.name, "")
 
 	if goldenUnchecked(base) {
 		return
 	}
 
 	if goldenResultJSON(base) {
-		compareResultJSON(t, name, golden, got)
+		compareResultJSON(t, cmp)
 
 		return
 	}
 
 	for _, entry := range goldenSuffixComparers {
 		if strings.HasSuffix(base, entry.suffix) {
-			entry.compare(t, name, golden, got)
+			entry.compare(t, cmp)
 
 			return
 		}
 	}
 
-	if golden != got {
-		t.Errorf("%s: text differs\n--- golden\n%s\n--- go\n%s", name, golden, got)
+	if cmp.golden != cmp.got {
+		t.Errorf("%s: text differs\n--- golden\n%s\n--- go\n%s", cmp.name, cmp.golden, cmp.got)
 	}
 }
 
-func compareDSL(t tester, name, golden, got string) {
+func compareDSL(t tester, cmp goldenComparison) {
 	t.Helper()
 
-	if a, b := shaInText.ReplaceAllString(golden, "sha256:X"), shaInText.ReplaceAllString(got, "sha256:X"); a != b {
-		t.Errorf("%s: DSL text differs\n--- golden\n%s\n--- go\n%s", name, a, b)
+	if a, b := shaInText.ReplaceAllString(cmp.golden, "sha256:X"), shaInText.ReplaceAllString(cmp.got, "sha256:X"); a != b {
+		t.Errorf("%s: DSL text differs\n--- golden\n%s\n--- go\n%s", cmp.name, a, b)
 	}
 }
 
@@ -168,45 +181,69 @@ func normalizeString(value string) string {
 	}
 }
 
+type diffCursor struct {
+	left  any
+	right any
+	path  string
+}
+
 // firstDiff gives a description of the first difference of two parsed values, or an empty string.
-func firstDiff(path string, a, b any) string {
-	if reflect.DeepEqual(a, b) {
+func (c diffCursor) firstDiff() string {
+	if reflect.DeepEqual(c.left, c.right) {
 		return ""
 	}
 
-	if d := firstNestedDiff(path, a, b); d != "" {
+	if d := c.firstNestedDiff(); d != "" {
 		return d
 	}
 
-	return fmt.Sprintf("%s: golden %s, Go output %s", path, shorten(compactJSON(a)), shorten(compactJSON(b)))
+	return fmt.Sprintf("%s: golden %s, Go output %s", c.path, shorten(compactJSON(c.left)), shorten(compactJSON(c.right)))
 }
 
 // firstNestedDiff looks into two objects or two lists of the same kind for the first difference.
-func firstNestedDiff(path string, a, b any) string {
-	switch left := a.(type) {
+func (c diffCursor) firstNestedDiff() string {
+	switch left := c.left.(type) {
 	case map[string]any:
-		if right, ok := b.(map[string]any); ok {
-			return firstMapDiff(path, left, right)
+		if right, ok := c.right.(map[string]any); ok {
+			return (mapDiff{path: c.path, left: left, right: right}).firstDiff()
 		}
 	case []any:
-		if right, ok := b.([]any); ok {
-			return firstListDiff(path, left, right)
+		if right, ok := c.right.([]any); ok {
+			return (listDiff{path: c.path, left: left, right: right}).firstDiff()
 		}
 	}
 
 	return ""
 }
 
-func firstMapDiff(path string, left, right map[string]any) string {
-	for _, k := range slices.Sorted(maps.Keys(left)) {
-		if d := firstKeyDiff(path, k, left, right); d != "" {
+type mapDiff struct {
+	left  map[string]any
+	right map[string]any
+	path  string
+}
+
+func (m mapDiff) firstDiff() string {
+	if d := m.firstLeftDiff(); d != "" {
+		return d
+	}
+
+	return m.firstExtraRightKey()
+}
+
+func (m mapDiff) firstLeftDiff() string {
+	for _, k := range slices.Sorted(maps.Keys(m.left)) {
+		if d := m.firstKeyDiff(k); d != "" {
 			return d
 		}
 	}
 
-	for _, k := range slices.Sorted(maps.Keys(right)) {
-		if _, present := left[k]; !present {
-			return fmt.Sprintf("%s.%s: only in Go output", path, k)
+	return ""
+}
+
+func (m mapDiff) firstExtraRightKey() string {
+	for _, k := range slices.Sorted(maps.Keys(m.right)) {
+		if _, present := m.left[k]; !present {
+			return fmt.Sprintf("%s.%s: only in Go output", m.path, k)
 		}
 	}
 
@@ -214,24 +251,30 @@ func firstMapDiff(path string, left, right map[string]any) string {
 }
 
 // firstKeyDiff compares the value of one key of the golden object with the one of the Go object.
-func firstKeyDiff(path, key string, left, right map[string]any) string {
-	other, present := right[key]
+func (m mapDiff) firstKeyDiff(key string) string {
+	other, present := m.right[key]
 	if !present {
-		return fmt.Sprintf("%s.%s: only in golden", path, key)
+		return fmt.Sprintf("%s.%s: only in golden", m.path, key)
 	}
 
-	return firstDiff(path+"."+key, left[key], other)
+	return (diffCursor{path: m.path + "." + key, left: m.left[key], right: other}).firstDiff()
 }
 
-func firstListDiff(path string, left, right []any) string {
-	for i := range min(len(left), len(right)) {
-		if d := firstDiff(fmt.Sprintf("%s[%d]", path, i), left[i], right[i]); d != "" {
+type listDiff struct {
+	path  string
+	left  []any
+	right []any
+}
+
+func (l listDiff) firstDiff() string {
+	for i := range min(len(l.left), len(l.right)) {
+		if d := (diffCursor{path: fmt.Sprintf("%s[%d]", l.path, i), left: l.left[i], right: l.right[i]}).firstDiff(); d != "" {
 			return d
 		}
 	}
 
-	if len(left) != len(right) {
-		return fmt.Sprintf("%s: golden has %d items, Go output has %d", path, len(left), len(right))
+	if len(l.left) != len(l.right) {
+		return fmt.Sprintf("%s: golden has %d items, Go output has %d", l.path, len(l.left), len(l.right))
 	}
 
 	return ""
@@ -268,37 +311,39 @@ func shorten(text string) string {
 	return text
 }
 
-func parseJSON(t tester, name, text string) any {
+func (c namedContent) parseJSON(t tester) any {
 	t.Helper()
 
 	var v any
-	if err := json.Unmarshal([]byte(text), &v); err != nil {
-		t.Fatalf("%s: invalid JSON: %v", name, err)
+	if err := json.Unmarshal([]byte(c.text), &v); err != nil {
+		t.Fatalf("%s: invalid JSON: %v", c.name, err)
 	}
 
 	return v
 }
 
 // compareJSON compares parsed JSON.
-func compareJSON(t tester, name, golden, got string) {
+func compareJSON(t tester, cmp goldenComparison) {
 	t.Helper()
 
-	a, b := parseJSON(t, name, golden), parseJSON(t, name, got)
+	a := (namedContent{name: cmp.name, text: cmp.golden}).parseJSON(t)
+	b := (namedContent{name: cmp.name, text: cmp.got}).parseJSON(t)
 
-	if d := firstDiff("$", a, b); d != "" {
-		t.Errorf("%s: %s", name, d)
+	if d := (diffCursor{path: "$", left: a, right: b}).firstDiff(); d != "" {
+		t.Errorf("%s: %s", cmp.name, d)
 	}
 }
 
 // compareResultJSON compares parsed JSON after it removes the keys run, toolchain and inputs and
 // normalizes the sha256 values.
-func compareResultJSON(t tester, name, golden, got string) {
+func compareResultJSON(t tester, cmp goldenComparison) {
 	t.Helper()
 
-	a, b := parseJSON(t, name, golden), parseJSON(t, name, got)
+	a := (namedContent{name: cmp.name, text: cmp.golden}).parseJSON(t)
+	b := (namedContent{name: cmp.name, text: cmp.got}).parseJSON(t)
 
-	if d := firstDiff("$", normalize(dropVolatile(a)), normalize(dropVolatile(b))); d != "" {
-		t.Errorf("%s: %s", name, d)
+	if d := (diffCursor{path: "$", left: normalize(dropVolatile(a)), right: normalize(dropVolatile(b))}).firstDiff(); d != "" {
+		t.Errorf("%s: %s", cmp.name, d)
 	}
 }
 
@@ -313,40 +358,44 @@ func dropVolatile(v any) any {
 }
 
 // compareYAML compares parsed YAML with the sha256 values normalized (waivers contain a fingerprint).
-func compareYAML(t tester, name, golden, got string) {
+func compareYAML(t tester, cmp goldenComparison) {
 	t.Helper()
 
 	var a, b any
 
-	if err := yaml.Unmarshal([]byte(golden), &a); err != nil {
-		t.Fatalf("%s: golden is not YAML: %v", name, err)
+	if err := yaml.Unmarshal([]byte(cmp.golden), &a); err != nil {
+		t.Fatalf("%s: golden is not YAML: %v", cmp.name, err)
 	}
 
-	if err := yaml.Unmarshal([]byte(got), &b); err != nil {
-		t.Fatalf("%s: invalid YAML: %v", name, err)
+	if err := yaml.Unmarshal([]byte(cmp.got), &b); err != nil {
+		t.Fatalf("%s: invalid YAML: %v", cmp.name, err)
 	}
 
-	if d := firstDiff("$", normalize(a), normalize(b)); d != "" {
-		t.Errorf("%s: %s", name, d)
+	if d := (diffCursor{path: "$", left: normalize(a), right: normalize(b)}).firstDiff(); d != "" {
+		t.Errorf("%s: %s", cmp.name, d)
 	}
 }
 
 // compareLock compares a lockfile like compareYAML. The Go tool also pins the digest of the CBM executable
 // (`resolved.cbm.sha256`), which depends on the machine, so that key is not compared. It is removed from both
 // sides, so a golden written in update mode with the key still compares.
-func compareLock(t tester, name, golden, got string) {
+func compareLock(t tester, cmp goldenComparison) {
 	t.Helper()
 
-	compareYAML(t, name, withoutCbmDigest(t, name, golden), withoutCbmDigest(t, name, got))
+	compareYAML(t, goldenComparison{
+		name:   cmp.name,
+		golden: (namedContent{name: cmp.name, text: cmp.golden}).withoutCbmDigest(t),
+		got:    (namedContent{name: cmp.name, text: cmp.got}).withoutCbmDigest(t),
+	})
 }
 
 // withoutCbmDigest gives the lockfile text without `resolved.cbm.sha256`.
-func withoutCbmDigest(t tester, name, text string) string {
+func (c namedContent) withoutCbmDigest(t tester) string {
 	t.Helper()
 
 	var lock map[string]any
-	if err := yaml.Unmarshal([]byte(text), &lock); err != nil {
-		t.Fatalf("%s: invalid YAML: %v", name, err)
+	if err := yaml.Unmarshal([]byte(c.text), &lock); err != nil {
+		t.Fatalf("%s: invalid YAML: %v", c.name, err)
 	}
 
 	if resolved, ok := lock["resolved"].(map[string]any); ok {
@@ -357,7 +406,7 @@ func withoutCbmDigest(t tester, name, text string) string {
 
 	trimmed, err := yaml.Marshal(lock)
 	if err != nil {
-		t.Fatalf("%s: %v", name, err)
+		t.Fatalf("%s: %v", c.name, err)
 	}
 
 	return string(trimmed)
@@ -393,12 +442,12 @@ func (r sarifResult) key() string {
 }
 
 // sarifKeys is the sorted multiset of (ruleId, level, baselineState, uri).
-func sarifKeys(t tester, name, text string) []string {
+func (c namedContent) sarifKeys(t tester) []string {
 	t.Helper()
 
 	var log sarifLog
-	if err := json.Unmarshal([]byte(text), &log); err != nil {
-		t.Fatalf("%s: invalid SARIF: %v", name, err)
+	if err := json.Unmarshal([]byte(c.text), &log); err != nil {
+		t.Fatalf("%s: invalid SARIF: %v", c.name, err)
 	}
 
 	var keys []string
@@ -414,7 +463,7 @@ func sarifKeys(t tester, name, text string) []string {
 	return keys
 }
 
-func compareSARIF(t tester, name, golden, got string) {
+func compareSARIF(t tester, cmp goldenComparison) {
 	t.Helper()
 
 	schemaDoc, err := os.ReadFile(sarifSchemaPath)
@@ -427,12 +476,15 @@ func compareSARIF(t tester, name, golden, got string) {
 		t.Fatal(err)
 	}
 
-	if errs := schema.ValidateJSON([]byte(got)); len(errs) > 0 {
-		t.Errorf("%s: SARIF is not valid: %+v", name, errs)
+	if errs := schema.ValidateJSON([]byte(cmp.got)); len(errs) > 0 {
+		t.Errorf("%s: SARIF is not valid: %+v", cmp.name, errs)
 	}
 
-	if a, b := sarifKeys(t, name, golden), sarifKeys(t, name, got); !slices.Equal(a, b) {
-		t.Errorf("%s: SARIF results differ\n--- golden\n%s\n--- go\n%s", name, strings.Join(a, "\n"), strings.Join(b, "\n"))
+	a := (namedContent{name: cmp.name, text: cmp.golden}).sarifKeys(t)
+	b := (namedContent{name: cmp.name, text: cmp.got}).sarifKeys(t)
+
+	if !slices.Equal(a, b) {
+		t.Errorf("%s: SARIF results differ\n--- golden\n%s\n--- go\n%s", cmp.name, strings.Join(a, "\n"), strings.Join(b, "\n"))
 	}
 }
 
@@ -450,19 +502,19 @@ type junitReport struct {
 }
 
 // junitKeys is the sorted list of "name | failures | errors | skipped".
-func junitKeys(t tester, name, text string) []string {
+func (c namedContent) junitKeys(t tester) []string {
 	t.Helper()
 
 	var report junitReport
-	if err := xml.Unmarshal([]byte(text), &report); err != nil {
-		t.Fatalf("%s: invalid JUnit XML: %v", name, err)
+	if err := xml.Unmarshal([]byte(c.text), &report); err != nil {
+		t.Fatalf("%s: invalid JUnit XML: %v", c.name, err)
 	}
 
 	var keys []string
 
 	for _, suite := range report.Suites {
-		for _, c := range suite.Cases {
-			keys = append(keys, fmt.Sprintf("%s | %d | %d | %d", c.Name, len(c.Failure), len(c.Error), len(c.Skipped)))
+		for _, tc := range suite.Cases {
+			keys = append(keys, fmt.Sprintf("%s | %d | %d | %d", tc.Name, len(tc.Failure), len(tc.Error), len(tc.Skipped)))
 		}
 	}
 
@@ -471,10 +523,13 @@ func junitKeys(t tester, name, text string) []string {
 	return keys
 }
 
-func compareJUnit(t tester, name, golden, got string) {
+func compareJUnit(t tester, cmp goldenComparison) {
 	t.Helper()
 
-	if a, b := junitKeys(t, name, golden), junitKeys(t, name, got); !slices.Equal(a, b) {
-		t.Errorf("%s: JUnit test cases differ\n--- golden\n%s\n--- go\n%s", name, strings.Join(a, "\n"), strings.Join(b, "\n"))
+	a := (namedContent{name: cmp.name, text: cmp.golden}).junitKeys(t)
+	b := (namedContent{name: cmp.name, text: cmp.got}).junitKeys(t)
+
+	if !slices.Equal(a, b) {
+		t.Errorf("%s: JUnit test cases differ\n--- golden\n%s\n--- go\n%s", cmp.name, strings.Join(a, "\n"), strings.Join(b, "\n"))
 	}
 }

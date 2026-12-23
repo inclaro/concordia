@@ -23,7 +23,7 @@ type unit struct {
 // assemble makes the rule result of a plan from its units: the worst verdict, the reasons of the units that are not
 // a pass, the subjects, and the findings (without duplicates). A rule with no unit is `not-applicable` with the
 // given reason.
-func assemble(plan *policy.RulePlan, units []unit, emptyCode, emptyMessage string) (conformance.RuleResult, []conformance.Finding) {
+func assemble(plan *policy.RulePlan, units []unit, emptyCode, emptyMessage string) (resultRule conformance.RuleResult, resultFindings []conformance.Finding) {
 	verdicts, subjects, reasons := summarizeUnits(units)
 	found := uniqueUnitFindings(units)
 
@@ -93,7 +93,7 @@ func uniqueUnitFindings(units []unit) []conformance.Finding {
 }
 
 // ruleOf evaluates one governance rule by its obligation (`decisions.obligation`).
-func (e *engine) ruleOf(plan *policy.RulePlan, triggers []conformance.TriggerResult) (conformance.RuleResult, []conformance.Finding) {
+func (e *engine) ruleOf(plan *policy.RulePlan, triggers []conformance.TriggerResult) (resultRule conformance.RuleResult, resultFindings []conformance.Finding) {
 	switch plan.Predicate.Decisions {
 	case ObligationPresence:
 		return assemble(plan, e.presenceUnits(plan), "no-decision", "no decision is registered")

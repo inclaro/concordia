@@ -35,7 +35,7 @@ func approvedEdge(t *testing.T, extra ...string) (dir string, deps cli.Deps) {
 func statusJSON(t *testing.T, dir string, deps cli.Deps, args ...string) map[string]any {
 	t.Helper()
 
-	res := reviewRun(t, dir, deps, nil, append([]string{"assessment", "status", "--json"}, args...)...)
+	res := reviewRun(t, dir, deps, append([]string{"assessment", "status", "--json"}, args...)...)
 	if res.Code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
@@ -68,7 +68,7 @@ func TestAssessmentStatusStatesTheEvaluationTimeAndExpiresAtAnotherDate(t *testi
 
 	dir, deps := approvedEdge(t, "--expires", "2026-06-01")
 
-	res := reviewRun(t, dir, deps, nil, "assessment", "status")
+	res := reviewRun(t, dir, deps, "assessment", "status")
 	if res.Code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
@@ -79,7 +79,7 @@ func TestAssessmentStatusStatesTheEvaluationTimeAndExpiresAtAnotherDate(t *testi
 		}
 	}
 
-	later := reviewRun(t, dir, deps, nil, "assessment", "status", "--at", "2027-01-01")
+	later := reviewRun(t, dir, deps, "assessment", "status", "--at", "2027-01-01")
 	if later.Code != 0 {
 		t.Fatalf("--at: exit code = %d, stderr = %q", later.Code, later.Stderr)
 	}
@@ -90,7 +90,7 @@ func TestAssessmentStatusStatesTheEvaluationTimeAndExpiresAtAnotherDate(t *testi
 		}
 	}
 
-	if bad := reviewRun(t, dir, deps, nil, "assessment", "status", "--at", "tomorrow"); bad.Code != 2 {
+	if bad := reviewRun(t, dir, deps, "assessment", "status", "--at", "tomorrow"); bad.Code != 2 {
 		t.Errorf("--at tomorrow: exit code = %d, stderr = %q", bad.Code, bad.Stderr)
 	}
 }
@@ -100,8 +100,8 @@ func TestAssessmentStatusJSONIsCanonicalAndStable(t *testing.T) {
 
 	dir, deps := approvedEdge(t)
 
-	first := reviewRun(t, dir, deps, nil, "assessment", "status", "--json")
-	second := reviewRun(t, dir, deps, nil, "assessment", "status", "--json")
+	first := reviewRun(t, dir, deps, "assessment", "status", "--json")
+	second := reviewRun(t, dir, deps, "assessment", "status", "--json")
 
 	if first.Code != 0 || first.Stdout != second.Stdout {
 		t.Fatalf("exit code = %d; output differs between runs:\n%s\n%s", first.Code, first.Stdout, second.Stdout)
@@ -135,7 +135,7 @@ func TestAssessmentStatusWithoutApprovalIsReviewRequired(t *testing.T) {
 		t.Errorf("currency = %v", cur)
 	}
 
-	res := reviewRun(t, dir, reviewDeps(nil), nil, "assessment", "status")
+	res := reviewRun(t, dir, reviewDeps(nil), "assessment", "status")
 	if !strings.Contains(res.Stdout, "not an approval") {
 		t.Errorf("stdout does not name the missing authorized approval:\n%s", res.Stdout)
 	}
@@ -165,7 +165,7 @@ func TestAssessmentStatusFiltersByAssessment(t *testing.T) {
 		t.Errorf("assessments = %v", list)
 	}
 
-	if res := reviewRun(t, dir, reviewDeps(nil), nil, "assessment", "status", "--assessment", "ASM-NONE"); res.Code != 2 {
+	if res := reviewRun(t, dir, reviewDeps(nil), "assessment", "status", "--assessment", "ASM-NONE"); res.Code != 2 {
 		t.Errorf("unknown id: exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
 }
@@ -209,11 +209,11 @@ func statusApproveEach(t *testing.T, dir string, ids []string) {
 
 	for _, id := range ids {
 		args := []string{"assessment", "approve", id, "--reviewer", "alice@example.com", "--authority", "security-review"}
-		first := reviewRun(t, dir, reviewDeps(nil), nil, args...)
+		first := reviewRun(t, dir, reviewDeps(nil), args...)
 
 		confirm := append(slices.Clone(args), "--confirm-subject", subjectDigestOf(t, first.Stdout))
 
-		res := reviewRun(t, dir, reviewDeps(nil), nil, confirm...)
+		res := reviewRun(t, dir, reviewDeps(nil), confirm...)
 		if res.Code != 0 {
 			t.Fatalf("approve %s: exit code = %d, stderr = %q", id, res.Code, res.Stderr)
 		}
@@ -349,6 +349,21 @@ func TestAssessmentStatusJSONHasTheKeysOfTheDocumentedSample(t *testing.T) {
 	// The documented sample is the output itself apart from the digest of the document file.
 	if sample["evaluatedAt"] != actual["evaluatedAt"] || sample["contractVersion"] != actual["contractVersion"] {
 		t.Errorf("sample = %v", sample)
+	}
+}
+
+func TestAssessmentStatusUsesAnchorDigestModeAndEnvelopes(t *testing.T) {
+	t.Parallel()
+
+	dir, baseDeps := approvedEdge(t)
+
+	// Candidate workspace attempts to switch to tiered mode and add an envelope; anchor remains strict.
+	candidateWS := reviewWorkspaceYAML + "  digestMode: tiered\n  preAuthorizedEnvelopes:\n    - id: ENV-ALL\n      maxTier: tier-2-recommended\n      allowedKinds: [public-entry-point]\n"
+	testutil.WriteTree(t, dir, map[string]string{"concordia.yaml": candidateWS})
+
+	report := statusJSON(t, dir, baseDeps)
+	if got := report["contractVersion"]; got != impact.ContractVersion {
+		t.Fatalf("contractVersion = %v, want %q from anchor (not candidate tiered)", got, impact.ContractVersion)
 	}
 }
 

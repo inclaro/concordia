@@ -7,35 +7,49 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/inclaro/concordia/internal/diag"
 )
 
+// MainInput holds the process arguments, streams and build metadata for Main.
+type MainInput struct {
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	Build  BuildInfo
+	Args   []string
+}
+
 // Main runs the CLI with the process streams and gives the exit code for
-// os.Exit. An interrupt (Ctrl+C) gives exit code 130.
-func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, build BuildInfo) int {
-	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+// os.Exit. An interrupt (Ctrl+C) or SIGTERM gives exit code 130.
+func Main(ctx context.Context, input *MainInput) int {
+	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	cwd, err := os.Getwd()
 	if err != nil {
 		report := diag.New(diag.WRK099, diag.Detail("cannot read the working directory: "+err.Error()))
-		_, _ = fmt.Fprintln(stderr, diag.FormatDiagnostic(report))
+		_, _ = fmt.Fprintln(input.Stderr, diag.FormatDiagnostic(report))
 
 		return diag.Internal
 	}
 
 	stdio := IO{
-		Stdin:       stdin,
-		Stdout:      stdout,
-		Stderr:      stderr,
+		Stdin:       input.Stdin,
+		Stdout:      input.Stdout,
+		Stderr:      input.Stderr,
 		Env:         environ(),
 		Cwd:         cwd,
-		StdoutIsTTY: isTerminal(stdout),
-		StdinIsTTY:  isTerminal(stdin),
+		StdoutIsTTY: isTerminal(input.Stdout),
+		StdinIsTTY:  isTerminal(input.Stdin),
 	}
 
-	code := Run(sigCtx, args, &stdio, Deps{ReviewFacts: loadReviewFacts}, build)
+	code := Run(sigCtx, input.Args, &RunOptions{
+		IO:    &stdio,
+		Deps:  Deps{ReviewFacts: loadReviewFacts},
+		Build: input.Build,
+	})
 	if sigCtx.Err() != nil {
 		return diag.Interrupted
 	}

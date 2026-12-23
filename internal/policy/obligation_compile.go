@@ -16,14 +16,17 @@ const deployedInKey = "deployedIn"
 
 // deployedInSelector says whether a selector of an obligation block is the `deployedIn` form, and its value. The key is
 // valid only as the whole selector: next to another key it gives CO-POL-002. The schema has already checked that the value is a boolean.
-func (c *compiler) deployedInSelector(sel rawSelector, pointer string) (value, found bool, problem *diag.Diagnostic) {
-	raw, ok := sel[deployedInKey]
+func (c *compiler) deployedInSelector(req selectorRequest) (value, found bool, problem *diag.Diagnostic) {
+	raw, ok := req.sel[deployedInKey]
 	if !ok {
 		return false, false, nil
 	}
 
-	if len(sel) > 1 {
-		return false, true, c.selectorProblem("selector key '"+deployedInKey+"' cannot be combined with another key; it is the whole selector", pointer)
+	if len(req.sel) > 1 {
+		return false, true, c.selectorProblem(selectorIssue{
+			detail:  "selector key '" + deployedInKey + "' cannot be combined with another key; it is the whole selector",
+			pointer: req.pointer,
+		})
 	}
 
 	value, _ = raw.(bool)
@@ -33,16 +36,19 @@ func (c *compiler) deployedInSelector(sel rawSelector, pointer string) (value, f
 
 // subjectSelector compiles the subject of an obligation block. `{deployedIn: true}` selects the nodes that a
 // `deployed-in` relationship lists as deployed nodes; any other form is a selector of the legacy keys.
-func (c *compiler) subjectSelector(sel rawSelector, pointer string) ([]string, *diag.Diagnostic) {
-	value, found, problem := c.deployedInSelector(sel, pointer)
+func (c *compiler) subjectSelector(req selectorRequest) ([]string, *diag.Diagnostic) {
+	value, found, problem := c.deployedInSelector(req)
 
 	switch {
 	case problem != nil:
 		return nil, problem
 	case !found:
-		return c.selectorAt(sel, pointer)
+		return c.selectorAt(req.sel, req.pointer)
 	case !value:
-		return nil, c.selectorProblem("selector key '"+deployedInKey+"' is valid as the subject only with the value true", pointer)
+		return nil, c.selectorProblem(selectorIssue{
+			detail:  "selector key '" + deployedInKey + "' is valid as the subject only with the value true",
+			pointer: req.pointer,
+		})
 	}
 
 	return slices.Clone(c.index.deployed), nil
@@ -50,14 +56,18 @@ func (c *compiler) subjectSelector(sel rawSelector, pointer string) ([]string, *
 
 // relationTarget compiles the target of the relation of an obligation block: the CALM IDs of a selector, or, for
 // `{deployedIn: true}` and `{deployedIn: false}`, no ID and the target mode that BuildObligations resolves for each subject.
-func (c *compiler) relationTarget(sel rawSelector, pointer string) ([]string, TargetMode, *diag.Diagnostic) {
-	value, found, problem := c.deployedInSelector(sel, pointer)
+func (c *compiler) relationTarget(req selectorRequest) ([]string, TargetMode, *diag.Diagnostic) {
+	if req.sel == nil {
+		return []string{}, TargetExplicit, nil
+	}
+
+	value, found, problem := c.deployedInSelector(req)
 
 	switch {
 	case problem != nil:
 		return nil, TargetExplicit, problem
 	case !found:
-		ids, d := c.selectorAt(sel, pointer)
+		ids, d := c.selectorAt(req.sel, req.pointer)
 
 		return ids, TargetExplicit, d
 	case value:
@@ -74,35 +84,62 @@ func (c *compiler) obligationShape(rule *rawRule, base string) (shape, *diag.Dia
 	block := rule.Obligation
 	built := shape{predicate: Predicate{Family: FamilyTyped}, targets: []string{}}
 
-	var (
-		problem *diag.Diagnostic
-		mode    TargetMode
-	)
-
-	if built.subjects, problem = c.subjectSelector(rule.Subject, base+"/subject"); problem != nil {
+	mode, problem := c.populateObligationTargets(&built, ruleTarget{rule: rule, base: base})
+	if problem != nil {
 		return built, problem
 	}
 
-	if built.edgeKinds, problem = c.resolveEdges([]string{block.Relation.Kind}, base+"/obligation/relation/kind"); problem != nil {
-		return built, problem
+	rel := RelationSpec{
+		Kind: built.edgeKinds[0], Direction: block.Relation.Direction, Target: nonNil(built.targets), TargetMode: mode,
 	}
+	spec := buildObligationSpec(rule, &rel)
 
-	// The relation kind is the only edge kind of the rule: a token that stands for several kinds is ambiguous.
-	if len(built.edgeKinds) != 1 {
-		return built, c.edgeKindProblem(block.Relation.Kind, base+"/obligation/relation/kind")
-	}
-
-	if block.Relation.Target != nil {
-		if built.targets, mode, problem = c.relationTarget(block.Relation.Target, base+"/obligation/relation/target"); problem != nil {
+	if block.Applies != nil {
+		if spec.Applies, problem = c.selectorExpr(selectorRequest{sel: block.Applies, pointer: base + "/obligation/applies"}); problem != nil {
 			return built, problem
 		}
 	}
 
+	if isInboundDirection(block.Relation.Direction) {
+		built.direction = directionInbound
+	}
+
+	built.obligation = spec
+
+	return built, nil
+}
+
+func (c *compiler) populateObligationTargets(built *shape, ref ruleTarget) (TargetMode, *diag.Diagnostic) {
+	block := ref.rule.Obligation
+
+	var problem *diag.Diagnostic
+
+	if built.subjects, problem = c.subjectSelector(selectorRequest{sel: ref.rule.Subject, pointer: ref.base + "/subject"}); problem != nil {
+		return TargetExplicit, problem
+	}
+
+	kindPointer := ref.base + "/obligation/relation/kind"
+	if built.edgeKinds, problem = c.resolveEdges([]string{block.Relation.Kind}, kindPointer); problem != nil {
+		return TargetExplicit, problem
+	}
+
+	// The relation kind is the only edge kind of the rule: a token that stands for several kinds is ambiguous.
+	if len(built.edgeKinds) != 1 {
+		return TargetExplicit, c.edgeKindProblem(edgeKindRef{token: block.Relation.Kind, pointer: kindPointer})
+	}
+
+	var mode TargetMode
+
+	built.targets, mode, problem = c.relationTarget(selectorRequest{sel: block.Relation.Target, pointer: ref.base + "/obligation/relation/target"})
+
+	return mode, problem
+}
+
+func buildObligationSpec(rule *rawRule, rel *RelationSpec) *ObligationSpec {
+	block := rule.Obligation
 	spec := &ObligationSpec{
-		Type: block.Type,
-		Relation: RelationSpec{
-			Kind: built.edgeKinds[0], Direction: block.Relation.Direction, Target: nonNil(built.targets), TargetMode: mode,
-		},
+		Type:              block.Type,
+		Relation:          *rel,
 		Scope:             ObligationScope{Environments: []string{}, Repositories: []string{}},
 		Multiplicity:      cmp.Or(block.Multiplicity, DefaultMultiplicity),
 		Roles:             DefaultEvidenceRoles(),
@@ -115,27 +152,25 @@ func (c *compiler) obligationShape(rule *rawRule, base string) (shape, *diag.Dia
 		spec.Scope.Repositories = uniqSorted(block.Scope.Repositories)
 	}
 
-	if ev := rule.Evidence; ev != nil {
-		if len(ev.Roles) > 0 {
-			spec.Roles = uniqSorted(ev.Roles)
-		}
+	applyObligationEvidence(spec, rule.Evidence)
 
-		spec.MinimumResolution = cmp.Or(ev.MinimumResolution, spec.MinimumResolution)
-		spec.Completeness = cmp.Or(ev.Completeness, spec.Completeness)
-		spec.PassCompleteness = ev.PassCompleteness
+	return spec
+}
+
+func applyObligationEvidence(spec *ObligationSpec, evidence *rawEvidence) {
+	if evidence == nil {
+		return
 	}
 
-	if block.Applies != nil {
-		if spec.Applies, problem = c.selectorExpr(block.Applies, base+"/obligation/applies", nil); problem != nil {
-			return built, problem
-		}
+	if len(evidence.Roles) > 0 {
+		spec.Roles = uniqSorted(evidence.Roles)
 	}
 
-	if block.Relation.Direction == DirectionToSubject || block.Relation.Direction == DirectionToWorkload {
-		built.direction = directionInbound
-	}
+	spec.MinimumResolution = cmp.Or(evidence.MinimumResolution, spec.MinimumResolution)
+	spec.Completeness = cmp.Or(evidence.Completeness, spec.Completeness)
+	spec.PassCompleteness = evidence.PassCompleteness
+}
 
-	built.obligation = spec
-
-	return built, nil
+func isInboundDirection(dir RelationDirection) bool {
+	return dir == DirectionToSubject || dir == DirectionToWorkload
 }

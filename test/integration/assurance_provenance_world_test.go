@@ -184,7 +184,7 @@ func provFakeCosign(t *testing.T, signed [][]byte) string {
 if [ "$1" = version ]; then echo 'GitVersion:    v3.0.2'; exit 0; fi
 bundle=""
 while [ $# -gt 0 ]; do
-  if [ "$1" = "--bundle" ]; then bundle="$2"; fi
+  case "$1" in --bundle=*) bundle="${1#*=}";; esac
   shift
 done
 sum=$(sha256sum "$bundle" | cut -d' ' -f1)
@@ -214,13 +214,7 @@ const provAssuranceHead = `assurance:
     sourceRepositories: [shop]
 `
 
-func (w *provWorld) assuranceBlock() string {
-	text := provAssuranceHead
-
-	if !w.noRendering {
-		text += "  rendering:\n    sources:\n      - {environment: production, tool: plain, path: assurance-render/production}\n"
-	}
-
+func (w *provWorld) recordsBlock() string {
 	var deployments, observations bool
 
 	for i := range w.records {
@@ -231,26 +225,42 @@ func (w *provWorld) assuranceBlock() string {
 		}
 	}
 
-	if deployments || observations {
-		text += "  records:\n    maxAgeDays: 7\n"
+	if !deployments && !observations {
+		return ""
+	}
 
-		if deployments {
-			text += "    deployments: [\"build/records/deploy-*.json\"]\n"
-		}
+	text := "  records:\n    maxAgeDays: 7\n"
+	if deployments {
+		text += "    deployments: [\"build/records/deploy-*.json\"]\n"
+	}
 
-		if observations {
-			text += "    observations: [\"build/records/observed-*.json\"]\n"
-		}
+	if observations {
+		text += "    observations: [\"build/records/observed-*.json\"]\n"
 	}
 
 	return text
 }
 
-// provSpec gives the deployment spec, with the cosign that signs what the world lists, and the fixed clock.
-func (w *provWorld) spec(t *testing.T) *deploymentSpec {
-	t.Helper()
+func (w *provWorld) assuranceBlock() string {
+	text := provAssuranceHead
 
-	files := map[string]string{}
+	if !w.noRendering {
+		text += "  rendering:\n    sources:\n      - {environment: production, tool: plain, path: assurance-render/production}\n"
+	}
+
+	return text + w.recordsBlock()
+}
+
+func (w *provWorld) isSignedAttestation(name string) bool {
+	if slices.Contains(w.unsigned, name) {
+		return false
+	}
+
+	return name != provModified && name != provMalformed
+}
+
+func (w *provWorld) loadAttestations(t *testing.T, files map[string]string) [][]byte {
+	t.Helper()
 
 	var signed [][]byte
 
@@ -262,10 +272,20 @@ func (w *provWorld) spec(t *testing.T) *deploymentSpec {
 
 		files[provAttestations+name] = string(data)
 
-		if !slices.Contains(w.unsigned, name) && name != provModified && name != provMalformed {
+		if w.isSignedAttestation(name) {
 			signed = append(signed, data)
 		}
 	}
+
+	return signed
+}
+
+// provSpec gives the deployment spec, with the cosign that signs what the world lists, and the fixed clock.
+func (w *provWorld) spec(t *testing.T) *deploymentSpec {
+	t.Helper()
+
+	files := map[string]string{}
+	signed := w.loadAttestations(t, files)
 
 	for i := range w.records {
 		data := w.records[i].bundle(t)

@@ -51,8 +51,10 @@ func TestInstancePrimaryInterfaceBlock(t *testing.T) {
 		block := map[string]any{"network_interface_id": "eni-extra"}
 
 		web := resourceOf(awsWebInstance, "aws_instance", map[string]any{"vpc_security_group_ids": []any{}})
-		web.Configured = []string{"network_interface", "network_interface[0].device_index",
-			"network_interface[0].network_interface_id"}
+		web.Configured = []string{
+			"network_interface", "network_interface[0].device_index",
+			"network_interface[0].network_interface_id",
+		}
 
 		if index == nil {
 			web.Unknown = []string{"network_interface[0].device_index"}
@@ -290,9 +292,11 @@ func TestGroupAttachmentToThePrimaryInterfaceBlock(t *testing.T) {
 			map[string]any{"device_index": "1", awsAttrNICID: "eni-extra"},
 		},
 	})
-	web.Configured = []string{"network_interface", "network_interface[0].device_index",
+	web.Configured = []string{
+		"network_interface", "network_interface[0].device_index",
 		"network_interface[0].network_interface_id", "network_interface[1].device_index",
-		"network_interface[1].network_interface_id"}
+		"network_interface[1].network_interface_id",
+	}
 
 	runQueryCases(t, []queryCase{{
 		name: "group attachment by the primary interface ID", from: awsWebInstance, to: awsDBGroup, want: VerdictAllowed,

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/inclaro/concordia/internal/bundle/export"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/redact"
@@ -22,20 +23,20 @@ const minPrefixLength = 4
 
 // explainRun reads the results file (--results, else the JSON output of the
 // workspace), or runs the pipeline without reports when there is no results file.
-func explainRun(ctx context.Context, app *Context, resultsArg string) (run *conformance.Run, root sourceRoots, err error) {
+func explainRun(ctx context.Context, app *Context, resultsArg string) (run *conformance.Run, root export.SourceRoots, err error) {
 	wsp, loadErr := app.LoadWorkspace()
 	if loadErr != nil && !tolerableWorkspaceError(loadErr, resultsArg) {
-		return nil, sourceRoots{}, loadErr
+		return nil, export.SourceRoots{}, loadErr
 	}
 
-	root = newSourceRoots(filepath.Dir(app.WorkspacePath))
+	root = export.NewSourceRoots(filepath.Dir(app.WorkspacePath))
 	if wsp != nil {
-		root = sourceRootsOf(wsp)
+		root = export.SourceRootsOf(wsp)
 	}
 
 	text, err := readExplainResults(explainResultsFile(app, wsp, resultsArg), resultsArg)
 	if err != nil {
-		return nil, sourceRoots{}, err
+		return nil, export.SourceRoots{}, err
 	}
 
 	if text == nil {
@@ -140,17 +141,15 @@ func isJSONKind(raw json.RawMessage, open byte) bool {
 	return len(trimmed) > 0 && trimmed[0] == open
 }
 
-func hexOf(fingerprint string) string { return strings.TrimPrefix(fingerprint, "sha256:") }
-
 // selectFinding picks the finding of a full fingerprint or a unique prefix of its hex digest (at least 4 characters).
 func selectFinding(rule *conformance.RuleResult, findings []*conformance.Finding, wanted string) (*conformance.Finding, error) {
-	hex := hexOf(wanted)
+	hex := export.HexOf(wanted)
 
 	var hits []*conformance.Finding
 
 	if len(hex) >= minPrefixLength {
 		for _, f := range findings {
-			if strings.HasPrefix(hexOf(f.Fingerprint), hex) {
+			if strings.HasPrefix(export.HexOf(f.Fingerprint), hex) {
 				hits = append(hits, f)
 			}
 		}
@@ -167,7 +166,7 @@ func selectFinding(rule *conformance.RuleResult, findings []*conformance.Finding
 }
 
 // pickRuleAndFindings finds the rule, and its findings or the one finding that --finding names.
-func pickRuleAndFindings(run *conformance.Run, ruleID, wanted string) (*conformance.RuleResult, []*conformance.Finding, error) {
+func pickRuleAndFindings(run *conformance.Run, ruleID, wanted string) (resultRule *conformance.RuleResult, resultFindings []*conformance.Finding, resultError error) {
 	index := slices.IndexFunc(run.Rules, func(r conformance.RuleResult) bool { return r.RuleID == ruleID })
 	if index < 0 {
 		return nil, nil, unknownRuleFailure(run, ruleID)
@@ -218,9 +217,9 @@ func findingsOfRule(run *conformance.Run, ruleID string) []*conformance.Finding 
 
 // explainParts gathers what the output adds to the findings: the decision of each governance finding, the source
 // contexts with --source, and the redaction records of both.
-func explainParts(run *conformance.Run, root sourceRoots, selected []*conformance.Finding, withSource bool) (decisions map[string]*decisionExplanation, contexts map[string][]sourceContext, records []redact.Record) {
+func explainParts(run *conformance.Run, root export.SourceRoots, selected []*conformance.Finding, withSource bool) (decisions map[string]*decisionExplanation, contexts map[string][]export.SourceContext, records []redact.Record) {
 	decisions = map[string]*decisionExplanation{}
-	contexts = map[string][]sourceContext{}
+	contexts = map[string][]export.SourceContext{}
 
 	for _, finding := range selected {
 		if explained := explainDecision(run, finding); explained != nil {
@@ -238,7 +237,7 @@ func explainParts(run *conformance.Run, root sourceRoots, selected []*conformanc
 }
 
 // sourceRedactionRecords gives the redaction records of the source contexts, for the explain output.
-func sourceRedactionRecords(contexts []sourceContext) []redact.Record {
+func sourceRedactionRecords(contexts []export.SourceContext) []redact.Record {
 	var records []redact.Record
 
 	for _, c := range contexts {
@@ -252,7 +251,7 @@ func sourceRedactionRecords(contexts []sourceContext) []redact.Record {
 }
 
 // contextsOf gives the source contexts of the locations of a finding, one for each path and line.
-func contextsOf(root sourceRoots, finding *conformance.Finding) []sourceContext {
+func contextsOf(root export.SourceRoots, finding *conformance.Finding) []export.SourceContext {
 	var locations []conformance.Location
 
 	add := func(l conformance.Location) {
@@ -275,10 +274,10 @@ func contextsOf(root sourceRoots, finding *conformance.Finding) []sourceContext 
 		add(l)
 	}
 
-	out := []sourceContext{}
+	out := []export.SourceContext{}
 
 	for i := range locations {
-		if c := readContext(root, &locations[i]); c != nil {
+		if c := export.ReadContext(root, &locations[i]); c != nil {
 			out = append(out, *c)
 		}
 	}

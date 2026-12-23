@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/digest"
 	"github.com/inclaro/concordia/internal/fetch"
 	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/workspace"
@@ -66,28 +67,53 @@ func WriteCache(root string, data []byte) (path, hexSum string, err error) {
 	path, _ = CachePath(root, hexSum)
 
 	if err := os.MkdirAll(filepath.Dir(path), cacheDirMode); err != nil {
-		return "", "", err //nolint:wrapcheck // the caller adds the context.
+		return "", "", err
 	}
 
 	if err := fsutil.WriteFileAtomic(path, data); err != nil {
-		return "", "", err //nolint:wrapcheck // the caller adds the context.
+		return "", "", err
 	}
 
 	return path, hexSum, nil
 }
 
+type resourceTarget struct {
+	raw string
+	key string
+}
+
+// validate gives a diagnostic code and detail when the target URI is not fetched at all.
+func (t *resourceTarget) validate() (code, detail string) {
+	parsed, err := url.Parse(t.raw)
+	if err != nil {
+		// A malformed URL cannot be safely sanitized by parsing it.
+		return diag.INT012, "not a valid URL"
+	}
+
+	if !strings.HasPrefix(t.raw, httpsPrefix) {
+		return diag.INT012, workspace.SanitizeURI(t.raw) + ": only https URLs are fetched; add an entry to architecture.urlMapping"
+	}
+
+	if parsed.User != nil {
+		return diag.INT012, workspace.SanitizeURI(t.raw) + ": userinfo in URLs is not supported"
+	}
+
+	return "", ""
+}
+
 // Resolve gives the absolute path of the local copy of uri. On failure it gives "" and a
 // diagnostic code (INT012 or INT013) and a detail.
 func (r *Resolver) Resolve(ctx context.Context, uri string) (path, code, detail string) {
-	if badCode, badDetail := checkURI(uri); badCode != "" {
+	target := &resourceTarget{raw: uri}
+	if badCode, badDetail := target.validate(); badCode != "" {
 		return "", badCode, badDetail
 	}
 
 	r.readLock()
 
-	key := workspace.SanitizeURI(uri)
+	target.key = workspace.SanitizeURI(uri)
 
-	cached, found := r.cachedCopy(key)
+	cached, found := r.cachedCopy(target)
 	if cached != "" {
 		r.CacheHits++
 
@@ -96,36 +122,52 @@ func (r *Resolver) Resolve(ctx context.Context, uri string) (path, code, detail 
 
 	if r.Offline {
 		if !found {
-			return "", diag.INT012, key + ": not in the lockfile, and --offline is set"
+			return "", diag.INT012, target.key + ": not in the lockfile, and --offline is set"
 		}
 
-		return "", diag.INT012, key + ": not in the cache, and --offline is set"
+		return "", diag.INT012, target.key + ": not in the cache, and --offline is set"
 	}
 
-	data, err := fetch.Get(ctx, r.Client, uri)
+	return r.fetchAndCache(ctx, target)
+}
+
+func (r *Resolver) fetchAndCache(ctx context.Context, target *resourceTarget) (path, code, detail string) {
+	data, err := fetch.Get(ctx, r.Client, target.raw)
 	if err != nil {
-		return "", diag.INT013, key + ": " + err.Error()
+		return "", diag.INT013, target.key + ": " + err.Error()
 	}
 
-	cached, _, err = WriteCache(r.Root, data)
+	if !r.agreesWithLock(target, data) {
+		return "", diag.INT012, "digest of " + target.key + " does not agree with the lock"
+	}
+
+	cached, _, err := WriteCache(r.Root, data)
 	if err != nil {
-		return "", diag.INT013, key + ": cannot write the cache: " + err.Error()
+		return "", diag.INT013, target.key + ": cannot write the cache: " + err.Error()
 	}
 
 	return cached, "", ""
 }
 
-// checkURI gives a diagnostic code and detail when uri is not fetched at all.
-func checkURI(uri string) (code, detail string) {
-	if !strings.HasPrefix(uri, httpsPrefix) {
-		return diag.INT012, uri + ": only https URLs are fetched; add an entry to architecture.urlMapping"
+func (r *Resolver) lockedResource(target *resourceTarget) *workspace.LockResource {
+	if r.lock == nil {
+		return nil
 	}
 
-	if parsed, err := url.Parse(uri); err == nil && parsed.User != nil {
-		return diag.INT012, workspace.SanitizeURI(uri) + ": userinfo in URLs is not supported"
+	for i := range r.lock.Resources {
+		entry := &r.lock.Resources[i]
+		if entry.URI == target.key {
+			return entry
+		}
 	}
 
-	return "", ""
+	return nil
+}
+
+func (r *Resolver) agreesWithLock(target *resourceTarget, data []byte) bool {
+	pin := r.lockedResource(target)
+
+	return pin == nil || pin.SHA256 == digest.OfBytes(data)
 }
 
 // readLock reads the lockfile on the first call; a missing or bad lockfile counts as empty.
@@ -141,28 +183,34 @@ func (r *Resolver) readLock() {
 	}
 }
 
-// cachedCopy gives the cache file that the lockfile pins for key ("" when it
-// is not there) and whether the lockfile has an entry for key.
-func (r *Resolver) cachedCopy(key string) (path string, found bool) {
-	if r.lock == nil {
+// cachedCopy gives the cache file that the lockfile pins for target ("" when it
+// is not there) and whether the lockfile has an entry for target.
+func (r *Resolver) cachedCopy(target *resourceTarget) (path string, found bool) {
+	entry := r.lockedResource(target)
+	if entry == nil {
 		return "", false
 	}
 
-	for _, entry := range r.lock.Resources {
-		if entry.URI != key {
-			continue
-		}
+	cached, ok := CachePath(r.Root, entry.SHA256)
+	if !ok {
+		return "", false
+	}
 
-		if cached, ok := CachePath(r.Root, entry.SHA256); ok {
-			if _, err := os.Stat(cached); err == nil {
-				return cached, true
-			}
-		}
-
+	info, err := os.Lstat(cached)
+	if err != nil {
 		return "", true
 	}
 
-	return "", false
+	if !info.Mode().IsRegular() {
+		return "", false
+	}
+
+	sum, err := digest.OfFile(cached)
+	if err != nil || sum != entry.SHA256 {
+		return "", false
+	}
+
+	return cached, true
 }
 
 // ResolvePath gives the local path for an architecture.source or architecture.patterns value.

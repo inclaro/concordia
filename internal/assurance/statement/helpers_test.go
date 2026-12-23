@@ -18,13 +18,34 @@ import (
 func statementJSON(t *testing.T, predicateType string, predicate any, subjects ...statement.Subject) []byte {
 	t.Helper()
 
+	return marshalJSON(t, map[string]any{
+		"_type":         statement.StatementType,
+		"subject":       defaultSubjects(subjects),
+		"predicateType": predicateType,
+		"predicate":     predicate,
+	})
+}
+
+func defaultSubjects(subjects []statement.Subject) []statement.Subject {
 	if len(subjects) == 0 {
-		subjects = []statement.Subject{{Name: "registry.example/shop", Digest: map[string]string{"sha256": "aaa"}}}
+		return []statement.Subject{{Name: "registry.example/shop", Digest: map[string]string{"sha256": "aaa"}}}
 	}
 
-	data, err := json.Marshal(map[string]any{
-		"_type": statement.StatementType, "subject": subjects, "predicateType": predicateType, "predicate": predicate,
-	})
+	return subjects
+}
+
+func dsseEnvelopeMap(payload []byte) map[string]any {
+	return map[string]any{
+		"payloadType": statement.PayloadType,
+		"payload":     base64.StdEncoding.EncodeToString(payload),
+		"signatures":  []map[string]string{{"sig": "c2ln"}},
+	}
+}
+
+func marshalJSON(t *testing.T, value any) []byte {
+	t.Helper()
+
+	data, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,43 +57,31 @@ func statementJSON(t *testing.T, predicateType string, predicate any, subjects .
 func envelopeJSON(t *testing.T, payload []byte) []byte {
 	t.Helper()
 
-	data, err := json.Marshal(map[string]any{
-		"payloadType": statement.PayloadType,
-		"payload":     base64.StdEncoding.EncodeToString(payload),
-		"signatures":  []map[string]string{{"sig": "c2ln"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return data
+	return marshalJSON(t, dsseEnvelopeMap(payload))
 }
 
 // bundleJSON wraps a statement in a Sigstore bundle shaped like the output of cosign attest-blob.
 func bundleJSON(t *testing.T, payload []byte) []byte {
 	t.Helper()
 
-	data, err := json.Marshal(map[string]any{
+	return marshalJSON(t, map[string]any{
 		"mediaType":            "application/vnd.dev.sigstore.bundle.v0.3+json",
 		"verificationMaterial": map[string]any{"publicKey": map[string]string{"hint": "aGludA=="}},
-		"dsseEnvelope": map[string]any{
-			"payloadType": statement.PayloadType,
-			"payload":     base64.StdEncoding.EncodeToString(payload),
-			"signatures":  []map[string]string{{"sig": "c2ln"}},
-		},
+		"dsseEnvelope":         dsseEnvelopeMap(payload),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return data
 }
 
+type (
+	statementPath string
+	tempFileName  string
+	fixtureName   string
+)
+
 // mustParse parses a statement file or fails the test.
-func mustParse(t *testing.T, path string, data []byte) statement.Loaded {
+func mustParse(t *testing.T, path statementPath, data []byte) statement.Loaded {
 	t.Helper()
 
-	loaded, err := statement.Parse(path, data)
+	loaded, err := statement.Parse(string(path), data)
 	if err != nil {
 		t.Fatalf("Parse(%s): %v", path, err)
 	}
@@ -81,10 +90,10 @@ func mustParse(t *testing.T, path string, data []byte) statement.Loaded {
 }
 
 // writeFile writes data under a new temporary directory and gives the path.
-func writeFile(t *testing.T, name string, data []byte) string {
+func writeFile(t *testing.T, name tempFileName, data []byte) string {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), name)
+	path := filepath.Join(t.TempDir(), string(name))
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -100,14 +109,8 @@ func fakeCosign(t *testing.T, body string) string {
 		t.Skip("the fake cosign is a shell script")
 	}
 
-	return writeScript(t, "#!/bin/sh\n"+body)
-}
-
-func writeScript(t *testing.T, text string) string {
-	t.Helper()
-
 	path := filepath.Join(t.TempDir(), "cosign")
-	if err := os.WriteFile(path, []byte(text), 0o700); err != nil {
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -120,10 +123,10 @@ func realFixtures() string {
 }
 
 // readFixture reads a file of the recorded real cosign output.
-func readFixture(t *testing.T, name string) []byte {
+func readFixture(t *testing.T, name fixtureName) []byte {
 	t.Helper()
 
-	data, err := os.ReadFile(filepath.Join(realFixtures(), name))
+	data, err := os.ReadFile(filepath.Join(realFixtures(), string(name)))
 	if err != nil {
 		t.Fatal(err)
 	}

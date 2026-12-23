@@ -1,6 +1,7 @@
 package testutil_test
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -49,8 +50,16 @@ func fetchDecisions(t *testing.T, g *testutil.FakeGraph) (observation.EvidenceQu
 
 func TestADRNode(t *testing.T) {
 	node := testutil.ADRNode("5", "docs/adr/0005-x.md", map[string]string{"adr_id": "ADR-5"})
+	want := testutil.FakeNode{
+		ID:    "5",
+		Label: "ADR",
+		QN:    "docs.adr.0005-x.__adr__",
+		Path:  "docs/adr/0005-x.md",
+		Line:  1,
+		Props: map[string]string{"adr_id": "ADR-5"},
+	}
 
-	if node.Label != "ADR" || node.QN != "docs.adr.0005-x.__adr__" || node.Path != "docs/adr/0005-x.md" || node.Line != 1 || node.Props["adr_id"] != "ADR-5" {
+	if !reflect.DeepEqual(node, want) {
 		t.Fatalf("node = %+v", node)
 	}
 }

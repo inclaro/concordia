@@ -26,6 +26,23 @@ const (
 // Output kind prefix: the kind of a governance finding is `adr-<reason>`.
 const findingKindPrefix = "adr-"
 
+// fingerprintInput holds the inputs of a governance finding fingerprint.
+type fingerprintInput struct {
+	ruleID  string
+	source  string
+	reason  string
+	targets []string
+}
+
+func fingerprintParts(input *fingerprintInput) conformance.Parts {
+	return conformance.Parts{
+		RuleID:               input.ruleID,
+		SourceArchitectureID: input.source,
+		TargetArchitectureID: strings.Join(sortedUnique(input.targets), ","),
+		CanonicalEdgeKind:    "adr:" + input.reason,
+	}
+}
+
 // FindingFingerprint gives the fingerprint of a governance finding (design D7): the rule, the source (the register
 // decision ID in canonical form, the canonical label of an unregistered member of a history anomaly, the linked rule
 // ID for GOV-ADR-003, the trigger ID for GOV-ADR-006), the sorted comma-joined targets (the subject, rule, and
@@ -33,14 +50,13 @@ const findingKindPrefix = "adr-"
 // its body and its line are not inputs: renaming the file or editing the text keeps the identity, while a change of
 // status that changes the reason (`superseded` instead of nothing) gives a new one.
 func FindingFingerprint(ruleID, source string, targets []string, reason string) string {
-	return conformance.Fingerprint(conformance.Parts{
-		RuleID: ruleID, SourceArchitectureID: source, TargetArchitectureID: joinTargets(targets),
-		CanonicalEdgeKind: "adr:" + reason,
-	})
+	return conformance.Fingerprint(fingerprintParts(&fingerprintInput{ruleID: ruleID, source: source, reason: reason, targets: targets}))
 }
 
-// joinTargets gives the sorted comma-joined unique targets.
-func joinTargets(targets []string) string { return strings.Join(sortedUnique(targets), ",") }
+// LegacyFindingFingerprint computes the concordia-fingerprint/2 hash for backward compatibility.
+func LegacyFindingFingerprint(ruleID, source string, targets []string, reason string) string {
+	return conformance.LegacyFingerprint(fingerprintParts(&fingerprintInput{ruleID: ruleID, source: source, reason: reason, targets: targets}))
+}
 
 // NextActionOf gives the next-action category of a finding reason (design D7): `supply evidence` for index-only,
 // absent, path-mismatch, and trigger-unsatisfied; `get review` for superseded, inactive, historical-link, and
@@ -82,18 +98,39 @@ type redactor struct {
 	records []redact.Record
 }
 
+func stampRedactRecords(records []redact.Record, template *redact.Record) {
+	for i := range records {
+		records[i].File = template.File
+		records[i].Line = template.Line
+		records[i].Output = template.Output
+	}
+}
+
 // title redacts a title and neutralizes control sequences. The path chooses the redaction passes and is the File
 // of the records; output names where the marker is shown.
 func (r *redactor) title(path string, line int, title, output string) string {
 	text, records := redact.Default().Redact(path, title)
-
-	for i := range records {
-		records[i].File, records[i].Line, records[i].Output = path, line, output
-	}
+	stampRedactRecords(records, &redact.Record{File: path, Line: line, Output: output})
 
 	r.records = append(r.records, records...)
 
 	return redact.SanitizeLine(text)
+}
+
+func compareRedactRecord(left, right redact.Record) int {
+	for _, diff := range []int{
+		canonjson.CompareUTF16(left.Output, right.Output),
+		canonjson.CompareUTF16(left.File, right.File),
+		left.Line - right.Line,
+		canonjson.CompareUTF16(left.Property, right.Property),
+		canonjson.CompareUTF16(left.Class, right.Class),
+	} {
+		if diff != 0 {
+			return diff
+		}
+	}
+
+	return 0
 }
 
 // sorted gives the records without duplicates in a fixed order; never nil.
@@ -103,18 +140,7 @@ func (r *redactor) sorted() []redact.Record {
 		return []redact.Record{}
 	}
 
-	slices.SortStableFunc(out, func(x, y redact.Record) int {
-		for _, c := range []int{
-			canonjson.CompareUTF16(x.Output, y.Output), canonjson.CompareUTF16(x.File, y.File), x.Line - y.Line,
-			canonjson.CompareUTF16(x.Property, y.Property), canonjson.CompareUTF16(x.Class, y.Class),
-		} {
-			if c != 0 {
-				return c
-			}
-		}
-
-		return 0
-	})
+	slices.SortStableFunc(out, compareRedactRecord)
 
 	return slices.Compact(out)
 }
@@ -131,33 +157,55 @@ type blockSpec struct {
 	Candidates                                    []conformance.CandidateSuccessor
 }
 
+func (r *redactor) applyEvidence(out *conformance.FindingDecision, ev *EvidenceDecision) {
+	if ev == nil {
+		return
+	}
+
+	out.Path, out.Line = ev.Path, ev.Line
+	out.Status, out.StatusText = ev.Status, ev.StatusText
+	out.Title = r.title(ev.Path, ev.Line, ev.Title, outputFinding)
+}
+
+func normalizeCandidates(candidates []conformance.CandidateSuccessor) []conformance.CandidateSuccessor {
+	if candidates == nil {
+		return []conformance.CandidateSuccessor{}
+	}
+
+	return candidates
+}
+
 // block makes the `decision` block (design D7); the title is redacted.
 func (r *redactor) block(spec *blockSpec) *conformance.FindingDecision {
 	out := &conformance.FindingDecision{
 		ID: spec.ID, Path: spec.Path, Successors: sortedUnique(spec.Successors), Predecessors: sortedUnique(spec.Predecessors),
 		Governs: sortedUnique(spec.Governs), EnforcedBy: sortedUnique(spec.EnforcedBy),
-		CandidateSuccessors: spec.Candidates,
+		CandidateSuccessors: normalizeCandidates(spec.Candidates),
 	}
 
-	if out.CandidateSuccessors == nil {
-		out.CandidateSuccessors = []conformance.CandidateSuccessor{}
-	}
-
-	if ev := spec.Evidence; ev != nil {
-		out.Path, out.Line = ev.Path, ev.Line
-		out.Status, out.StatusText = ev.Status, ev.StatusText
-		out.Title = r.title(ev.Path, ev.Line, ev.Title, outputFinding)
-	}
+	r.applyEvidence(out, spec.Evidence)
 
 	return out
 }
 
+func decisionBlockSpec(decision *Decision, candidates []conformance.CandidateSuccessor) blockSpec {
+	return blockSpec{
+		ID:           decision.Entry.ID,
+		Evidence:     decision.Presence.Decision,
+		Path:         decision.Presence.Path,
+		Successors:   neighborIDs(decision.Successors),
+		Predecessors: neighborIDs(decision.Predecessors),
+		Governs:      decision.Subjects,
+		EnforcedBy:   decision.RuleRefs(),
+		Candidates:   candidates,
+	}
+}
+
 // blockOf makes the `decision` block of a registered decision.
 func (r *redactor) blockOf(d *Decision, candidates []conformance.CandidateSuccessor) *conformance.FindingDecision {
-	return r.block(&blockSpec{
-		ID: d.Entry.ID, Evidence: d.Presence.Decision, Path: d.Presence.Path, Successors: neighborIDs(d.Successors),
-		Predecessors: neighborIDs(d.Predecessors), Governs: d.Subjects, EnforcedBy: d.RuleRefs(), Candidates: candidates,
-	})
+	spec := decisionBlockSpec(d, candidates)
+
+	return r.block(&spec)
 }
 
 func neighborIDs(list []Neighbor) []string {
@@ -187,45 +235,72 @@ type findingSpec struct {
 	Related []string
 }
 
-// buildFinding makes a finding of the plan's rule: severity and owner of the rule, the area, the obligation, the
-// next action of the reason, and the unknown reason when the result is `unknown`.
-func buildFinding(plan *policy.RulePlan, spec *findingSpec) conformance.Finding {
+func findingParts(plan *policy.RulePlan, spec *findingSpec) conformance.Parts {
+	return fingerprintParts(&fingerprintInput{
+		ruleID:  plan.RuleID,
+		source:  spec.Source,
+		reason:  spec.Reason,
+		targets: spec.Targets,
+	})
+}
+
+func (spec *findingSpec) relatedRefs() []conformance.RelatedRef {
 	related := make([]conformance.RelatedRef, 0, len(spec.Related))
 	for _, id := range sortedUnique(spec.Related) {
 		related = append(related, conformance.RelatedRef{Kind: relatedDecision, ID: id})
 	}
 
+	return related
+}
+
+func applyFindingOwner(finding *conformance.Finding, plan *policy.RulePlan) {
+	if plan.Owner == "" {
+		return
+	}
+
+	owner := plan.Owner
+	finding.Owner = &owner
+}
+
+func applyUnknownReason(finding *conformance.Finding, spec *findingSpec) {
+	if spec.Result != conformance.VerdictUnknown {
+		return
+	}
+
+	finding.Reason = UnknownReasonOf(spec.Reason)
+}
+
+// buildFinding makes a finding of the plan's rule: severity and owner of the rule, the area, the obligation, the
+// next action of the reason, and the unknown reason when the result is `unknown`.
+func buildFinding(plan *policy.RulePlan, spec *findingSpec) conformance.Finding {
+	parts := findingParts(plan, spec)
+
 	finding := conformance.Finding{
-		Fingerprint:      FindingFingerprint(plan.RuleID, spec.Source, spec.Targets, spec.Reason),
-		RuleID:           plan.RuleID,
-		Severity:         plan.Severity,
-		Kind:             conformance.FindingKind(findingKindPrefix + spec.Reason),
-		Message:          spec.Message,
-		Source:           conformance.Endpoint{ArchitectureID: spec.Source},
-		Target:           conformance.Endpoint{ArchitectureID: joinTargets(spec.Targets)},
-		EvidencePath:     []conformance.EvidenceStep{},
-		RelatedLocations: []conformance.Location{},
-		Location:         spec.Location,
-		NextAction:       NextActionOf(spec.Reason),
-		ObligationID:     plan.Predicate.Decisions,
-		Subject:          spec.Subject,
-		Result:           spec.Result,
-		Expected:         spec.Expected,
-		Observed:         spec.Observed,
-		ProviderLimits:   conformance.ProviderLimits{Families: []conformance.FamilyLimit{}},
-		Area:             conformance.AreaADRGovernance,
-		Related:          related,
-		Decision:         spec.Decision,
+		Fingerprint:        conformance.Fingerprint(parts),
+		LegacyFingerprints: []string{conformance.LegacyFingerprint(parts)},
+		RuleID:             plan.RuleID,
+		Severity:           plan.Severity,
+		Kind:               conformance.FindingKind(findingKindPrefix + spec.Reason),
+		Message:            spec.Message,
+		Source:             conformance.Endpoint{ArchitectureID: spec.Source},
+		Target:             conformance.Endpoint{ArchitectureID: parts.TargetArchitectureID},
+		EvidencePath:       []conformance.EvidenceStep{},
+		RelatedLocations:   []conformance.Location{},
+		Location:           spec.Location,
+		NextAction:         NextActionOf(spec.Reason),
+		ObligationID:       plan.Predicate.Decisions,
+		Subject:            spec.Subject,
+		Result:             spec.Result,
+		Expected:           spec.Expected,
+		Observed:           spec.Observed,
+		ProviderLimits:     conformance.ProviderLimits{Families: []conformance.FamilyLimit{}},
+		Area:               conformance.AreaADRGovernance,
+		Related:            spec.relatedRefs(),
+		Decision:           spec.Decision,
 	}
 
-	if plan.Owner != "" {
-		owner := plan.Owner
-		finding.Owner = &owner
-	}
-
-	if spec.Result == conformance.VerdictUnknown {
-		finding.Reason = UnknownReasonOf(spec.Reason)
-	}
+	applyFindingOwner(&finding, plan)
+	applyUnknownReason(&finding, spec)
 
 	return finding
 }

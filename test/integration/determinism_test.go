@@ -35,51 +35,59 @@ func commerceDeterminismRun(t *testing.T, id string, now time.Time) *conformance
 	})
 }
 
-func TestResultsOfTheRecordingsAreDeterministicAndValid(t *testing.T) { // OUT-06, INT-03
+func assertResultValidAndDigested(t *testing.T, run *conformance.Run) {
+	t.Helper()
+
+	digest, err := conformance.ResultDigest(run)
+	if err != nil || digest != run.Summary.ResultDigest {
+		t.Errorf("the digest of the run is %q (%v), results.json says %q", digest, err, run.Summary.ResultDigest)
+	}
+
+	text, err := conformance.CanonicalJSON(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if errs := conformance.ValidateResultJSON(text); len(errs) > 0 {
+		t.Errorf("results.json does not validate against the 1.1 schema: %v", errs)
+	}
+}
+
+func assertRecordingDeterminism(t *testing.T, runner func(*testing.T, string, time.Time) *conformance.Run) {
+	t.Helper()
+
 	first := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	second := time.Date(2027, 3, 4, 5, 6, 7, 0, time.UTC)
 
-	for name, run := range map[string]func(*testing.T, string, time.Time) *conformance.Run{"commerce": commerceDeterminismRun, "infra": infraDeterminismRun} {
+	a := runner(t, "20260601T120000Z-aaaaaaaa", first)
+	b := runner(t, "20270304T050607Z-bbbbbbbb", second)
+
+	if a.Run.ID == b.Run.ID || a.Run.StartedAt == b.Run.StartedAt {
+		t.Fatalf("the volatile fields must differ: %+v %+v", a.Run, b.Run)
+	}
+
+	if a.Summary.ResultDigest == "" || a.Summary.ResultDigest != b.Summary.ResultDigest {
+		t.Errorf("resultDigest %q and %q", a.Summary.ResultDigest, b.Summary.ResultDigest)
+	}
+
+	if stable(t, a) != stable(t, b) {
+		t.Error("the canonical JSON differs after the volatile fields are removed")
+	}
+
+	assertResultValidAndDigested(t, a)
+	assertCounters(t, a)
+}
+
+func TestResultsOfTheRecordingsAreDeterministicAndValid(t *testing.T) { // OUT-06, INT-03
+	for name, runner := range map[string]func(*testing.T, string, time.Time) *conformance.Run{"commerce": commerceDeterminismRun, "infra": infraDeterminismRun} {
 		t.Run(name, func(t *testing.T) {
-			a := run(t, "20260601T120000Z-aaaaaaaa", first)
-			b := run(t, "20270304T050607Z-bbbbbbbb", second)
-
-			if a.Run.ID == b.Run.ID || a.Run.StartedAt == b.Run.StartedAt {
-				t.Fatalf("the volatile fields must differ: %+v %+v", a.Run, b.Run)
-			}
-
-			if a.Summary.ResultDigest == "" || a.Summary.ResultDigest != b.Summary.ResultDigest {
-				t.Errorf("resultDigest %q and %q", a.Summary.ResultDigest, b.Summary.ResultDigest)
-			}
-
-			if stable(t, a) != stable(t, b) {
-				t.Error("the canonical JSON differs after the volatile fields are removed")
-			}
-
-			digest, err := conformance.ResultDigest(a)
-			if err != nil || digest != a.Summary.ResultDigest {
-				t.Errorf("the digest of the run is %q (%v), results.json says %q", digest, err, a.Summary.ResultDigest)
-			}
-
-			text, err := conformance.CanonicalJSON(a)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if errs := conformance.ValidateResultJSON(text); len(errs) > 0 {
-				t.Errorf("results.json does not validate against the 1.1 schema: %v", errs)
-			}
-
-			assertCounters(t, a)
+			assertRecordingDeterminism(t, runner)
 		})
 	}
 }
 
-// assertCounters checks the observability counters against the facts that the run itself shows (A01).
-func assertCounters(t *testing.T, run *conformance.Run) {
+func unmappedDiagnosticEdges(t *testing.T, run *conformance.Run) int {
 	t.Helper()
-
-	obs := run.Observability
 
 	unmapped := 0
 
@@ -88,15 +96,56 @@ func assertCounters(t *testing.T, run *conformance.Run) {
 			continue
 		}
 
-		if m := unmappedCount.FindStringSubmatch(run.Diagnostics[i].Message); m != nil {
-			n, err := strconv.Atoi(m[1])
-			if err != nil {
-				t.Fatal(err)
-			}
+		unmapped += parseUnmappedEdgeCount(t, run.Diagnostics[i].Message)
+	}
 
-			unmapped += n
+	return unmapped
+}
+
+func parseUnmappedEdgeCount(t *testing.T, msg string) int {
+	t.Helper()
+
+	m := unmappedCount.FindStringSubmatch(msg)
+	if m == nil {
+		return 0
+	}
+
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return n
+}
+
+func assertValidFactCounters(t *testing.T, obs *conformance.Observability) {
+	t.Helper()
+
+	if obs.NormalizedFacts == 0 || obs.NormalizedFacts > obs.IngestedFacts {
+		t.Errorf("counters = %+v", *obs)
+	}
+
+	if obs.IngestedFacts < obs.UnsupportedFacts || obs.StageFailures != 0 {
+		t.Errorf("counters = %+v", *obs)
+	}
+}
+
+func assertUnconfiguredSecondaryAreas(t *testing.T, run *conformance.Run) {
+	t.Helper()
+
+	for _, area := range conformance.AreaOrder()[1:] {
+		if v := run.Areas.Get(area).Verdict; v != conformance.AreaNotConfigured {
+			t.Errorf("area %s = %s, want not-configured", area, v)
 		}
 	}
+}
+
+// assertCounters checks the observability counters against the facts that the run itself shows (A01).
+func assertCounters(t *testing.T, run *conformance.Run) {
+	t.Helper()
+
+	obs := run.Observability
+	unmapped := unmappedDiagnosticEdges(t, run)
 
 	if obs.UnsupportedFacts != unmapped || unmapped == 0 {
 		t.Errorf("unsupportedFacts = %d, the CO-OBS-016 diagnostics count %d unmapped edges", obs.UnsupportedFacts, unmapped)
@@ -106,13 +155,6 @@ func assertCounters(t *testing.T, run *conformance.Run) {
 		t.Errorf("unresolvedFacts = %d, below the skipped facts %+v", obs.UnresolvedFacts, run.Coverage.Skipped)
 	}
 
-	if obs.NormalizedFacts == 0 || obs.NormalizedFacts > obs.IngestedFacts || obs.IngestedFacts < obs.UnsupportedFacts || obs.StageFailures != 0 {
-		t.Errorf("counters = %+v", obs)
-	}
-
-	for _, area := range conformance.AreaOrder()[1:] {
-		if v := run.Areas.Get(area).Verdict; v != conformance.AreaNotConfigured {
-			t.Errorf("area %s = %s, want not-configured", area, v)
-		}
-	}
+	assertValidFactCounters(t, &obs)
+	assertUnconfiguredSecondaryAreas(t, run)
 }

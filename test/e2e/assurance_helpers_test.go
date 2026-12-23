@@ -1,11 +1,11 @@
 package e2e_test
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -257,14 +257,21 @@ metadata:
 rules:
 `
 
-// asrEffectiveRule is a `require.effectiveAccess` network rule from a CALM node to the database.
-func asrEffectiveRule(id, from, expect string, ports ...int) string {
-	text := "  - id: " + id + "\n    name: " + id + "\n    severity: error\n    require:\n      effectiveAccess:\n        dimension: network" +
-		"\n        from: {calmNodes: [" + from + "]}\n        to: {calmNodes: [shop-db]}\n        expect: " + expect + "\n"
+type asrEffectiveRuleSpec struct {
+	id     string
+	from   string
+	expect string
+	ports  []int
+}
 
-	if len(ports) > 0 {
-		list := make([]string, len(ports))
-		for i, port := range ports {
+// asrEffectiveRule is a `require.effectiveAccess` network rule from a CALM node to the database.
+func asrEffectiveRule(spec asrEffectiveRuleSpec) string {
+	text := "  - id: " + spec.id + "\n    name: " + spec.id + "\n    severity: error\n    require:\n      effectiveAccess:\n        dimension: network" +
+		"\n        from: {calmNodes: [" + spec.from + "]}\n        to: {calmNodes: [shop-db]}\n        expect: " + spec.expect + "\n"
+
+	if len(spec.ports) > 0 {
+		list := make([]string, len(spec.ports))
+		for i, port := range spec.ports {
 			list[i] = strconv.Itoa(port)
 		}
 
@@ -274,14 +281,20 @@ func asrEffectiveRule(id, from, expect string, ports ...int) string {
 	return text
 }
 
+type asrBundleSpec struct {
+	predicateType string
+	predicate     map[string]any
+	subjectHex    string
+}
+
 // asrBundle makes a signed sigstore bundle of one in-toto statement (the signature is not checked by anything but the
 // fake cosign, which knows the bytes).
-func asrBundle(t *testing.T, predicateType string, predicate map[string]any, subjectHex string) []byte {
+func asrBundle(t *testing.T, spec asrBundleSpec) []byte {
 	t.Helper()
 
 	payload, err := json.Marshal(map[string]any{
-		"_type": "https://in-toto.io/Statement/v1", "predicateType": predicateType, "predicate": predicate,
-		"subject": []map[string]any{{"name": "subject", "digest": map[string]string{"sha256": subjectHex}}},
+		"_type": "https://in-toto.io/Statement/v1", "predicateType": spec.predicateType, "predicate": spec.predicate,
+		"subject": []map[string]any{{"name": "subject", "digest": map[string]string{"sha256": spec.subjectHex}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -328,7 +341,7 @@ if [ "$1" = version ]; then echo 'GitVersion:    v3.0.2'; exit 0; fi
 echo "verify $*" >> '` + logPath + `'
 bundle=""
 while [ $# -gt 0 ]; do
-  if [ "$1" = "--bundle" ]; then bundle="$2"; fi
+  case "$1" in --bundle=*) bundle="${1#*=}";; esac
   shift
 done
 sum=$(sha256sum "$bundle" | cut -d' ' -f1)
@@ -392,27 +405,19 @@ func (r *asrRecord) bundle(t *testing.T) []byte {
 	t.Helper()
 
 	predicate := map[string]any{
-		"environment": cmpOrString(r.environment, "production"), "cluster": "prod-eu", "container": cmpOrString(r.container, "app"),
+		"environment": cmp.Or(r.environment, "production"), "cluster": "prod-eu", "container": cmp.Or(r.container, "app"),
 		"digest": r.digest, "time": asrNowTime.Add(-time.Hour).Format(time.RFC3339),
 		"workload": map[string]string{"namespace": "payments", "kind": "Deployment", "name": "api"},
 	}
 	subject := strings.TrimPrefix(r.digest, "sha256:")
 
 	if strings.HasPrefix(r.path, "observed-") {
-		return asrBundle(t, "https://concordia.io/evidence/workload-observation/v1", predicate, subject)
+		return asrBundle(t, asrBundleSpec{predicateType: "https://concordia.io/evidence/workload-observation/v1", predicate: predicate, subjectHex: subject})
 	}
 
-	predicate["outcome"], predicate["deployer"] = cmpOrString(r.outcome, "succeeded"), "ci"
+	predicate["outcome"], predicate["deployer"] = cmp.Or(r.outcome, "succeeded"), "ci"
 
-	return asrBundle(t, "https://concordia.io/evidence/deployment-record/v1", predicate, subject)
-}
-
-func cmpOrString(value, fallback string) string {
-	if value != "" {
-		return value
-	}
-
-	return fallback
+	return asrBundle(t, asrBundleSpec{predicateType: "https://concordia.io/evidence/deployment-record/v1", predicate: predicate, subjectHex: subject})
 }
 
 // asrWorld is one scenario: the files that the world adds to the infra fixture, and the evidence that it signs.
@@ -477,9 +482,10 @@ func asrExclusive(fn func()) {
 // asrRepo is the repository of a world with the environment of the CLI.
 type asrRepo struct {
 	*repo
-	world  *asrWorld
-	cosign asrCosign
-	env    []string
+	world    *asrWorld
+	cosign   asrCosign
+	revision string
+	env      []string
 }
 
 // build copies the infra fixture, commits the workspace, signs the evidence below build/ (ignored by git, so that the
@@ -498,9 +504,9 @@ func (w *asrWorld) build() *asrRepo {
 		files["policies/world.policy.yaml"] = strings.Replace(asrPolicyHead, "%ID%", "world", 1) + strings.Join(w.rules, "")
 	}
 
-	app := cmpOrString(w.image, asrRepository+"@"+asrDigestA)
+	app := cmp.Or(w.image, asrRepository+"@"+asrDigestA)
 	rendered := strings.Replace(asrPaymentsDeployment, "%APP%", app, 1)
-	files["assurance-render/production/payments.yaml"] = strings.Replace(rendered, "%SIDECAR%", cmpOrString(w.sidecar, asrSidecarTag), 1)
+	files["assurance-render/production/payments.yaml"] = strings.Replace(rendered, "%SIDECAR%", cmp.Or(w.sidecar, asrSidecarTag), 1)
 
 	if w.withShop {
 		files["assurance-render/production/shop.yaml"] = asrShopManifests
@@ -518,7 +524,7 @@ func (w *asrWorld) build() *asrRepo {
 		files[rel] = text
 	}
 
-	r := newDeploymentRepo(t, w.project(), "assurance", files)
+	r := newDeploymentRepo(t, deploymentRepoSpec{project: w.project(), dirName: "assurance", files: files})
 	out := &asrRepo{repo: r, world: w}
 	out.sign()
 	out.env = []string{"CONCORDIA_NOW=" + asrNow, "COSIGN=" + out.cosign.path}
@@ -539,7 +545,7 @@ func (w *asrWorld) project() string {
 
 // workspace is the workspace file.
 func (w *asrWorld) workspace() string {
-	claims := cmpOrString(w.producerClaims, "build-provenance, deployment-record, workload-observation, check-result, measurement")
+	claims := cmp.Or(w.producerClaims, "build-provenance, deployment-record, workload-observation, check-result, measurement")
 
 	text := strings.NewReplacer("%PROJECT%", w.project(), "%ENFORCEMENT%", w.enforcement).Replace(asrWorkspaceHead)
 	if w.noAssurance {
@@ -548,7 +554,7 @@ func (w *asrWorld) workspace() string {
 
 	text += "assurance:\n  producers:\n    - id: ci\n      claims: [" + claims + "]\n" +
 		"      authentication: {method: cosign-keyless, issuer: \"https://issuer.example\", identity: ci@example}\n"
-	text += "  rendering:\n    sources:\n" + cmpOrString(w.rendering, "      - {environment: production, tool: plain, path: assurance-render/production}\n")
+	text += "  rendering:\n    sources:\n" + cmp.Or(w.rendering, "      - {environment: production, tool: plain, path: assurance-render/production}\n")
 	text += "  provenance:\n    statements: [\"build/attestations/*.json\"]\n    builders: [\"" + asrBuilder + "\"]\n    sourceRepositories: [shop]\n"
 	text += "  records:\n    maxAgeDays: 7\n    deployments: [\"build/records/deploy-*.json\"]\n    observations: [\"build/records/observed-*.json\"]\n"
 	text += "  verification:\n    results: [\"build/results/*.json\"]\n    maxAgeDays: 14\n" + w.verification
@@ -566,12 +572,12 @@ func (w *asrWorld) workspace() string {
 
 // sign writes the evidence files below build/ and the fake cosign that accepts them.
 func (r *asrRepo) sign() {
-	revision := r.head()
+	r.revision = r.head()
 
 	signed := r.signAttestations()
 	signed = append(signed, r.signRecords()...)
-	signed = append(signed, r.signResults(revision)...)
-	signed = append(signed, r.signMeasurements(revision)...)
+	signed = append(signed, r.signResults()...)
+	signed = append(signed, r.signMeasurements()...)
 
 	r.cosign = asrFakeCosign(r.t, signed)
 }
@@ -588,21 +594,18 @@ func (r *asrRepo) signAttestations() [][]byte {
 
 		r.write("build/attestations/"+name, string(data))
 
-		if asrAttestationIsSigned(r.world.unsigned, name) {
-			signed = append(signed, data)
+		if slices.Contains(r.world.unsigned, name) {
+			continue
 		}
+
+		if name == asrModified || name == asrMalformed {
+			continue
+		}
+
+		signed = append(signed, data)
 	}
 
 	return signed
-}
-
-// asrAttestationIsSigned tells whether the fake cosign accepts the named statement.
-func asrAttestationIsSigned(unsigned []string, name string) bool {
-	if slices.Contains(unsigned, name) {
-		return false
-	}
-
-	return name != asrModified && name != asrMalformed
 }
 
 // signRecords writes the deployment and observation records and returns their bundles.
@@ -620,18 +623,18 @@ func (r *asrRepo) signRecords() [][]byte {
 }
 
 // signResults writes the check results and returns the bundles that the fake cosign accepts.
-func (r *asrRepo) signResults(revision string) [][]byte {
+func (r *asrRepo) signResults() [][]byte {
 	var signed [][]byte
 
 	for _, result := range r.world.results {
 		predicate := map[string]any{
-			"check": cmpOrString(result.check, "unit-tests"), "outcome": cmpOrString(result.outcome, "passed"),
-			"revision": cmpOrString(result.revision, revision), "environment": cmpOrString(result.environment, "production"),
+			"check": cmp.Or(result.check, "unit-tests"), "outcome": cmp.Or(result.outcome, "passed"),
+			"revision": cmp.Or(result.revision, r.revision), "environment": cmp.Or(result.environment, "production"),
 			"evaluator": map[string]string{"name": "go-test", "version": "1.0.0"},
 			"time":      asrNowTime.Add(-time.Hour).Format(time.RFC3339), "covers": []string{"api-service"},
 		}
 
-		data := asrBundle(r.t, "https://concordia.io/evidence/check-result/v1", predicate, strings.Repeat("c", 64))
+		data := asrBundle(r.t, asrBundleSpec{predicateType: "https://concordia.io/evidence/check-result/v1", predicate: predicate, subjectHex: strings.Repeat("c", 64)})
 		r.write("build/results/"+result.file, string(data))
 
 		if !result.untrusted {
@@ -643,21 +646,21 @@ func (r *asrRepo) signResults(revision string) [][]byte {
 }
 
 // signMeasurements writes the quality measurements and returns the bundles that the fake cosign accepts.
-func (r *asrRepo) signMeasurements(revision string) [][]byte {
+func (r *asrRepo) signMeasurements() [][]byte {
 	var signed [][]byte
 
 	for _, m := range r.world.measurements {
 		predicate := map[string]any{
 			"scenario": m.scenario, "metric": "failover-seconds", "value": m.value, "unit": "s", "threshold": 30, "comparison": "lte",
 			"testConditions": map[string]any{"load": "steady", "replicas": 2},
-			"revision":       cmpOrString(m.revision, revision), "environment": cmpOrString(m.environment, "production"),
-			"evaluator": map[string]string{"name": "chaos-runner", "version": "2.1.0"}, "outcome": cmpOrString(m.outcome, "passed"),
+			"revision":       cmp.Or(m.revision, r.revision), "environment": cmp.Or(m.environment, "production"),
+			"evaluator": map[string]string{"name": "chaos-runner", "version": "2.1.0"}, "outcome": cmp.Or(m.outcome, "passed"),
 			"window": map[string]string{
 				"start": asrNowTime.Add(-3 * time.Hour).Format(time.RFC3339), "end": asrNowTime.Add(-2 * time.Hour).Format(time.RFC3339),
 			},
 		}
 
-		data := asrBundle(r.t, "https://concordia.io/evidence/measurement/v1", predicate, strings.Repeat("d", 64))
+		data := asrBundle(r.t, asrBundleSpec{predicateType: "https://concordia.io/evidence/measurement/v1", predicate: predicate, subjectHex: strings.Repeat("d", 64)})
 		r.write("build/measurements/"+m.file, string(data))
 
 		if !m.untrusted {
@@ -672,12 +675,7 @@ func (r *asrRepo) signMeasurements(revision string) [][]byte {
 func (r *asrRepo) head() string {
 	r.t.Helper()
 
-	res, err := runGit(r.t, r.dir, "rev-parse", "HEAD")
-	if err != nil {
-		r.t.Fatal(err)
-	}
-
-	return strings.TrimSpace(res)
+	return strings.TrimSpace(r.gitOut("rev-parse", "HEAD"))
 }
 
 // asrTimeout is the time of one command of an assurance test: many checks run side by side on one CBM.
@@ -792,8 +790,12 @@ func (j jv) at(path ...string) jv {
 		case map[string]any:
 			cur = node[step]
 		case []any:
-			i, ok := asrListIndex(step, len(node))
-			if !ok {
+			i, err := strconv.Atoi(step)
+			if err != nil {
+				return jv{}
+			}
+
+			if i < 0 || i >= len(node) {
 				return jv{}
 			}
 
@@ -804,16 +806,6 @@ func (j jv) at(path ...string) jv {
 	}
 
 	return jv{v: cur}
-}
-
-// asrListIndex parses a list index step and tells whether it lies inside a list of n entries.
-func asrListIndex(step string, n int) (int, bool) {
-	var i int
-	if _, err := fmt.Sscanf(step, "%d", &i); err != nil {
-		return 0, false
-	}
-
-	return i, i >= 0 && i < n
 }
 
 func (j jv) present() bool { return j.v != nil }
@@ -873,25 +865,9 @@ func (j jv) obligations() []jv { return j.at("obligations").list() }
 // hasDiagnostic says whether the results carry the diagnostic code.
 func (j jv) hasDiagnostic(code string) bool { return j.at("diagnostics").where("code", code).present() }
 
-// runGit runs git in dir and gives stdout.
-func runGit(t *testing.T, dir string, args ...string) (string, error) {
-	t.Helper()
-
-	res, err := procexec.Run(t.Context(), "git", args, procexec.Options{Dir: dir, Timeout: gitTimeout})
-	if err != nil {
-		return "", err
-	}
-
-	if res.Code != 0 {
-		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), res.Stderr)
-	}
-
-	return res.Stdout, nil
-}
-
-// pathWithout gives a PATH that holds git and CBM but not the named program: a directory of links to the tools that a
+// pathWithoutCosign gives a PATH that holds git and CBM but not cosign: a directory of links to the tools that a
 // run needs.
-func pathWithout(t *testing.T, program string) string {
+func pathWithoutCosign(t *testing.T) string {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -907,20 +883,25 @@ func pathWithout(t *testing.T, program string) string {
 		}
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, program)); err == nil {
-		t.Fatalf("%s is a tool that the run needs", program)
+	if _, err := os.Stat(filepath.Join(dir, "cosign")); err == nil {
+		t.Fatal("cosign is a tool that the run needs")
 	}
 
 	return dir
 }
 
+type asrFixtureCopy struct {
+	src  string
+	dest string
+}
+
 // asrFixtureFiles reads a fixture directory into workspace files below dest.
-func asrFixtureFiles(t *testing.T, src, dest string) map[string]string {
+func asrFixtureFiles(t *testing.T, spec asrFixtureCopy) map[string]string {
 	t.Helper()
 
 	out := map[string]string{}
 
-	err := filepath.WalkDir(src, func(path string, entry os.DirEntry, err error) error {
+	err := filepath.WalkDir(spec.src, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
 		}
@@ -930,12 +911,12 @@ func asrFixtureFiles(t *testing.T, src, dest string) map[string]string {
 			return err
 		}
 
-		rel, err := filepath.Rel(src, path)
+		rel, err := filepath.Rel(spec.src, path)
 		if err != nil {
 			return err
 		}
 
-		out[dest+"/"+filepath.ToSlash(rel)] = string(data)
+		out[spec.dest+"/"+filepath.ToSlash(rel)] = string(data)
 
 		return nil
 	})
@@ -946,19 +927,33 @@ func asrFixtureFiles(t *testing.T, src, dest string) map[string]string {
 	return out
 }
 
-// asrTripwire writes a renderer that records every start and fails: the hostile content must be refused before any
-// program starts. It gives the executable and the log.
-func asrTripwire(t *testing.T, name string) (exe, log string) {
+type asrTripwireSet struct {
+	helmExe      string
+	helmLog      string
+	kustomizeExe string
+	kustomizeLog string
+}
+
+// asrRendererTripwires writes helm and kustomize tripwires that record every start and fail: hostile content must be
+// refused before any renderer starts.
+func asrRendererTripwires(t *testing.T) asrTripwireSet {
 	t.Helper()
 
-	dir := t.TempDir()
-	log = filepath.Join(dir, name+".log")
-	exe = filepath.Join(dir, name)
+	makeOne := func(name string) (exe, log string) {
+		dir := t.TempDir()
+		log = filepath.Join(dir, name+".log")
+		exe = filepath.Join(dir, name)
 
-	script := "#!/bin/sh\necho \"start $*\" >> '" + log + "'\nexit 1\n"
-	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
+		script := "#!/bin/sh\necho \"start $*\" >> '" + log + "'\nexit 1\n"
+		if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		return exe, log
 	}
 
-	return exe, log
+	helmExe, helmLog := makeOne("helm")
+	kustomizeExe, kustomizeLog := makeOne("kustomize")
+
+	return asrTripwireSet{helmExe: helmExe, helmLog: helmLog, kustomizeExe: kustomizeExe, kustomizeLog: kustomizeLog}
 }

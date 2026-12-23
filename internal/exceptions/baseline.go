@@ -21,10 +21,13 @@ const BaselineVersion = "1.0"
 // BaselineEntry is one finding in the baseline.
 type BaselineEntry struct {
 	Fingerprint string `json:"fingerprint"`
-	RuleID      string `json:"ruleId"`
-	Owner       string `json:"owner"`
-	Reason      string `json:"reason"`
-	CreatedAt   string `json:"createdAt"`
+	// PartialFingerprint is an optional location-free fallback key for resilient
+	// matching across provider re-index symbol shifts (D13).
+	PartialFingerprint string `json:"partialFingerprint,omitempty"`
+	RuleID             string `json:"ruleId"`
+	Owner              string `json:"owner"`
+	Reason             string `json:"reason"`
+	CreatedAt          string `json:"createdAt"`
 	// ExpiresAt is optional. The empty text means no expiry.
 	ExpiresAt string `json:"expiresAt,omitempty"`
 }
@@ -69,9 +72,20 @@ func sortBaseline(src *Baseline) Baseline {
 	return sorted
 }
 
-// baselineProblem makes a CO-EXC-001 error for the baseline file.
-func baselineProblem(uri, detail string) *diag.Error {
-	return diag.Fail(diag.EXC001, diag.Detail(detail), diag.WithSource(diag.Source{URI: uri}))
+type baselineParser struct {
+	uri string
+}
+
+type baselineEntryParser struct {
+	obj    map[string]any
+	parser baselineParser
+	where  string
+	index  int
+}
+
+// fail makes a CO-EXC-001 error for the baseline file.
+func (p baselineParser) fail(params diag.Params) *diag.Error {
+	return diag.Fail(diag.EXC001, params, diag.WithSource(diag.Source{URI: p.uri}))
 }
 
 // ParseBaselineJSON validates the JSON text of a baseline and gives the baseline
@@ -79,7 +93,7 @@ func baselineProblem(uri, detail string) *diag.Error {
 func ParseBaselineJSON(data []byte, uri string) (Baseline, error) {
 	var tree any
 	if err := json.Unmarshal(data, &tree); err != nil {
-		return Baseline{}, baselineProblem(uri, "invalid JSON: "+err.Error())
+		return Baseline{}, baselineParser{uri: uri}.fail(diag.Detail("invalid JSON: " + err.Error()))
 	}
 
 	return ParseBaseline(tree, uri)
@@ -89,36 +103,49 @@ func ParseBaselineJSON(data []byte, uri string) (Baseline, error) {
 // baseline. The uri is for the diagnostics. The findings are sorted by
 // fingerprint. Errors are CO-EXC-001 (exit code 2).
 func ParseBaseline(data any, uri string) (Baseline, error) {
+	parser := baselineParser{uri: uri}
+
 	root, isObject := data.(map[string]any)
 	if !isObject {
-		return Baseline{}, baselineProblem(uri, "not an object")
+		return Baseline{}, parser.fail(diag.Detail("not an object"))
 	}
 
 	if version, _ := root["schemaVersion"].(string); version != BaselineVersion {
-		return Baseline{}, baselineProblem(uri, `schemaVersion must be "`+BaselineVersion+`"`)
+		return Baseline{}, parser.fail(diag.Detail(`schemaVersion must be "` + BaselineVersion + `"`))
 	}
 
 	createdFrom, ok := parseCreatedFrom(root["createdFrom"])
 	if !ok {
-		return Baseline{}, baselineProblem(uri, "createdFrom must have sourceRevision, graphGeneration, policyDigest")
+		return Baseline{}, parser.fail(diag.Detail("createdFrom must have sourceRevision, graphGeneration, policyDigest"))
 	}
 
 	list, ok := root["findings"].([]any)
 	if !ok {
-		return Baseline{}, baselineProblem(uri, "findings must be an array")
+		return Baseline{}, parser.fail(diag.Detail("findings must be an array"))
 	}
 
+	findings, err := parser.parseFindings(list)
+	if err != nil {
+		return Baseline{}, err
+	}
+
+	result := Baseline{SchemaVersion: BaselineVersion, CreatedFrom: createdFrom, Findings: findings}
+
+	return sortBaseline(&result), nil
+}
+
+func (p baselineParser) parseFindings(list []any) ([]BaselineEntry, error) {
 	seen := make(map[string]struct{}, len(list))
 	findings := make([]BaselineEntry, 0, len(list))
 
 	for i, item := range list {
-		entry, err := parseBaselineEntry(item, i, uri)
+		entry, err := p.parseEntry(item, i)
 		if err != nil {
-			return Baseline{}, err
+			return nil, err
 		}
 
 		if _, dup := seen[entry.Fingerprint]; dup {
-			return Baseline{}, baselineProblem(uri, "duplicate fingerprint "+entry.Fingerprint)
+			return nil, p.fail(diag.Detail("duplicate fingerprint " + entry.Fingerprint))
 		}
 
 		seen[entry.Fingerprint] = struct{}{}
@@ -126,9 +153,7 @@ func ParseBaseline(data any, uri string) (Baseline, error) {
 		findings = append(findings, entry)
 	}
 
-	result := Baseline{SchemaVersion: BaselineVersion, CreatedFrom: createdFrom, Findings: findings}
-
-	return sortBaseline(&result), nil
+	return findings, nil
 }
 
 func parseCreatedFrom(value any) (CreatedFrom, bool) {
@@ -160,47 +185,109 @@ func parseCreatedFrom(value any) (CreatedFrom, bool) {
 	return out, true
 }
 
-func parseBaselineEntry(item any, index int, uri string) (BaselineEntry, error) {
+func (p baselineParser) parseEntry(item any, index int) (BaselineEntry, error) {
 	where := "findings/" + strconv.Itoa(index)
 
 	obj, ok := item.(map[string]any)
 	if !ok {
-		return BaselineEntry{}, baselineProblem(uri, where+" not an object")
+		return BaselineEntry{}, p.fail(diag.Detail(where + " not an object"))
 	}
 
+	entryParser := baselineEntryParser{obj: obj, parser: p, where: where, index: index}
+
+	return entryParser.parse()
+}
+
+func (p *baselineEntryParser) parse() (BaselineEntry, error) {
+	values, err := p.requiredValues()
+	if err != nil {
+		return BaselineEntry{}, err
+	}
+
+	if !fingerprintPattern.MatchString(values["fingerprint"]) {
+		return BaselineEntry{}, p.parser.fail(diag.Detail(p.where + "/fingerprint not a sha256 fingerprint"))
+	}
+
+	expires, err := p.parseExpiry()
+	if err != nil {
+		return BaselineEntry{}, err
+	}
+
+	partial, err := p.parsePartialFingerprint()
+	if err != nil {
+		return BaselineEntry{}, err
+	}
+
+	return BaselineEntry{
+		Fingerprint:        values["fingerprint"],
+		PartialFingerprint: partial,
+		RuleID:             values["ruleId"],
+		Owner:              values["owner"],
+		Reason:             values["reason"],
+		CreatedAt:          values["createdAt"],
+		ExpiresAt:          expires,
+	}, nil
+}
+
+func (p *baselineEntryParser) requiredValues() (map[string]string, error) {
 	values := make(map[string]string, len(baselineRequiredKeys))
 
 	for _, key := range baselineRequiredKeys {
-		text, isText := obj[key].(string)
+		text, isText := p.obj[key].(string)
 		if !isText || text == "" {
-			return BaselineEntry{}, baselineProblem(uri, where+"/"+key+" missing")
+			return nil, p.parser.fail(diag.Detail(p.where + "/" + key + " missing"))
 		}
 
 		values[key] = text
 	}
 
-	if !fingerprintPattern.MatchString(values["fingerprint"]) {
-		return BaselineEntry{}, baselineProblem(uri, where+"/fingerprint not a sha256 fingerprint")
+	return values, nil
+}
+
+// parseExpiry validates the optional expiry date of an entry.
+func (p *baselineEntryParser) parseExpiry() (string, error) {
+	raw, present := p.obj["expiresAt"]
+	if !present {
+		return "", nil
 	}
 
-	entry := BaselineEntry{
-		Fingerprint: values["fingerprint"],
-		RuleID:      values["ruleId"],
-		Owner:       values["owner"],
-		Reason:      values["reason"],
-		CreatedAt:   values["createdAt"],
+	expires, isText := raw.(string)
+	if !isText {
+		return "", p.parser.fail(diag.Detail(p.where + "/expiresAt must be a string"))
 	}
 
-	if raw, present := obj["expiresAt"]; present {
-		expires, isText := raw.(string)
-		if !isText {
-			return BaselineEntry{}, baselineProblem(uri, where+"/expiresAt must be a string")
-		}
-
-		entry.ExpiresAt = expires
+	if _, valid := ParseDay(expires); expires != "" && !valid {
+		return "", p.parser.fail(diag.Detail(fmt.Sprintf("entry %d: expiresAt %q is not a date", p.index, expires)))
 	}
 
-	return entry, nil
+	return expires, nil
+}
+
+func (p *baselineEntryParser) parsePartialFingerprint() (string, error) {
+	rawPartial, present := p.obj["partialFingerprint"]
+	if !present {
+		return "", nil
+	}
+
+	partial, valid := parseOptionalFingerprint(rawPartial)
+	if !valid {
+		return "", p.parser.fail(diag.Detail(p.where + "/partialFingerprint not a sha256 fingerprint"))
+	}
+
+	return partial, nil
+}
+
+func parseOptionalFingerprint(raw any) (string, bool) {
+	partial, isText := raw.(string)
+	if !isText {
+		return "", false
+	}
+
+	if partial == "" {
+		return "", true
+	}
+
+	return partial, fingerprintPattern.MatchString(partial)
 }
 
 // baselineRequiredKeys are the text keys that each baseline entry must have.
@@ -210,7 +297,7 @@ var baselineRequiredKeys = []string{"fingerprint", "ruleId", "owner", "reason", 
 func ReadBaseline(path string) (Baseline, error) {
 	data, err := os.ReadFile(path) //nolint:gosec // the caller chooses the baseline file: reading it is the function.
 	if err != nil {
-		return Baseline{}, baselineProblem(path, "cannot read: "+err.Error())
+		return Baseline{}, baselineParser{uri: path}.fail(diag.Detail("cannot read: " + err.Error()))
 	}
 
 	return ParseBaselineJSON(data, path)

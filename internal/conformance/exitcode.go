@@ -8,23 +8,6 @@ import (
 	"github.com/inclaro/concordia/internal/policy"
 )
 
-// verdictOrder lists the verdicts from the worst to the best.
-var verdictOrder = []RuleVerdict{VerdictError, VerdictViolation, VerdictUnknown, VerdictPass, VerdictNotApplicable}
-
-// WorstVerdict gives the worst verdict, in the order error, violation, unknown,
-// pass, not-applicable. It gives `not-applicable` for an empty list.
-func WorstVerdict(verdicts []RuleVerdict) RuleVerdict {
-	best := len(verdictOrder) - 1
-
-	for _, v := range verdicts {
-		if i := slices.Index(verdictOrder, v); i >= 0 {
-			best = min(best, i)
-		}
-	}
-
-	return verdictOrder[best]
-}
-
 func severityRank(severity string) int {
 	switch severity {
 	case string(diag.SeverityError):
@@ -118,20 +101,28 @@ func Summarize(rules []RuleResult, findings []Finding, failOn diag.Severity, unk
 		}
 	}
 
-	byDisposition := func(d exceptions.Disposition) int {
-		return len(slices.DeleteFunc(slices.Clone(findings), func(f Finding) bool { return f.Disposition != d }))
-	}
-
 	return RunSummary{
 		Verdict:       WorstVerdict(verdicts),
 		ExitCode:      ComputeExitCode(rules, findings, failOn),
 		FailOn:        failOn,
 		UnknownPolicy: unknownPolicy,
-		Active:        byDisposition(exceptions.DispositionActive),
-		Baselined:     byDisposition(exceptions.DispositionBaselined),
-		Waived:        byDisposition(exceptions.DispositionWaived),
-		ExpiredWaiver: byDisposition(exceptions.DispositionExpiredWaiver),
+		Active:        countDisposition(findings, exceptions.DispositionActive),
+		Baselined:     countDisposition(findings, exceptions.DispositionBaselined),
+		Waived:        countDisposition(findings, exceptions.DispositionWaived),
+		ExpiredWaiver: countDisposition(findings, exceptions.DispositionExpiredWaiver),
 		UnknownRules:  counts.Unknown,
 		Rules:         counts,
 	}
+}
+
+func countDisposition(findings []Finding, disposition exceptions.Disposition) int {
+	count := 0
+
+	for i := range findings {
+		if findings[i].Disposition == disposition {
+			count++
+		}
+	}
+
+	return count
 }

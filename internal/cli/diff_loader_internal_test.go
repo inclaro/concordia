@@ -2,12 +2,14 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/testutil"
 	"github.com/inclaro/concordia/internal/workspace"
@@ -198,4 +200,86 @@ func wantUnmapped(t *testing.T, name string, wsp *workspace.Workspace) {
 	if err == nil || !strings.Contains(err.Error(), "has no entry in architecture.urlMapping") {
 		t.Errorf("%s entry: err = %v, want the URL unmapped", name, err)
 	}
+}
+
+func TestDiffBundleWorkspaceRefusesOutsidePath(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	testutil.WriteTree(t, root, map[string]string{
+		"victim/concordia.yaml":     "observation: {projects: [{name: demo, root: .}]}\narchitecture: {source: a.calm.json}\n",
+		"bundle/inputs/placeholder": "",
+		"bundle/results.json":       `{"inputs":{"workspace":{"path":"../../victim/concordia.yaml"}}}`,
+	})
+
+	data, err := os.ReadFile(filepath.Join(root, "bundle", "results.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var run conformance.Run
+	if err := json.Unmarshal(data, &run); err != nil {
+		t.Fatal(err)
+	}
+
+	loader := &diffLoader{app: &Context{}}
+
+	_, err = loader.bundleWorkspace(&run, filepath.Join(root, "bundle", "inputs"))
+	if err == nil || !strings.Contains(err.Error(), "CO-REP-006") {
+		t.Fatalf("outside workspace: %v, want CO-REP-006", err)
+	}
+}
+
+func TestDiffBundleModelConfinesSource(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		source func(string) string
+		name   string
+	}{
+		{name: "relative outside", source: func(string) string { return "../host.calm.json" }},
+		{name: "absolute outside", source: func(root string) string { return filepath.Join(root, "host.calm.json") }},
+		{name: "inside", source: func(string) string { return "a.calm.json" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			source := tc.source(root)
+
+			modelText := diffTrustFiles["architecture/a.calm.json"]
+			testutil.WriteTree(t, root, map[string]string{
+				"host.calm.json":        modelText,
+				"inputs/a.calm.json":    modelText,
+				"inputs/concordia.yaml": "observation: {projects: [{name: demo, root: .}]}\narchitecture:\n  source: " + strconv.Quote(source) + "\ntrust:\n  classifications: [public, internal, restricted]\n",
+			})
+
+			wsp, err := workspace.Load(filepath.Join(root, "inputs", "concordia.yaml"), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			wantBundleSource(t, wsp, tc.name != "inside")
+		})
+	}
+}
+
+func wantBundleSource(t *testing.T, wsp *workspace.Workspace, refused bool) {
+	t.Helper()
+
+	model, err := bundleModel(t.Context(), wsp)
+	if refused {
+		if err == nil || !strings.Contains(err.Error(), "CO-REP-006") {
+			t.Fatalf("source %q: %v, want CO-REP-006", wsp.Architecture.Source, err)
+		}
+
+		return
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantRestricted(t, "bundle", model)
 }

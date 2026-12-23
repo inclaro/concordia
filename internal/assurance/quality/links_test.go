@@ -85,15 +85,20 @@ func TestResolveLinksDecisionStates(t *testing.T) {
 		want  linkOutcome
 	}{
 		{quality.DecisionActive, linkOutcome{
-			status: quality.LinkActive, state: quality.DecisionActive, isActive: true}},
+			status: quality.LinkActive, state: quality.DecisionActive, isActive: true,
+		}},
 		{quality.DecisionSuperseded, linkOutcome{
-			status: quality.LinkNotActive, state: quality.DecisionSuperseded, review: true}},
+			status: quality.LinkNotActive, state: quality.DecisionSuperseded, review: true,
+		}},
 		{quality.DecisionInactive, linkOutcome{
-			status: quality.LinkNotActive, state: quality.DecisionInactive, review: true}},
+			status: quality.LinkNotActive, state: quality.DecisionInactive, review: true,
+		}},
 		{quality.DecisionAmbiguous, linkOutcome{
-			status: quality.LinkUnknown, state: quality.DecisionAmbiguous, detail: "ambiguous"}},
+			status: quality.LinkUnknown, state: quality.DecisionAmbiguous, detail: "ambiguous",
+		}},
 		{quality.DecisionUnknown, linkOutcome{
-			status: quality.LinkUnknown, state: quality.DecisionUnknown, detail: "unknown"}},
+			status: quality.LinkUnknown, state: quality.DecisionUnknown, detail: "unknown",
+		}},
 	}
 
 	for _, tt := range tests {
@@ -173,4 +178,19 @@ func TestMalformedADRIdentifierIsInvalidWhetherOrNotGovernanceIsEvaluated(t *tes
 
 	expectLoaded(t, "code", errs[0].Diagnostic.Code, diag.QUA001)
 	expectLoaded(t, "exit code", errs[0].ExitCode, diag.InvalidInput)
+}
+
+func TestResolveLinksCanonicalCollisionIsDeterministic(t *testing.T) {
+	t.Parallel()
+
+	for range 20 {
+		links := resolveFixtureLinks(t, "valid.yaml", map[string]quality.DecisionState{
+			"ADR-0007": quality.DecisionActive, "ADR-7": quality.DecisionInactive,
+		})
+		for _, link := range links {
+			if link.State != quality.DecisionInactive {
+				t.Fatalf("link = %+v", link)
+			}
+		}
+	}
 }

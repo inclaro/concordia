@@ -9,6 +9,7 @@ import (
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 var (
@@ -17,7 +18,7 @@ var (
 	allObs    = []*observation.ObservedNode{inv, store, contract, notify, ledgerAPI, helper}
 )
 
-func evaluateOne(t *testing.T, s *scenario) (*conformance.RuleResult, []conformance.Finding) {
+func evaluateOne(t *testing.T, s *scenario) (resultRule *conformance.RuleResult, resultFindings []conformance.Finding) {
 	t.Helper()
 
 	if s.observed == nil {
@@ -55,7 +56,7 @@ func wantPass(t *testing.T, r *conformance.RuleResult, findings []conformance.Fi
 }
 
 func edgePlan(family policy.PredicateFamily, edit func(*policy.RulePlan)) policy.RulePlan {
-	return plan(policy.Predicate{Family: family}, edit)
+	return testutil.PolicyRulePlan(policy.Predicate{Family: family}, edit)
 }
 
 func TestAllowOnlyFlagsADependencyOutsideTheTargets(t *testing.T) {
@@ -135,7 +136,7 @@ func TestIndependentIsNotApplicableWithOneSubject(t *testing.T) {
 }
 
 func publicAPIPlan(explicitTargets []string) policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyPublicAPIOnly, APISourceRoots: []string{"packages/fulfillment-contract/**"}},
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyPublicAPIOnly, APISourceRoots: []string{"packages/fulfillment-contract/**"}},
 		func(p *policy.RulePlan) {
 			p.Subjects = []string{"billing"}
 			p.Targets = explicitTargets
@@ -175,7 +176,7 @@ func TestPublicAPIOnlyIsNotApplicableWhenTheTargetSelectsNothing(t *testing.T) {
 }
 
 func ownershipPlan() policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyOwnership}, func(p *policy.RulePlan) {
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyOwnership}, func(p *policy.RulePlan) {
 		p.Subjects = []string{"fulfillment"}
 		p.Targets = []string{"billing"}
 		p.Traversal.Direction = "inbound"
@@ -206,7 +207,7 @@ func budgetPlan(measure string, maxFindings int, edit func(*policy.RulePlan)) po
 		predicate.CollapseBy = policy.CollapseByArchitectureBinding
 	}
 
-	return plan(predicate, func(p *policy.RulePlan) {
+	return testutil.PolicyRulePlan(predicate, func(p *policy.RulePlan) {
 		p.Subjects = []string{"billing"}
 		if measure == policy.BudgetForbiddenEdges {
 			p.Targets = []string{"fulfillment"}
@@ -220,8 +221,8 @@ func budgetPlan(measure string, maxFindings int, edit func(*policy.RulePlan)) po
 
 func twoForbiddenEdges() []*observation.EvidenceEdge {
 	return []*observation.EvidenceEdge{
-		edgeOf(inv, store, observation.KindImports, observation.ConfidenceSyntactic, 3),
-		edgeOf(inv, notify, observation.KindImports, observation.ConfidenceSyntactic, 4),
+		edgeOf(inv, store, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 3}),
+		edgeOf(inv, notify, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 4}),
 	}
 }
 
@@ -265,7 +266,7 @@ func TestBudgetOfCyclesIsExceeded(t *testing.T) {
 }
 
 func requireEdgePlan() policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyRequireEdge}, func(p *policy.RulePlan) {
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyRequireEdge}, func(p *policy.RulePlan) {
 		p.Subjects = []string{"billing"}
 		p.Targets = []string{"fulfillment"}
 		p.Traversal.EdgeKinds = []observation.CanonicalEdgeKind{observation.KindImports}
@@ -307,7 +308,7 @@ func TestRequireEdgeIsUnknownWithoutCoverage(t *testing.T) {
 }
 
 func requireEntityPlan(labels []string, pattern string) policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyRequireEntity, EntityLabels: labels, NamePattern: pattern},
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyRequireEntity, EntityLabels: labels, NamePattern: pattern},
 		func(p *policy.RulePlan) {
 			p.Subjects = []string{"billing"}
 			p.Traversal.EdgeKinds = []observation.CanonicalEdgeKind{}
@@ -336,7 +337,7 @@ func TestRequireEntityReportsAMissingLabelAndAMissingName(t *testing.T) {
 }
 
 func denyPathPlan(maxDepth int) policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyDenyPath}, func(p *policy.RulePlan) {
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyDenyPath}, func(p *policy.RulePlan) {
 		p.Subjects = []string{"billing"}
 		p.Targets = []string{"fulfillment"}
 		p.Traversal.MaximumDepth = maxDepth
@@ -346,7 +347,7 @@ func denyPathPlan(maxDepth int) policy.RulePlan {
 func TestDenyPathFindsATransitivePathThroughAnUnboundNode(t *testing.T) {
 	t.Parallel()
 
-	edges := []*observation.EvidenceEdge{edge(inv, helper), edgeOf(helper, store, observation.KindImports, observation.ConfidenceSyntactic, 8)}
+	edges := []*observation.EvidenceEdge{edge(inv, helper), edgeOf(helper, store, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 8})}
 
 	r, findings := evaluateOne(t, &scenario{edges: edges, plans: []policy.RulePlan{denyPathPlan(2)}})
 	f := wantViolation(t, r, findings, conformance.KindForbiddenPath)
@@ -367,7 +368,7 @@ func TestDenyPathFindsATransitivePathThroughAnUnboundNode(t *testing.T) {
 func TestDenyPathPassesWhenThePathIsLongerThanTheMaximumDepth(t *testing.T) {
 	t.Parallel()
 
-	edges := []*observation.EvidenceEdge{edge(inv, helper), edgeOf(helper, store, observation.KindImports, observation.ConfidenceSyntactic, 8)}
+	edges := []*observation.EvidenceEdge{edge(inv, helper), edgeOf(helper, store, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 8})}
 
 	r, findings := evaluateOne(t, &scenario{edges: edges, plans: []policy.RulePlan{denyPathPlan(1)}})
 	wantPass(t, r, findings)
@@ -377,7 +378,7 @@ func TestDenyPathCountsASubThresholdPath(t *testing.T) {
 	t.Parallel()
 
 	edges := []*observation.EvidenceEdge{
-		edge(inv, helper), edgeOf(helper, store, observation.KindImports, observation.ConfidenceHeuristic, 8),
+		edge(inv, helper), edgeOf(helper, store, edgeSpec{observation.KindImports, observation.ConfidenceHeuristic, 8}),
 	}
 
 	r, findings := evaluateOne(t, &scenario{edges: edges, plans: []policy.RulePlan{denyPathPlan(2)}})
@@ -387,6 +388,20 @@ func TestDenyPathCountsASubThresholdPath(t *testing.T) {
 
 	if r.Coverage.SubThresholdEvidence != 1 || !slices.Contains(reasonCodes(r), "CO-CON-023") {
 		t.Fatalf("verdict %s findings %d coverage %+v", r.Verdict, len(findings), r.Coverage)
+	}
+}
+
+func TestPrunedExternalHomonymEdgeDoesNotTriggerSubThresholdOrViolation(t *testing.T) {
+	t.Parallel()
+
+	pruned := edgeOf(inv, store, edgeSpec{observation.KindImports, observation.ConfidenceHeuristic, 10})
+	pruned.Properties = map[string]string{observation.PropertyPruned: "external-java-package-homonym"}
+
+	r, findings := evaluateOne(t, &scenario{edges: []*observation.EvidenceEdge{pruned}, plans: []policy.RulePlan{denyPathPlan(2)}})
+	wantPass(t, r, findings)
+
+	if r.Coverage.SubThresholdEvidence != 0 || slices.Contains(reasonCodes(r), "CO-CON-023") {
+		t.Fatalf("pruned edge should not trigger sub-threshold unknown; verdict=%s reasons=%v coverage=%+v", r.Verdict, reasonCodes(r), r.Coverage)
 	}
 }
 
@@ -423,7 +438,7 @@ func TestAggregationFileGroupsEdgesFromOneFile(t *testing.T) {
 func TestAggregationArchitecturePairGroupsAllEdgesOfThePair(t *testing.T) {
 	t.Parallel()
 
-	edges := append(twoForbiddenEdges(), edgeOf(contract, store, observation.KindCalls, observation.ConfidenceSyntactic, 5))
+	edges := append(twoForbiddenEdges(), edgeOf(contract, store, edgeSpec{observation.KindCalls, observation.ConfidenceSyntactic, 5}))
 	grouped := boundary(func(p *policy.RulePlan) {
 		p.Aggregation = policy.AggregationArchitecturePair
 		p.Subjects = []string{"billing", "fulfillment"}
@@ -448,7 +463,7 @@ func TestAggregationSymbolKeepsTheSourceSymbolApart(t *testing.T) {
 }
 
 func heuristicCallEdges() []*observation.EvidenceEdge {
-	return []*observation.EvidenceEdge{edgeOf(inv, store, observation.KindCalls, observation.ConfidenceHeuristic, 3)}
+	return []*observation.EvidenceEdge{edgeOf(inv, store, edgeSpec{observation.KindCalls, observation.ConfidenceHeuristic, 3})}
 }
 
 func TestEdgeKindsConfidenceKeepsAHeuristicEdgeUnknownByDefault(t *testing.T) {
@@ -490,10 +505,10 @@ func TestCoverageCountsEdgesBelowTheThresholdAndUnresolvedReferences(t *testing.
 	t.Parallel()
 
 	edges := []*observation.EvidenceEdge{
-		edgeOf(inv, store, observation.KindCalls, observation.ConfidenceHeuristic, 3),
-		edgeOf(inv, contract, observation.KindImports, observation.ConfidenceSyntactic, 4),
-		edgeOf(inv, notify, observation.KindAmbiguousUsage, observation.ConfidenceHeuristic, 5),
-		edgeOf(ledgerAPI, notify, observation.KindAmbiguousUsage, observation.ConfidenceHeuristic, 6),
+		edgeOf(inv, store, edgeSpec{observation.KindCalls, observation.ConfidenceHeuristic, 3}),
+		edgeOf(inv, contract, edgeSpec{observation.KindImports, observation.ConfidenceSyntactic, 4}),
+		edgeOf(inv, notify, edgeSpec{observation.KindAmbiguousUsage, observation.ConfidenceHeuristic, 5}),
+		edgeOf(ledgerAPI, notify, edgeSpec{observation.KindAmbiguousUsage, observation.ConfidenceHeuristic, 6}),
 	}
 
 	r, _ := evaluateOne(t, &scenario{edges: edges, plans: []policy.RulePlan{boundary(nil)}})

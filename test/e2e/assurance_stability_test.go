@@ -149,40 +149,44 @@ func asrStabilityRequireOwner(t *testing.T, id, file string) {
 	}
 }
 
+var asrStabilityRuleIDPattern = regexp.MustCompile(`(?m)^\s*- id: (\S+)\s*$`)
+
 // asrStabilityRuleOwners maps every rule id of the packs to the pack file that declares it.
 func asrStabilityRuleOwners(t *testing.T) map[string]string {
 	t.Helper()
 
-	root := "../../internal/policy/packs/"
-
-	entries, err := os.ReadDir(root)
+	entries, err := os.ReadDir("../../internal/policy/packs/")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	pattern := regexp.MustCompile(`(?m)^\s*- id: (\S+)\s*$`)
 	owner := map[string]string{}
-
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".policy.yaml") {
-			continue
-		}
-
-		data, err := os.ReadFile(root + entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		for _, match := range pattern.FindAllStringSubmatch(string(data), -1) {
-			if previous, dup := owner[match[1]]; dup {
-				t.Errorf("rule id %s is in %s and in %s", match[1], previous, entry.Name())
-			}
-
-			owner[match[1]] = entry.Name()
-		}
+		asrStabilityAddPackRules(t, owner, entry)
 	}
 
 	return owner
+}
+
+func asrStabilityAddPackRules(t *testing.T, owner map[string]string, entry os.DirEntry) {
+	t.Helper()
+
+	if !strings.HasSuffix(entry.Name(), ".policy.yaml") {
+		return
+	}
+
+	data, err := os.ReadFile("../../internal/policy/packs/" + entry.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, match := range asrStabilityRuleIDPattern.FindAllStringSubmatch(string(data), -1) {
+		if previous, dup := owner[match[1]]; dup {
+			t.Errorf("rule id %s is in %s and in %s", match[1], previous, entry.Name())
+		}
+
+		owner[match[1]] = entry.Name()
+	}
 }
 
 // asrStabilityGoldenRuleIDs reads the rule ids of the golden list.
@@ -271,7 +275,7 @@ func asrStabilityRequireDecisions(t *testing.T, first jv) {
 func asrStabilityRequireRunsAgree(t *testing.T, what string, first, second asrStabilityRun) {
 	t.Helper()
 
-	if a, b := withoutVolatile(t, first.res.stdout), withoutVolatile(t, second.res.stdout); a != b {
+	if a, b := withoutVolatile(t, first.res), withoutVolatile(t, second.res); a != b {
 		t.Errorf("%s: %s", what, firstDifference(a, b))
 	}
 

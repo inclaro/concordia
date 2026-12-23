@@ -3,13 +3,54 @@ package render_test
 import (
 	"context"
 	"errors"
+	"runtime"
 	"testing"
 
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/procexec"
 	"github.com/inclaro/concordia/internal/workspace"
 )
+
+func TestSandboxCancellationIsNotAToolchainFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"already-canceled", "during-probe"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if name == "during-probe" && runtime.GOOS != "linux" {
+				t.Skip("sandbox probing requires Linux")
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			opts := fakeOptions(t, fakeRenderSpec{
+				root: fixtures(t),
+				src:  kustomizeSource("production", "kustomize-shop/overlays/staging"),
+				body: minimalManifest,
+			})
+			opts.RequireOsSandbox = true
+			opts.Locate = locator(map[string]string{"bwrap": "/fake/bwrap"})
+			opts.Run = func(context.Context, string, []string, procexec.Options) (procexec.Result, error) {
+				cancel()
+				return procexec.Result{}, context.Canceled
+			}
+
+			if name == "already-canceled" {
+				cancel()
+			}
+
+			_, err := render.Render(ctx, opts)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Render error = %v, want context.Canceled", err)
+			}
+		})
+	}
+}
 
 func TestRequireOsSandboxWithoutBubblewrapIsAToolchainError(t *testing.T) {
 	t.Parallel()
@@ -28,7 +69,7 @@ func checkSandboxRequiredWithoutBubblewrap(t *testing.T, tool string) {
 	}
 
 	run := &recorder{}
-	opts := fakeOptions(t, fixtures(t), src, minimalManifest, run.run)
+	opts := fakeOptions(t, fakeRenderSpec{root: fixtures(t), src: src, body: minimalManifest, run: run.run})
 	opts.RequireOsSandbox = true
 
 	res, err := render.Render(context.Background(), opts)
@@ -58,7 +99,11 @@ func TestPlainNeedsNoSandbox(t *testing.T) {
 func TestConfinementWithoutSandboxIsProcess(t *testing.T) {
 	t.Parallel()
 
-	res, err := render.Render(context.Background(), fakeOptions(t, fixtures(t), kustomizeSource("production", "kustomize-shop/overlays/staging"), minimalManifest, nil))
+	res, err := render.Render(context.Background(), fakeOptions(t, fakeRenderSpec{
+		root: fixtures(t),
+		src:  kustomizeSource("production", "kustomize-shop/overlays/staging"),
+		body: minimalManifest,
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +167,11 @@ printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: probe\n  namespace: 
 func TestRealSandbox(t *testing.T) {
 	t.Parallel()
 
-	res := renderInSandbox(t, sandboxOptions(t, fakeOptions(t, fixtures(t), helmSource("production", "helm-shop/chart", "helm-shop/values/production.yaml"), sandboxProbe, nil)))
+	res := renderInSandbox(t, sandboxOptions(t, fakeOptions(t, fakeRenderSpec{
+		root: fixtures(t),
+		src:  helmSource("production", "helm-shop/chart", "helm-shop/values/production.yaml"),
+		body: sandboxProbe,
+	})))
 
 	if res.Confinement != render.ConfinementProcessOS {
 		t.Fatalf("confinement = %q, gaps %+v, diagnostics %+v", res.Confinement, res.Gaps, res.Diagnostics)
@@ -151,7 +200,7 @@ func TestRealToolsUnderSandbox(t *testing.T) {
 		t.Skip("helm is not installed")
 	}
 
-	id, err := render.Identify(context.Background(), nil, "helm", exe)
+	id, err := renderer.Identify(context.Background(), nil, "helm", exe)
 	if err != nil {
 		t.Fatal(err)
 	}

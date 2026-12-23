@@ -7,6 +7,7 @@ import (
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 // ---- passCompleteness ----
@@ -28,8 +29,7 @@ func passWorld(edit func(*observation.EvidenceEdge)) *world {
 
 // passRule makes a rule with the default `completeness: complete` and the given `passCompleteness`.
 func passRule(pass policy.Completeness) policy.RulePlan {
-	return typedRule("T-1", []string{"billing"}, policy.ObligationRequired, observation.KindUsesImage, policy.DirectionFromWorkload,
-		func(s *policy.ObligationSpec) { s.PassCompleteness = pass })
+	return testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, func(s *policy.ObligationSpec) { s.PassCompleteness = pass })
 }
 
 func resultOf(t *testing.T, w *world) *conformance.ObligationResult {
@@ -52,7 +52,7 @@ func TestPresencePassesUnderPartialCoverageAndAbsenceStaysUnknown(t *testing.T) 
 	t.Parallel()
 
 	w := passWorld(nil)
-	w.scope.Predicates = records(observation.CoveragePartial, observation.KindUsesImage)
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoveragePartial, observation.KindUsesImage)
 	w.plans = []policy.RulePlan{passRule(policy.CompletenessAny)}
 
 	if o := resultOf(t, w); o.Verdict != conformance.VerdictPass {
@@ -61,13 +61,13 @@ func TestPresencePassesUnderPartialCoverageAndAbsenceStaysUnknown(t *testing.T) 
 
 	absent := passWorld(nil)
 	absent.edges = nil
-	absent.scope.Predicates = records(observation.CoveragePartial, observation.KindUsesImage)
+	absent.scope.Predicates = testutil.CoverageRecords(observation.CoveragePartial, observation.KindUsesImage)
 	absent.plans = []policy.RulePlan{passRule(policy.CompletenessAny)}
 
 	depRequireUnknownBecause(t, resultOf(t, absent), conformance.ReasonCoverageIncomplete)
 
 	// With complete coverage the absence is a violation, as before.
-	absent.scope.Predicates = records(observation.CoverageComplete, observation.KindUsesImage)
+	absent.scope.Predicates = testutil.CoverageRecords(observation.CoverageComplete, observation.KindUsesImage)
 
 	if o := resultOf(t, absent); o.Verdict != conformance.VerdictViolation {
 		t.Fatalf("absence with complete coverage: verdict %s", o.Verdict)
@@ -78,7 +78,7 @@ func TestPassCompletenessDefaultsToCompleteness(t *testing.T) {
 	t.Parallel()
 
 	w := passWorld(nil)
-	w.scope.Predicates = records(observation.CoveragePartial, observation.KindUsesImage)
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoveragePartial, observation.KindUsesImage)
 	w.plans = []policy.RulePlan{passRule("")}
 
 	depRequireUnknownBecause(t, resultOf(t, w), conformance.ReasonCoverageIncomplete)
@@ -90,7 +90,7 @@ func TestPassCompletenessDefaultsToCompleteness(t *testing.T) {
 		t.Fatalf("partial pass: verdict %s (%s)", o.Verdict, o.Detail)
 	}
 
-	w.scope.Predicates = records(observation.CoverageUnknown, observation.KindUsesImage)
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoverageUnknown, observation.KindUsesImage)
 
 	if o := resultOf(t, w); o.Verdict != conformance.VerdictUnknown {
 		t.Fatalf("a partial pass on unknown coverage: verdict %s", o.Verdict)
@@ -142,7 +142,7 @@ func TestAFailedScopeStillBlocksWhateverThePassNeeds(t *testing.T) {
 			w.typed.Regressions = []observation.CapabilityRegression{{Family: "uses-image", Was: observation.SupportSupported, Now: observation.SupportUnsupported}}
 		},
 		"unsupported family": func(w *world) {
-			w.scope.Predicates = records(observation.CoverageUnsupported, observation.KindUsesImage)
+			w.scope.Predicates = testutil.CoverageRecords(observation.CoverageUnsupported, observation.KindUsesImage)
 		},
 	}
 
@@ -180,9 +180,8 @@ func TestPassCompletenessDoesNotChangeTheForbiddenAbsence(t *testing.T) {
 	// A forbidden rule passes on an absence, which needs `completeness`, never `passCompleteness`.
 	w := passWorld(nil)
 	w.edges = nil
-	w.scope.Predicates = records(observation.CoveragePartial, observation.KindUsesImage)
-	w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing"}, policy.ObligationForbidden, observation.KindUsesImage, policy.DirectionFromWorkload,
-		func(s *policy.ObligationSpec) { s.PassCompleteness = policy.CompletenessAny })}
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoveragePartial, observation.KindUsesImage)
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationForbidden, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, func(s *policy.ObligationSpec) { s.PassCompleteness = policy.CompletenessAny })}
 
 	depRequireUnknownBecause(t, resultOf(t, w), conformance.ReasonCoverageIncomplete)
 }

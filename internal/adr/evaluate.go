@@ -451,7 +451,10 @@ func (e *engine) evaluateTriggers(ctx context.Context) []conformance.TriggerResu
 		}
 	}
 
-	return EvaluateTriggers(e.decls.Triggers, change, base, baseErr, e.input.Model, e.decls.Register, paths)
+	return EvaluateTriggers(&TriggerInput{
+		Triggers: e.decls.Triggers, Change: change, Base: base, BaseErr: baseErr,
+		Current: e.input.Model, Register: e.decls.Register, DecisionPaths: paths,
+	})
 }
 
 // changeAndBase gives the change set of the run, sorted, and the base model with its read error. The base model is
@@ -479,6 +482,10 @@ func (e *engine) baseModel(ctx context.Context) (*intent.ArchitectureModel, erro
 	proj, err := e.leadProject()
 	if err != nil {
 		return nil, err
+	}
+
+	if proj.Git == nil {
+		return nil, errors.New("the change base needs a Git repository")
 	}
 
 	ref := cmp.Or(proj.ChangedBase, e.input.Changed.Base)

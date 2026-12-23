@@ -483,7 +483,8 @@ func TestIsDockerfile(t *testing.T) {
 
 	for file, want := range map[string]bool{
 		"Dockerfile": true, "docker/Dockerfile": true, "svc/Dockerfile.dev": true, "Dockerfile.": false,
-		"dockerfile": false, "Dockerfile.md.bak": true, "docker/Dockerfile/readme.md": false, "MyDockerfile": false,
+		"dockerfile": true, "Dockerfile.md.bak": true, "docker/Dockerfile/readme.md": false, "MyDockerfile": false,
+		"api.dockerfile": true, "docker/API.DoCkErFiLe": true, "docker/dockerfile.dev": true, ".dockerfile": false,
 	} {
 		if got := observation.IsDockerfile(file); got != want {
 			t.Errorf("IsDockerfile(%q) = %v, want %v", file, got, want)

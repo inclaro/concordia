@@ -3,7 +3,9 @@ package cli_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -232,7 +234,11 @@ func TestIndexWritesTheIndexResultRecord(t *testing.T) {
 		t.Errorf("record = %+v", rec)
 	}
 
-	if len(rec.NotIndexedFiles) != 1 || len(rec.ParsePartial) != 1 || rec.ParsePartial[0].ErrorRanges != "1-4" {
+	if len(rec.NotIndexedFiles) != 1 {
+		t.Errorf("record = %+v", rec)
+	}
+
+	if len(rec.ParsePartial) != 1 || rec.ParsePartial[0].ErrorRanges != "1-4" {
 		t.Errorf("record = %+v", rec)
 	}
 }
@@ -364,6 +370,28 @@ func TestIndexWithoutGitReadsAllFilesOfThePlainDirectory(t *testing.T) {
 	}
 }
 
+func TestIndexPersistMeasuresTheExplicitRepository(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	dir := indexDir(t)
+	testutil.WriteTree(t, dir, map[string]string{"services/workspace.ts": "workspace"})
+	repo := t.TempDir()
+	testutil.WriteTree(t, repo, map[string]string{"services/a/x.ts": "x", "services/a/y.ts": "y"})
+
+	deps := indexDeps(indexGraph("demo"), nil)
+	deps.NewGit = nil
+
+	res := runWith(t, &runConfig{Dir: dir, Deps: deps}, "index", "--persist", repo)
+	if res.Code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
+	}
+
+	rec := readCoverage(t, dir)
+	if rec.SourceRevision != "" || !indexFilesCovered(&rec, 2, 2) {
+		t.Errorf("record = %+v", rec)
+	}
+}
+
 func TestIndexIncompatibleCbmVersionGivesOBS004(t *testing.T) {
 	t.Parallel()
 
@@ -457,6 +485,19 @@ func indexCrossRepoTargets(log *indexCallLog) []string {
 	return targets
 }
 
+func assertMultiProjectSummaries(t *testing.T, stdout string) {
+	t.Helper()
+
+	var summaries []map[string]any
+	if err := json.Unmarshal([]byte(stdout), &summaries); err != nil || len(summaries) != 2 {
+		t.Fatalf("summaries = %v, %v (%q)", summaries, err, stdout)
+	}
+
+	if summaries[0]["coverageFile"] != "build/concordia/coverage.json" || summaries[1]["coverageFile"] != "build/concordia/coverage-pay.json" {
+		t.Errorf("summaries = %v", summaries)
+	}
+}
+
 func TestIndexProjectsIndexesEachProjectAndMatchesAcrossProjects(t *testing.T) {
 	t.Parallel()
 
@@ -467,14 +508,7 @@ func TestIndexProjectsIndexesEachProjectAndMatchesAcrossProjects(t *testing.T) {
 		t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
 
-	var summaries []map[string]any
-	if err := json.Unmarshal([]byte(res.Stdout), &summaries); err != nil || len(summaries) != 2 {
-		t.Fatalf("summaries = %v, %v (%q)", summaries, err, res.Stdout)
-	}
-
-	if summaries[0]["coverageFile"] != "build/concordia/coverage.json" || summaries[1]["coverageFile"] != "build/concordia/coverage-pay.json" {
-		t.Errorf("summaries = %v", summaries)
-	}
+	assertMultiProjectSummaries(t, res.Stdout)
 
 	if cross := indexCrossRepoTargets(log); !slices.Equal(cross, []string{"pay", "demo"}) {
 		t.Errorf("cross calls = %v", cross)
@@ -486,5 +520,610 @@ func TestIndexProjectsIndexesEachProjectAndMatchesAcrossProjects(t *testing.T) {
 
 	if rec := readFile(t, dir, "build/concordia/coverage-pay.json"); !strings.Contains(rec, `"project": "pay"`) {
 		t.Errorf("pay coverage = %s", rec)
+	}
+}
+
+func (l *indexCallLog) countIndexRepo() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	total := 0
+
+	for _, c := range l.calls {
+		if c.tool == "index_repository" {
+			total++
+		}
+	}
+
+	return total
+}
+
+func (l *indexCallLog) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.calls = nil
+}
+
+type indexCacheFixture struct {
+	dir     string
+	graph   *testutil.FakeGraph
+	git     *workspace.FakeGit
+	log     *indexCallLog
+	version string
+}
+
+func newIndexCacheFixture(t *testing.T) *indexCacheFixture {
+	t.Helper()
+
+	return &indexCacheFixture{
+		dir:   indexDir(t),
+		graph: indexGraph("demo"),
+		git:   &workspace.FakeGit{Rev: "rev1", Tree: "tree1", Files: indexFiles},
+		log:   &indexCallLog{},
+	}
+}
+
+func (f *indexCacheFixture) deps() cli.Deps {
+	return cli.Deps{
+		NewClient: func(*workspace.Workspace, *cli.Context) observation.Client {
+			return observation.NewFakeClient(func(tool string, args map[string]any) (any, error) {
+				f.log.add(tool, args)
+
+				if tool == "index_repository" {
+					return map[string]any{
+						"project": "demo", "status": "indexed",
+						"excluded":          map[string]any{"dirs": []string{".git", "deploy"}, "count": 2},
+						"not_indexed_files": map[string]any{"files": []map[string]string{{"path": "docs/logo.png", "reason": "ignored-suffix"}}, "count": 1},
+						"parse_partial":     map[string]any{"files": []map[string]string{{"path": "charts/app.yaml", "error_ranges": "1-3"}}, "count": 1},
+					}, nil
+				}
+
+				return f.graph.Handler(tool, args)
+			}, f.version)
+		},
+		NewGit:       func(string) workspace.GitPort { return f.git },
+		PollInterval: time.Millisecond,
+	}
+}
+
+func (f *indexCacheFixture) run(t *testing.T, args ...string) {
+	t.Helper()
+
+	res := runWith(t, &runConfig{Dir: f.dir, Deps: f.deps()}, append([]string{"index"}, args...)...)
+	if res.Code != 0 {
+		t.Fatalf("index %v exit code = %d, stderr = %q", args, res.Code, res.Stderr)
+	}
+}
+
+func readIndexRecord(t *testing.T, dir string) observation.IndexRecord {
+	t.Helper()
+
+	var rec observation.IndexRecord
+	if err := json.Unmarshal([]byte(readFile(t, dir, "build/concordia/index-result.json")), &rec); err != nil {
+		t.Fatal(err)
+	}
+
+	return rec
+}
+
+func hasReusedIndexEvidence(rec *observation.IndexRecord) bool {
+	return slices.Equal(rec.ExcludedDirs, []string{".git", "deploy"}) &&
+		len(rec.NotIndexedFiles) == 1 &&
+		len(rec.ParsePartial) == 1
+}
+
+func TestIndexCacheHitReusesResultAndRefreshesRecords(t *testing.T) {
+	t.Parallel()
+
+	fix := newIndexCacheFixture(t)
+	fix.graph.HeadSHA = "rev1"
+	fix.run(t)
+
+	if got := fix.log.countIndexRepo(); got != 1 {
+		t.Fatalf("first run index_repository calls = %d, want 1", got)
+	}
+
+	firstCov := readCoverage(t, fix.dir)
+	fix.log.reset()
+	fix.run(t)
+
+	if got := fix.log.countIndexRepo(); got != 0 {
+		t.Fatalf("second run index_repository calls = %d, want 0", got)
+	}
+
+	cov := readCoverage(t, fix.dir)
+	if cov.SourceRevision != "rev1" || cov.GraphGeneration != firstCov.GraphGeneration {
+		t.Errorf("refreshed coverage = %+v, want rev1 and %s", cov, firstCov.GraphGeneration)
+	}
+
+	rec := readIndexRecord(t, fix.dir)
+	if !hasReusedIndexEvidence(&rec) {
+		t.Errorf("reused index record = %+v", rec)
+	}
+}
+
+func TestIndexCacheHitWhenOnlyBaselineChangedBetweenCommits(t *testing.T) {
+	t.Parallel()
+
+	fix := newIndexCacheFixture(t)
+	fix.graph.HeadSHA = "rev1"
+	fix.run(t)
+
+	firstCov := readCoverage(t, fix.dir)
+	fix.log.reset()
+
+	fix.git.Rev = "rev2"
+	fix.git.Tree = "tree2"
+	fix.git.DiffBetween = map[string][]string{"rev1..rev2": {"exceptions/concordia.baseline.json"}}
+	fix.run(t)
+
+	if got := fix.log.countIndexRepo(); got != 0 {
+		t.Fatalf("second run index_repository calls = %d, want 0", got)
+	}
+
+	cov := readCoverage(t, fix.dir)
+	if cov.SourceRevision != "rev2" || cov.GraphGeneration != firstCov.GraphGeneration {
+		t.Errorf("coverage = %+v, want rev2 and %s", cov, firstCov.GraphGeneration)
+	}
+
+	rec := readIndexRecord(t, fix.dir)
+	if rec.SourceRevision != "rev2" || rec.GraphGeneration != cov.GraphGeneration {
+		t.Errorf("index record = %+v, want rev2 and %s", rec, cov.GraphGeneration)
+	}
+
+	fix.log.reset()
+	fix.run(t)
+
+	if got := fix.log.countIndexRepo(); got != 0 {
+		t.Fatalf("third run index_repository calls = %d, want 0", got)
+	}
+}
+
+func TestIndexCacheHitOnEmptyCommitWithoutUpdatingGraphHead(t *testing.T) {
+	t.Parallel()
+
+	fix := newIndexCacheFixture(t)
+	fix.graph.HeadSHA = "rev1"
+	fix.run(t)
+
+	firstCov := readCoverage(t, fix.dir)
+	fix.log.reset()
+
+	fix.git.Rev = "rev2"
+	fix.run(t)
+
+	if got := fix.log.countIndexRepo(); got != 0 {
+		t.Fatalf("second run index_repository calls = %d, want 0", got)
+	}
+
+	cov := readCoverage(t, fix.dir)
+	if cov.SourceRevision != "rev2" || cov.GraphGeneration != firstCov.GraphGeneration {
+		t.Errorf("coverage = %+v, want rev2 and %s", cov, firstCov.GraphGeneration)
+	}
+
+	rec := readIndexRecord(t, fix.dir)
+	if rec.SourceRevision != "rev2" || rec.GraphGeneration != cov.GraphGeneration {
+		t.Errorf("index record = %+v, want rev2 and %s", rec, cov.GraphGeneration)
+	}
+
+	fix.log.reset()
+	fix.run(t)
+
+	if got := fix.log.countIndexRepo(); got != 0 {
+		t.Fatalf("third run index_repository calls = %d, want 0", got)
+	}
+}
+
+func isCrossIndexFor(tool string, args map[string]any, name string) bool {
+	return tool == "index_repository" && args["mode"] == "cross-repo-intelligence" && args["name"] == name
+}
+
+func newRetryCrossIndexDeps(log *indexCallLog, failPayCross *bool) cli.Deps {
+	graphs := []*testutil.FakeGraph{indexGraph("demo"), indexGraph("pay")}
+	multi := testutil.MultiHandler(graphs...)
+	git := &workspace.FakeGit{Rev: "abc123", Tree: "tree1", Files: indexFiles}
+
+	return cli.Deps{
+		NewClient: func(*workspace.Workspace, *cli.Context) observation.Client {
+			return observation.NewFakeClient(func(tool string, args map[string]any) (any, error) {
+				log.add(tool, args)
+
+				if tool != "index_repository" {
+					return multi(tool, args)
+				}
+
+				if isCrossIndexFor(tool, args, "pay") && *failPayCross {
+					return nil, errors.New("transient cross-index failure")
+				}
+
+				return map[string]any{"status": "indexed"}, nil
+			}, "")
+		},
+		NewGit:       func(string) workspace.GitPort { return git },
+		PollInterval: time.Millisecond,
+	}
+}
+
+func TestIndexCacheMultiProjectRetriesFailedCrossIndex(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	testutil.WriteTree(t, dir, map[string]string{
+		"concordia.yaml": strings.Replace(indexWorkspaceYAML, "  indexMode: fast", "    - name: pay\n      root: pay\n  indexMode: fast", 1),
+	})
+
+	log := &indexCallLog{}
+	failPayCross := true
+	deps := newRetryCrossIndexDeps(log, &failPayCross)
+
+	res := runWith(t, &runConfig{Dir: dir, Deps: deps}, "index")
+	if res.Code != 0 || !strings.Contains(res.Stderr, "CO-OBS-014") {
+		t.Fatalf("first run exit=%d stderr=%q, want 0 with CO-OBS-014", res.Code, res.Stderr)
+	}
+
+	failPayCross = false
+
+	log.reset()
+
+	res = runWith(t, &runConfig{Dir: dir, Deps: deps}, "index")
+	if res.Code != 0 {
+		t.Fatalf("second run exit=%d stderr=%q", res.Code, res.Stderr)
+	}
+
+	if reindexed := indexNonCrossProjects(log); len(reindexed) != 0 {
+		t.Errorf("second run normal re-indexes = %v, want none", reindexed)
+	}
+
+	if cross := indexCrossRepoTargets(log); !slices.Equal(cross, []string{"demo"}) {
+		t.Errorf("second run cross calls = %v, want [demo]", cross)
+	}
+
+	log.reset()
+
+	res = runWith(t, &runConfig{Dir: dir, Deps: deps}, "index")
+	if res.Code != 0 {
+		t.Fatalf("third run exit=%d stderr=%q", res.Code, res.Stderr)
+	}
+
+	if got := log.countIndexRepo(); got != 0 {
+		t.Errorf("third run index_repository calls = %d, want 0", got)
+	}
+}
+
+func mutatingIndexDeps(fix *indexCacheFixture, onIndex func()) cli.Deps {
+	return cli.Deps{
+		NewClient: func(*workspace.Workspace, *cli.Context) observation.Client {
+			return observation.NewFakeClient(func(tool string, args map[string]any) (any, error) {
+				fix.log.add(tool, args)
+
+				if tool == "index_repository" {
+					onIndex()
+
+					return map[string]any{"status": "indexed"}, nil
+				}
+
+				return fix.graph.Handler(tool, args)
+			}, "")
+		},
+		NewGit:       func(string) workspace.GitPort { return fix.git },
+		PollInterval: time.Millisecond,
+	}
+}
+
+func assertNoCacheFile(t *testing.T, dir string) {
+	t.Helper()
+
+	if _, err := os.Stat(filepath.Join(dir, "build", "concordia", "index-cache.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cache file err = %v, want ErrNotExist", err)
+	}
+}
+
+func TestIndexCacheSkipsSaveWhenTreeChangesDuringIndex(t *testing.T) {
+	t.Parallel()
+
+	t.Run("dirty before index then cleared", func(t *testing.T) {
+		t.Parallel()
+
+		fix := newIndexCacheFixture(t)
+		fix.graph.HeadSHA = "rev1"
+		fix.git.Dirty = []string{"services/a/x.ts"}
+
+		deps := mutatingIndexDeps(fix, func() { fix.git.Dirty = nil })
+		if res := runWith(t, &runConfig{Dir: fix.dir, Deps: deps}, "index"); res.Code != 0 {
+			t.Fatalf("first run exit=%d stderr=%q", res.Code, res.Stderr)
+		}
+
+		assertNoCacheFile(t, fix.dir)
+		fix.log.reset()
+
+		if res := runWith(t, &runConfig{Dir: fix.dir, Deps: deps}, "index"); res.Code != 0 {
+			t.Fatalf("second run exit=%d stderr=%q", res.Code, res.Stderr)
+		}
+
+		if got := fix.log.countIndexRepo(); got != 1 {
+			t.Errorf("second run index_repository calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("tree hash changes during index", func(t *testing.T) {
+		t.Parallel()
+
+		fix := newIndexCacheFixture(t)
+		fix.graph.HeadSHA = "rev1"
+
+		deps := mutatingIndexDeps(fix, func() { fix.git.Tree = "tree2" })
+		if res := runWith(t, &runConfig{Dir: fix.dir, Deps: deps}, "index"); res.Code != 0 {
+			t.Fatalf("first run exit=%d stderr=%q", res.Code, res.Stderr)
+		}
+
+		assertNoCacheFile(t, fix.dir)
+	})
+}
+
+func TestIndexCacheMissWhenControlFileIsIndexed(t *testing.T) {
+	t.Parallel()
+
+	fix := newIndexCacheFixture(t)
+	fix.graph.HeadSHA = "rev1"
+	fix.graph.Nodes = append(fix.graph.Nodes, testutil.FileNode("9", "exceptions/concordia.baseline.json"))
+	fix.run(t)
+	fix.log.reset()
+
+	fix.git.Rev = "rev2"
+	fix.git.Tree = "tree2"
+	fix.git.DiffBetween = map[string][]string{"rev1..rev2": {"exceptions/concordia.baseline.json"}}
+	fix.graph.HeadSHA = "rev2"
+	fix.run(t)
+
+	if got := fix.log.countIndexRepo(); got != 1 {
+		t.Fatalf("index_repository calls = %d, want 1", got)
+	}
+}
+
+func TestIndexCacheMissCases(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		mutate func(*indexCacheFixture)
+		name   string
+		args   []string
+	}{
+		{
+			name: "source file change",
+			mutate: func(f *indexCacheFixture) {
+				f.git.Rev = "rev2"
+				f.git.Tree = "tree2"
+				f.git.DiffBetween = map[string][]string{"rev1..rev2": {"services/a/x.ts"}}
+				f.graph.HeadSHA = "rev2"
+			},
+		},
+		{
+			name:   "dirty working tree",
+			mutate: func(f *indexCacheFixture) { f.git.Dirty = []string{"services/a/x.ts"} },
+		},
+		{
+			name:   "mode change",
+			mutate: func(*indexCacheFixture) {},
+			args:   []string{"--mode", "full"},
+		},
+		{
+			name:   "force flag",
+			mutate: func(*indexCacheFixture) {},
+			args:   []string{"--force"},
+		},
+		{
+			name:   "persist flag",
+			mutate: func(*indexCacheFixture) {},
+			args:   []string{"--persist"},
+		},
+		{
+			name:   "cbm version change",
+			mutate: func(f *indexCacheFixture) { f.version = "0.12.2" },
+		},
+		{
+			name:   "structure digest mismatch",
+			mutate: func(f *indexCacheFixture) { f.graph.NodeBump = 1 },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fix := newIndexCacheFixture(t)
+			fix.graph.HeadSHA = "rev1"
+			fix.run(t)
+			fix.log.reset()
+
+			tc.mutate(fix)
+			fix.run(t, tc.args...)
+
+			if got := fix.log.countIndexRepo(); got != 1 {
+				t.Errorf("index_repository calls = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestIndexCacheMultiProjectSkipsCrossIndexWhenAllHit(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	testutil.WriteTree(t, dir, map[string]string{
+		"concordia.yaml": strings.Replace(indexWorkspaceYAML, "  indexMode: fast", "    - name: pay\n      root: pay\n  indexMode: fast", 1),
+	})
+
+	log := &indexCallLog{}
+	graphs := []*testutil.FakeGraph{indexGraph("demo"), indexGraph("pay")}
+	multi := testutil.MultiHandler(graphs...)
+	git := &workspace.FakeGit{Rev: "abc123", Tree: "tree1", Files: indexFiles}
+	deps := cli.Deps{
+		NewClient: func(*workspace.Workspace, *cli.Context) observation.Client {
+			return observation.NewFakeClient(func(tool string, args map[string]any) (any, error) {
+				log.add(tool, args)
+
+				if tool == "index_repository" {
+					return map[string]any{"status": "indexed"}, nil
+				}
+
+				return multi(tool, args)
+			}, "")
+		},
+		NewGit:       func(string) workspace.GitPort { return git },
+		PollInterval: time.Millisecond,
+	}
+
+	if res := runWith(t, &runConfig{Dir: dir, Deps: deps}, "index"); res.Code != 0 {
+		t.Fatalf("first run exit code = %d, stderr = %q", res.Code, res.Stderr)
+	}
+
+	log.reset()
+
+	if res := runWith(t, &runConfig{Dir: dir, Deps: deps}, "index"); res.Code != 0 {
+		t.Fatalf("second run exit code = %d, stderr = %q", res.Code, res.Stderr)
+	}
+
+	if got := log.countIndexRepo(); got != 0 {
+		t.Errorf("all-hit index_repository calls = %d, want 0", got)
+	}
+
+	// Changing one project's structure digest re-indexes only that project and re-runs cross-index.
+	graphs[1].NodeBump = 1
+
+	log.reset()
+
+	if res := runWith(t, &runConfig{Dir: dir, Deps: deps}, "index"); res.Code != 0 {
+		t.Fatalf("third run exit code = %d, stderr = %q", res.Code, res.Stderr)
+	}
+
+	if reindexed := indexNonCrossProjects(log); !slices.Equal(reindexed, []string{"pay"}) {
+		t.Errorf("re-indexed projects = %v, want [pay]", reindexed)
+	}
+
+	if cross := indexCrossRepoTargets(log); !slices.Equal(cross, []string{"pay", "demo"}) {
+		t.Errorf("cross calls = %v, want [pay demo]", cross)
+	}
+}
+
+func indexNonCrossProjects(log *indexCallLog) []string {
+	var names []string
+
+	for _, c := range log.calls {
+		if c.tool == "index_repository" && c.args["mode"] != "cross-repo-intelligence" {
+			name, _ := c.args["name"].(string)
+			names = append(names, name)
+		}
+	}
+
+	return names
+}
+
+type twoCommitSubdirRepo struct {
+	git   *workspace.CliGit
+	rev1  string
+	rev2  string
+	tree1 string
+	tree2 string
+}
+
+func makeTwoCommitSubdirRepo(t *testing.T) twoCommitSubdirRepo {
+	t.Helper()
+
+	dir := t.TempDir()
+	testutil.WriteTree(t, dir, map[string]string{"ws/a.txt": "1", "ws/b.txt": "1", "other.txt": "o"})
+	testutil.Git(t, dir, "init", "-q")
+	testutil.Git(t, dir, "add", "-A")
+	testutil.Git(t, dir, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "c1")
+
+	g := workspace.NewCliGit(filepath.Join(dir, "ws"))
+
+	rev1, err := g.Revision(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tree1, err := g.TreeHash(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "ws", "a.txt"), []byte("2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "other.txt"), []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	testutil.Git(t, dir, "add", "-A")
+	testutil.Git(t, dir, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "c2")
+
+	rev2, err := g.Revision(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tree2, err := g.TreeHash(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return twoCommitSubdirRepo{git: g, rev1: rev1, rev2: rev2, tree1: tree1, tree2: tree2}
+}
+
+func assertEmptyRepoTree(t *testing.T) {
+	t.Helper()
+
+	emptyDir := t.TempDir()
+	testutil.Git(t, emptyDir, "init", "-q")
+
+	emptyTree, err := workspace.NewCliGit(emptyDir).TreeHash(t.Context())
+	if err != nil {
+		t.Fatalf("empty repo tree err = %v", err)
+	}
+
+	if emptyTree != "" {
+		t.Fatalf("empty repo tree = %q, want empty", emptyTree)
+	}
+}
+
+func assertDistinctTreeHashes(t *testing.T, tree1, tree2 string) {
+	t.Helper()
+
+	sha40 := regexp.MustCompile(`^[0-9a-f]{40}$`)
+	if !sha40.MatchString(tree1) {
+		t.Fatalf("tree1 = %q, want 40-hex SHA", tree1)
+	}
+
+	if !sha40.MatchString(tree2) {
+		t.Fatalf("tree2 = %q, want 40-hex SHA", tree2)
+	}
+
+	if tree2 == tree1 {
+		t.Fatalf("tree2 == tree1 (%q)", tree1)
+	}
+}
+
+func TestGitIndexTreeHelpers(t *testing.T) {
+	t.Parallel()
+
+	assertEmptyRepoTree(t)
+
+	repo := makeTwoCommitSubdirRepo(t)
+	assertDistinctTreeHashes(t, repo.tree1, repo.tree2)
+
+	diff, err := repo.git.DiffFilesBetween(t.Context(), repo.rev1, repo.rev2)
+	if err != nil || !slices.Equal(diff, []string{"a.txt"}) {
+		t.Fatalf("diff = %v, err = %v; want [a.txt]", diff, err)
+	}
+
+	same, err := repo.git.DiffFilesBetween(t.Context(), repo.rev2, repo.rev2)
+	if err != nil || len(same) != 0 {
+		t.Fatalf("same diff = %v, err = %v; want empty", same, err)
+	}
+
+	if _, err := repo.git.DiffFilesBetween(t.Context(), "--bad", repo.rev2); err == nil {
+		t.Error("option-like fromRev returned nil error")
 	}
 }

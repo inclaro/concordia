@@ -81,12 +81,25 @@ func TestSamplesOfTheReferencePageLoad(t *testing.T) {
 		return
 	}
 
-	if len(set.Assessments) != 1 || len(set.Assumptions) != 1 || len(set.Approvals) != 1 || len(set.Revocations) != 1 {
+	if !docsHasOneOfEach(set) {
 		t.Fatalf("loaded %d/%d/%d/%d documents", len(set.Assessments), len(set.Assumptions), len(set.Approvals), len(set.Revocations))
 	}
 
 	docsCheckSampleBindings(t, set)
 	docsCheckSampleStates(t, set)
+}
+
+// docsHasOneOfEach reports whether the set holds exactly one document of each kind.
+func docsHasOneOfEach(set *assessment.Set) bool {
+	for _, count := range []int{
+		len(set.Assessments), len(set.Assumptions), len(set.Approvals), len(set.Revocations),
+	} {
+		if count != 1 {
+			return false
+		}
+	}
+
+	return true
 }
 
 // docsRequireSampleFiles fails the test when the page lacks one of the four sample records.

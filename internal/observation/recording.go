@@ -16,12 +16,25 @@ import (
 
 const repoPathKey = "repo_path"
 
+type recordingPath string
+
 // CallKey gives the key of a recorded response:
 // `sha256(tool + "\x00" + canonicalJson(args))` as hex. For `index_repository`
 // the `repo_path` argument is not part of the key, so that a recording can be
 // replayed in any directory.
 func CallKey(tool string, args map[string]any) string {
-	if tool == indexTool {
+	return callKeyOf(toolCall{tool: tool, args: args})
+}
+
+func callKeyOf(call toolCall) string {
+	args := normalizeRecordedArgs(call)
+
+	return digest.SHA256HexString(call.tool + "\x00" + canonjson.MustString(args))
+}
+
+func normalizeRecordedArgs(call toolCall) map[string]any {
+	args := call.args
+	if call.tool == indexTool {
 		if _, ok := args[repoPathKey]; ok {
 			args = maps.Clone(args)
 			delete(args, repoPathKey)
@@ -29,10 +42,10 @@ func CallKey(tool string, args map[string]any) string {
 	}
 
 	if args == nil {
-		args = map[string]any{}
+		return map[string]any{}
 	}
 
-	return digest.SHA256HexString(tool + "\x00" + canonjson.MustString(args))
+	return args
 }
 
 // Recording is the content of a recording file.
@@ -149,12 +162,21 @@ func LoadReplayClient(path string) (*ReplayClient, error) {
 		return nil, fmt.Errorf("read recording: %w", err)
 	}
 
-	var rec Recording
-	if err := json.Unmarshal(data, &rec); err != nil {
-		return nil, fmt.Errorf("parse recording %s: %w", path, err)
+	rec, err := decodeRecording(data, recordingPath(path))
+	if err != nil {
+		return nil, err
 	}
 
 	return NewReplayClient(rec), nil
+}
+
+func decodeRecording(data []byte, source recordingPath) (Recording, error) {
+	var rec Recording
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return Recording{}, fmt.Errorf("parse recording %s: %w", string(source), err)
+	}
+
+	return rec, nil
 }
 
 // HeadSHA gives the git head that the recorded index was made at ("" when not recorded).

@@ -27,28 +27,46 @@ func (m *pathMatch) key() string {
 	return m.start + pairSeparator + m.end + pairSeparator + m.src + pairSeparator + m.dst
 }
 
+type adjacencyFilter struct {
+	nodes    map[string]observation.ObservedNode
+	kinds    map[observation.CanonicalEdgeKind]struct{}
+	excluded func(string) bool
+	rankOf   func(observation.CanonicalEdgeKind) int
+}
+
+func (f *adjacencyFilter) accepts(edge *observation.EvidenceEdge) bool {
+	if isPrunedEdge(edge) || IsStructuralKind(edge.Kind) {
+		return false
+	}
+
+	if !hasKind(f.kinds, edge.Kind) || edge.Confidence.Rank() < f.rankOf(edge.Kind) {
+		return false
+	}
+
+	return endsAreUsable(f.nodes, edge, f.excluded)
+}
+
 // adjacency gives the edges of the plan kinds that a path may use, by source node. A structural
 // edge, an edge in an excluded file and an edge below rankOf of its kind are left out. Each list
 // is sorted by native kind, target qualified name, line and edge ID.
 func (r *planRun) adjacency(rankOf func(observation.CanonicalEdgeKind) int) map[string][]hop {
-	kinds := kindSet(r.plan.Traversal.EdgeKinds)
-	excluded := excludedFile(&r.input.ReconcileInput)
-	nodes := r.input.Evidence.Nodes
+	filter := adjacencyFilter{
+		nodes:    r.input.Evidence.Nodes,
+		kinds:    kindSet(r.plan.Traversal.EdgeKinds),
+		excluded: excludedFile(&r.input.ReconcileInput),
+		rankOf:   rankOf,
+	}
 	adj := map[string][]hop{}
 
 	for _, edge := range r.input.Evidence.Edges {
-		if !hasKind(kinds, edge.Kind) || IsStructuralKind(edge.Kind) || edge.Confidence.Rank() < rankOf(edge.Kind) {
-			continue
-		}
-
-		if endsAreUsable(nodes, edge, excluded) {
+		if filter.accepts(edge) {
 			adj[edge.From] = append(adj[edge.From], hop{edge: edge, to: edge.To})
 		}
 	}
 
 	for _, list := range adj {
 		slices.SortStableFunc(list, func(a, b hop) int {
-			return compareEdgeOrder(a.edge, nodes[a.to].QualifiedName, b.edge, nodes[b.to].QualifiedName)
+			return compareHopOrder(a, b, filter.nodes)
 		})
 	}
 
@@ -58,27 +76,22 @@ func (r *planRun) adjacency(rankOf func(observation.CanonicalEdgeKind) int) map[
 // endsAreUsable says whether both nodes of the edge are observed and neither is in an excluded file.
 func endsAreUsable(nodes map[string]observation.ObservedNode, edge *observation.EvidenceEdge, excluded func(string) bool) bool {
 	from, okFrom := nodes[edge.From]
-	to, okTo := nodes[edge.To]
+	dest, okTo := nodes[edge.To]
 
 	if !okFrom || !okTo {
 		return false
 	}
 
-	return !inExcludedFile(from.FilePath, excluded) && !inExcludedFile(to.FilePath, excluded)
+	return !isNodeExcluded(&from, excluded) && !isNodeExcluded(&dest, excluded)
 }
 
-// inExcludedFile says whether the file path is set and excluded.
-func inExcludedFile(filePath string, excluded func(string) bool) bool {
-	return filePath != "" && excluded(filePath)
-}
-
-// compareEdgeOrder orders edges by native kind, target qualified name, line and ID.
-func compareEdgeOrder(left *observation.EvidenceEdge, leftTarget string, right *observation.EvidenceEdge, rightTarget string) int {
+// compareHopOrder orders hops by native kind, target qualified name, line and ID.
+func compareHopOrder(left, right hop, nodes map[string]observation.ObservedNode) int {
 	return cmp.Or(
-		compareStrings(left.NativeKind, right.NativeKind),
-		compareStrings(leftTarget, rightTarget),
-		cmp.Compare(spanLine(left), spanLine(right)),
-		compareStrings(left.ID, right.ID),
+		compareStrings(left.edge.NativeKind, right.edge.NativeKind),
+		compareStrings(nodes[left.to].QualifiedName, nodes[right.to].QualifiedName),
+		cmp.Compare(spanLine(left.edge), spanLine(right.edge)),
+		compareStrings(left.edge.ID, right.edge.ID),
 	)
 }
 
@@ -193,7 +206,7 @@ func (search *pathSearch) matchesAt(end string) []pathMatch {
 	for _, src := range search.sources {
 		for _, dst := range targets {
 			if src != dst && !search.related(src, dst) {
-				out = append(out, pathMatch{start: search.start, end: end, src: src, dst: dst, edges: pathTo(end, search.start, search.reached)})
+				out = append(out, pathMatch{start: search.start, end: end, src: src, dst: dst, edges: search.pathTo(end)})
 			}
 		}
 	}
@@ -202,10 +215,10 @@ func (search *pathSearch) matchesAt(end string) []pathMatch {
 }
 
 // pathTo gives the edges from start to end along the first-parent links of a search.
-func pathTo(end, start string, reached map[string]reach) []*observation.EvidenceEdge {
+func (search *pathSearch) pathTo(end string) []*observation.EvidenceEdge {
 	path := []*observation.EvidenceEdge{}
-	for at := end; at != start; at = reached[at].parent {
-		path = append(path, reached[at].edge)
+	for at := end; at != search.start; at = search.reached[at].parent {
+		path = append(path, search.reached[at].edge)
 	}
 
 	slices.Reverse(path)
@@ -276,24 +289,26 @@ func (r *planRun) pathCandidate(match *pathMatch) candidate {
 	}
 
 	loc := edgeLocation(first)
+	fingerprint, legacy := r.fingerprintsFor(Parts{
+		RuleID:                   r.plan.RuleID,
+		SourceArchitectureID:     match.src,
+		TargetArchitectureID:     match.dst,
+		CanonicalEdgeKind:        "path",
+		SourceQualifiedName:      start.QualifiedName,
+		TargetQualifiedName:      end.QualifiedName,
+		NormalizedRepositoryPath: start.FilePath,
+	})
 
 	return candidate{
-		fingerprint: r.fingerprintFor(Parts{
-			RuleID:                   r.plan.RuleID,
-			SourceArchitectureID:     match.src,
-			TargetArchitectureID:     match.dst,
-			CanonicalEdgeKind:        "path",
-			SourceQualifiedName:      start.QualifiedName,
-			TargetQualifiedName:      end.QualifiedName,
-			NormalizedRepositoryPath: start.FilePath,
-		}),
-		kind:         KindForbiddenPath,
-		sourceID:     match.src,
-		targetID:     match.dst,
-		message:      fmt.Sprintf("forbidden path %s -> %s (%d hops)", match.src, match.dst, len(match.edges)),
-		edge:         first,
-		endNode:      &end,
-		evidencePath: steps,
-		location:     &loc,
+		fingerprint:        fingerprint,
+		legacyFingerprints: legacy,
+		kind:               KindForbiddenPath,
+		sourceID:           match.src,
+		targetID:           match.dst,
+		message:            fmt.Sprintf("forbidden path %s -> %s (%d hops)", match.src, match.dst, len(match.edges)),
+		edge:               first,
+		endNode:            &end,
+		evidencePath:       steps,
+		location:           &loc,
 	}
 }

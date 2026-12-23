@@ -237,7 +237,7 @@ func (d *deployment) cli(t *testing.T, args ...string) cliResult {
 		NewGit:    func(string) workspace.GitPort { return &workspace.FakeGit{Rev: d.rec.HeadSHA, Files: d.w.files} },
 	}
 
-	code := cli.Run(t.Context(), args, &stdio, deps, cli.BuildInfo{Version: "test"})
+	code := cli.Run(t.Context(), args, &cli.RunOptions{IO: &stdio, Deps: deps, Build: cli.BuildInfo{Version: "test"}})
 
 	return cliResult{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }

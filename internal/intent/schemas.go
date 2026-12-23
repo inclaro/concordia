@@ -13,6 +13,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/jsonschema"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -68,20 +69,35 @@ func SchemaVersionOf(doc map[string]any) (version string, ok bool) {
 	return "", false
 }
 
+// schemaURL is a `$schema` or `$ref` URL string inside a CALM document or pattern.
+type schemaURL string
+
+// schemaDocRef identifies a schema-bearing document on disk and its workspace context.
+type schemaDocRef struct {
+	root     string
+	path     string
+	uri      string
+	declared schemaURL
+}
+
 // ReadSchemaVersion reads the CALM document at path and gives its release.
 // A read or JSON error, or a document that is not an object, is a CO-INT-001
 // *diag.Error. An unsupported CALM release `$schema` is a CO-INT-003 *diag.Error.
 // A `$schema` that names a pattern gives the PatternRelease of a local pattern,
 // and workspace.DefaultCalmSchemaVersion for a remote pattern or a pattern that
 // cannot be read (the loader reports those problems). uri is the diagnostic source.
-func ReadSchemaVersion(path, uri string) (string, error) {
-	doc, err := readSchemaDocument(path, uri)
+func ReadSchemaVersion(root, path, uri string) (string, error) {
+	ref := schemaDocRef{root: root, path: path, uri: uri}
+
+	doc, err := ref.read()
 	if err != nil {
 		return "", err
 	}
 
-	if declared, ok := doc["$schema"].(string); ok && !isCalmSchemaURL(declared) {
-		return declaredPatternRelease(path, declared), nil
+	if declared, ok := doc["$schema"].(string); ok && !schemaURL(declared).isCalm() {
+		ref.declared = schemaURL(declared)
+
+		return ref.patternRelease(), nil
 	}
 
 	version, ok := SchemaVersionOf(doc)
@@ -93,14 +109,14 @@ func ReadSchemaVersion(path, uri string) (string, error) {
 	return version, nil
 }
 
-// readSchemaDocument reads the JSON object at path. Any failure is a CO-INT-001
-// *diag.Error with uri as the diagnostic source.
-func readSchemaDocument(path, uri string) (map[string]any, error) {
+// read reads the JSON object at r.path. Any failure is a CO-INT-001
+// *diag.Error with r.uri as the diagnostic source.
+func (r schemaDocRef) read() (map[string]any, error) {
 	failure := func(detail string) error {
-		return diag.Fail(diag.INT001, diag.Detail(detail), diag.WithSource(diag.Source{URI: uri}))
+		return diag.Fail(diag.INT001, diag.Detail(detail), diag.WithSource(diag.Source{URI: r.uri}))
 	}
 
-	data, err := os.ReadFile(path) //nolint:gosec // the path comes from the workspace or the command line.
+	data, err := os.ReadFile(r.path)
 	if err != nil {
 		return nil, failure(err.Error())
 	}
@@ -118,17 +134,28 @@ func readSchemaDocument(path, uri string) (map[string]any, error) {
 	return doc, nil
 }
 
-// declaredPatternRelease gives the release of the pattern that a document at
-// path names in `$schema`. A remote pattern or a pattern that cannot be read
+// patternRelease gives the release of the pattern that a document at
+// r.path names in `$schema`. A remote pattern or a pattern that cannot be read
 // gives workspace.DefaultCalmSchemaVersion.
-func declaredPatternRelease(path, declared string) string {
+func (r schemaDocRef) patternRelease() string {
+	declared := string(r.declared)
 	if httpURL.MatchString(declared) {
 		return workspace.DefaultCalmSchemaVersion
 	}
 
 	file := declared
 	if !filepath.IsAbs(file) {
-		file = filepath.Join(filepath.Dir(path), filepath.FromSlash(pathpkg.Clean(declared)))
+		file = filepath.Join(filepath.Dir(r.path), filepath.FromSlash(pathpkg.Clean(declared)))
+	}
+
+	rel, err := filepath.Rel(r.root, file)
+	if err != nil {
+		return workspace.DefaultCalmSchemaVersion
+	}
+
+	file, err = fsutil.Confine(r.root, filepath.ToSlash(rel))
+	if err != nil {
+		return workspace.DefaultCalmSchemaVersion
 	}
 
 	_, pattern, err := readObjectFile(file)
@@ -144,7 +171,7 @@ func declaredPatternRelease(path, declared string) string {
 // form https://calm.finos.org/release/<r>/meta/… with a supported <r>. A pattern
 // without one gives workspace.DefaultCalmSchemaVersion.
 func PatternRelease(pattern map[string]any) string {
-	if r, ok := firstSchemaRef(pattern, releaseOfURL); ok {
+	if r, ok := firstSchemaRef(pattern, schemaURL.release); ok {
 		return r
 	}
 
@@ -153,7 +180,7 @@ func PatternRelease(pattern map[string]any) string {
 
 // firstSchemaRef gives the first result of pick on a `$ref` or `$schema` string
 // of a document (keys in sorted order, depth first).
-func firstSchemaRef(value any, pick func(string) (string, bool)) (string, bool) {
+func firstSchemaRef(value any, pick func(schemaURL) (string, bool)) (string, bool) {
 	switch typed := value.(type) {
 	case map[string]any:
 		return firstSchemaRefInMap(typed, pick)
@@ -168,10 +195,25 @@ func firstSchemaRef(value any, pick func(string) (string, bool)) (string, bool) 
 	return "", false
 }
 
-func firstSchemaRefInMap(tree map[string]any, pick func(string) (string, bool)) (string, bool) {
+type schemaEntry struct {
+	value any
+	key   string
+}
+
+func schemaRefURL(entry schemaEntry) (schemaURL, bool) {
+	if entry.key != keyRef && entry.key != keySchema {
+		return "", false
+	}
+
+	text, isStr := entry.value.(string)
+
+	return schemaURL(text), isStr
+}
+
+func firstSchemaRefInMap(tree map[string]any, pick func(schemaURL) (string, bool)) (string, bool) {
 	for _, key := range sortedKeys(tree) {
-		if text, isRef := schemaRefText(key, tree[key]); isRef {
-			if r, ok := pick(text); ok {
+		if ref, isRef := schemaRefURL(schemaEntry{key: key, value: tree[key]}); isRef {
+			if r, ok := pick(ref); ok {
 				return r, true
 			}
 		}
@@ -184,16 +226,9 @@ func firstSchemaRefInMap(tree map[string]any, pick func(string) (string, bool)) 
 	return "", false
 }
 
-// schemaRefText gives the string of a `$ref` or `$schema` member.
-func schemaRefText(key string, value any) (string, bool) {
-	text, isStr := value.(string)
-
-	return text, isStr && (key == keyRef || key == keySchema)
-}
-
-// releaseOfURL gives the supported CALM release of a URL https://calm.finos.org/release/<r>/meta/….
-func releaseOfURL(url string) (string, bool) {
-	rest, ok := strings.CutPrefix(url, calmReleasePrefix)
+// release gives the supported CALM release of a URL https://calm.finos.org/release/<r>/meta/….
+func (u schemaURL) release() (string, bool) {
+	rest, ok := strings.CutPrefix(string(u), calmReleasePrefix)
 	if !ok {
 		return "", false
 	}
@@ -210,10 +245,11 @@ func releaseOfURL(url string) (string, bool) {
 	return release, true
 }
 
-// isCalmSchemaURL says whether a URL names a schema of a CALM release or draft
-// (and not a pattern).
-func isCalmSchemaURL(url string) bool {
-	return strings.HasPrefix(url, calmReleasePrefix) || strings.HasPrefix(url, calmDraftPrefix)
+// isCalm says whether a URL names a schema of a CALM release or draft (and not a pattern).
+func (u schemaURL) isCalm() bool {
+	raw := string(u)
+
+	return strings.HasPrefix(raw, calmReleasePrefix) || strings.HasPrefix(raw, calmDraftPrefix)
 }
 
 // declaredSchemaText gives a `$schema` value as text for CO-INT-003.
@@ -229,47 +265,40 @@ func declaredSchemaText(v any) string {
 // (keys in sorted order, depth first) that names a CALM release schema that
 // Concordia does not support.
 func unsupportedRelease(value any) (string, bool) {
-	return firstSchemaRef(value, unsupportedReleaseURL)
+	return firstSchemaRef(value, schemaURL.unsupported)
 }
 
-// unsupportedReleaseURL gives the URL when it names a CALM release schema that
+// unsupported gives the URL when it names a CALM release schema that
 // Concordia does not support.
-func unsupportedReleaseURL(url string) (string, bool) {
-	if !isCalmSchemaURL(url) {
+func (u schemaURL) unsupported() (string, bool) {
+	if !u.isCalm() {
 		return "", false
 	}
 
-	if _, ok := releaseOfURL(url); ok {
+	if _, ok := u.release(); ok {
 		return "", false
 	}
 
-	return url, true
+	return string(u), true
 }
 
-// newRegistry makes a registry with the CALM schemas and the extension schema.
+// newRegistry shares immutable documents, but never compiler state.
 func newRegistry() (*jsonschema.Registry, error) {
-	reg := jsonschema.NewRegistry()
-	for _, v := range workspace.CalmSchemaVersions {
-		if err := reg.AddFS(schemaFS, "schemas/calm-"+v); err != nil {
-			return nil, fmt.Errorf("load CALM %s schemas: %w", v, err)
-		}
-
-		// A pattern may use calm.json as its `$schema`; the metaschema requires the
-		// CALM core vocabulary, which the CALM CLI (AJV) does not assert either.
-		reg.AllowVocabulary(calmReleasePrefix + v + "/meta/core.json")
-	}
-
-	if err := reg.AddFS(schemaFS, standardsDir); err != nil {
-		return nil, fmt.Errorf("load decorator standards: %w", err)
-	}
-
-	doc, err := schemaFS.ReadFile(extFile)
+	docs, err := baseDocs()
 	if err != nil {
-		return nil, fmt.Errorf("read extension schema: %w", err)
+		return nil, err
 	}
 
-	if _, err := reg.Add(doc); err != nil {
-		return nil, fmt.Errorf("load extension schema: %w", err)
+	reg := jsonschema.NewRegistry()
+	for _, doc := range docs.documents {
+		if err := reg.AddParsed(doc.id, doc.tree); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, v := range workspace.CalmSchemaVersions {
+		// CALM CLI (AJV) does not assert this vocabulary either.
+		reg.AllowVocabulary(calmReleasePrefix + v + "/meta/core.json")
 	}
 
 	return reg, nil
@@ -289,6 +318,10 @@ var schemas = sync.OnceValues(func() (*schemaSet, error) {
 		return nil, err
 	}
 
+	return compileSchemaSet(reg)
+})
+
+func compileSchemaSet(reg *jsonschema.Registry) (*schemaSet, error) {
 	set := &schemaSet{
 		calm:      map[string]*jsonschema.Schema{},
 		decorator: map[string]*jsonschema.Schema{},
@@ -296,53 +329,77 @@ var schemas = sync.OnceValues(func() (*schemaSet, error) {
 		standards: map[string]*jsonschema.Schema{},
 	}
 
+	if err := set.compileExtensions(reg); err != nil {
+		return nil, err
+	}
+
+	if err := set.compileReleases(reg); err != nil {
+		return nil, err
+	}
+
+	if err := set.compileStandards(reg); err != nil {
+		return nil, err
+	}
+
+	return set, nil
+}
+
+func (s *schemaSet) compileExtensions(reg *jsonschema.Registry) error {
 	for _, item := range []struct {
 		dst **jsonschema.Schema
 		id  string
 	}{
-		{&set.node, extPrefix + "node"},
-		{&set.relationship, extPrefix + "relationship"},
-		{&set.control, extPrefix + "controlConfig"},
+		{&s.node, extPrefix + "node"},
+		{&s.relationship, extPrefix + "relationship"},
+		{&s.control, extPrefix + "controlConfig"},
 	} {
 		compiled, err := reg.Compile(item.id)
 		if err != nil {
-			return nil, fmt.Errorf("compile %s: %w", item.id, err)
+			return fmt.Errorf("compile %s: %w", item.id, err)
 		}
 
 		*item.dst = compiled
 	}
 
+	return nil
+}
+
+func (s *schemaSet) compileReleases(reg *jsonschema.Registry) error {
 	for _, release := range workspace.CalmSchemaVersions {
 		compiled, err := reg.Compile(CalmSchemaID(release))
 		if err != nil {
-			return nil, fmt.Errorf("compile CALM %s: %w", release, err)
+			return fmt.Errorf("compile CALM %s: %w", release, err)
 		}
 
-		set.calm[release] = compiled
+		s.calm[release] = compiled
 
 		decorator, err := reg.Compile(CalmDecoratorID(release))
 		if err != nil {
-			return nil, fmt.Errorf("compile CALM %s decorator: %w", release, err)
+			return fmt.Errorf("compile CALM %s decorator: %w", release, err)
 		}
 
-		set.decorator[release] = decorator
+		s.decorator[release] = decorator
 
 		timeline, err := reg.Compile(CalmTimelineID(release))
 		if err != nil {
-			return nil, fmt.Errorf("compile CALM %s timeline: %w", release, err)
+			return fmt.Errorf("compile CALM %s timeline: %w", release, err)
 		}
 
-		set.timeline[release] = timeline
+		s.timeline[release] = timeline
 	}
 
+	return nil
+}
+
+func (s *schemaSet) compileStandards(reg *jsonschema.Registry) error {
 	for _, id := range standardIDs {
 		compiled, err := reg.Compile(id)
 		if err != nil {
-			return nil, fmt.Errorf("compile decorator standard %s: %w", id, err)
+			return fmt.Errorf("compile decorator standard %s: %w", id, err)
 		}
 
-		set.standards[id] = compiled
+		s.standards[id] = compiled
 	}
 
-	return set, nil
-})
+	return nil
+}

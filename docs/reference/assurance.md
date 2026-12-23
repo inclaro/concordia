@@ -8,17 +8,18 @@ Concordia reads this evidence in a trusted pipeline. It does not defend against 
 
 A claim is a statement that a rule can need. Each claim is enabled by one contract: the contract of the adapter or evaluator that can support it. The registry is owned by Concordia and is not part of the provider [capability profile](capability-profiles.md): registering a contract never changes the profile digest. `concordia doctor` lists the contracts, and the run manifest records the digest of the registry.
 
-A rule that needs a claim that no loaded contract enables is `unknown` with the reason `claim-not-enabled`. It never passes. Every contract is `experimental` for now: the severity of a rule that needs one of its claims is capped at `warning`, until the fixture suite of the contract is listed as passing in the registry.
+A rule that needs a claim that no loaded contract enables is `unknown` with the reason `claim-not-enabled`. It never passes. A contract marked `experimental` caps the severity of any rule that needs one of its claims at `warning`, until its fixture suite is verified and graduated in the registry. `rendering`, `network-policy`, `rbac`, `cloud-firewall`, and `sarif` are graduated and enforce `error` severity.
 
 | Contract | Kind | Enabled claims | Not enabled | Experimental |
 |---|---|---|---|---|
-| `cloud-firewall` (1.0.0) | evaluator | `cloud-network-isolation` | `network-isolation`, `effective-encryption-in-transit`, `cloud-iam`, `routing-reachability` | yes |
-| `network-policy` (1.0.0) | evaluator | `network-isolation` | `effective-encryption-in-transit`, `cni-specific-policy-evaluation`, `rbac-grants` | yes |
+| `cloud-firewall` (1.0.0) | evaluator | `cloud-network-isolation` | `network-isolation`, `effective-encryption-in-transit`, `cloud-iam`, `routing-reachability` | no |
+| `network-policy` (1.0.0) | evaluator | `network-isolation` | `effective-encryption-in-transit`, `cni-specific-policy-evaluation`, `rbac-grants` | no |
 | `plan` (1.0.0) | adapter | `planned-resources` | `deployment-succeeded`, `runtime-drift`, `cloud-iam-evaluation`, `encryption-evaluation` | yes |
 | `provenance` (1.0.0) | adapter | `exact-lineage`, `deployed-digest`, `deployment-succeeded`, `runtime-drift` | `slsa-level`, `absence-of-vulnerabilities`, `absence-of-malicious-code`, `correct-runtime-behavior` | yes |
 | `quality` (1.0.0) | adapter | `quality-scenario-verdict` | `architecture-meets-quality-attribute` | yes |
-| `rbac` (1.0.0) | evaluator | `rbac-grants` | `effective-authorization`, `cloud-iam`, `network-isolation` | yes |
-| `rendering` (1.0.0) | adapter | `complete-resource-set`, `container-occurrence-versions`, `resolved-selections` | `deployment-succeeded`, `network-isolation`, `exact-lineage`, `runtime-behavior` | yes |
+| `rbac` (1.0.0) | evaluator | `rbac-grants` | `effective-authorization`, `cloud-iam`, `network-isolation` | no |
+| `rendering` (1.0.0) | adapter | `complete-resource-set`, `container-occurrence-versions`, `resolved-selections` | `deployment-succeeded`, `network-isolation`, `exact-lineage`, `runtime-behavior` | no |
+| `sarif` (1.0.0) | adapter | `encrypted-in-transit` | `absence-of-all-vulnerabilities`, `runtime-tls-termination` | no |
 | `verification` (1.0.0) | adapter | `check-outcome` | `test-adequacy`, `code-coverage`, `absence-of-defects` | yes |
 
 Each enabled claim needs evidence of a stated level, a complete input, and a minimum integrity:
@@ -38,6 +39,7 @@ Each enabled claim needs evidence of a stated level, a complete input, and a min
 | `rbac-grants` | `rbac` | `rendered-or-evaluated` | `complete` | content verified by digest |
 | `check-outcome` | `verification` | `not-applicable` | `complete` | producer authenticated |
 | `quality-scenario-verdict` | `quality` | `not-applicable` | `complete` | content not verified |
+| `encrypted-in-transit` | `sarif` | `not-applicable` | `complete` | content not verified |
 
 The levels are those of the [deployment trace](../how-to/trace-a-deployment.md). `not-applicable` marks a claim that is not about a level of the trace. The integrity levels are ordered: `content not verified`, `content verified by digest`, `producer authenticated`. A `quality-scenario-verdict` in the `measured` mode also needs an admissible measurement statement, which is checked as a statement and not through this table.
 
@@ -515,6 +517,7 @@ An evaluator that cannot evaluate a construct gives `unknown` with a gap, for th
 | `invalid-selector`, `invalid-address-range`, `invalid-peer` | The document does not parse. |
 | `namespace-coverage-incomplete`, `cluster-coverage-incomplete` | The render of the namespace, or of the cluster-scoped resources, is not `complete`. |
 | `namespace-not-in-input`, `workload-not-in-input` | The result needs a namespace or a workload that is not in the rendered input. |
+| `workload-ambiguous` | More than one rendered workload has the endpoint's namespace and name, for example a Deployment and a Job. The query cannot distinguish their kinds and gives `unknown`. |
 | `missing-role-target`, `invalid-role-reference`, `aggregation-cycle` | A role that a binding names is missing or not valid, or aggregation refers to itself. |
 | `declared-evidence-only` | The input is declared-level evidence, which has no selectors and rules. |
 
@@ -740,6 +743,13 @@ The other reasons of the closed set are in [verdicts and coverage](../explanatio
 ## Diagnostics
 
 The codes `CO-PRV-001` to `CO-PRV-014` and `CO-QUA-001` to `CO-QUA-003` are in [diagnostics](diagnostics.md). A declaration that is not valid, an environment that is not declared, and a path outside the workspace root are errors with exit code 2. A renderer that is missing or different from its pin, and an OS sandbox that is required and unavailable, are errors with exit code 5. A problem in the content of an evidence source is a warning that makes the dependent claim `unknown`.
+
+## Scanners (SARIF) and Runtime Telemetry
+
+Concordia also ingests commodity security/IaC scanner reports and runtime service-graph telemetry declared under `assurance.scanners` and `assurance.telemetry` in `concordia.yaml`:
+
+- **`assurance.scanners`**: Reads standard SARIF 2.1.0 outputs from Semgrep, Trivy, Checkov, Kyverno, Kubescape, or similar scanners. Optional `sha256` verification ensures artifact integrity, optional `ruleIds` filters relevant rules, and file locations are attributed back to CALM nodes via the workspace binding set.
+- **`assurance.telemetry`**: Reads OpenTelemetry Service Graph, Cilium Hubble, or Grafana Tempo JSON exports (`otel-service-graph`, `hubble`, `tempo`) into `runtime-observation` evidence edges with `protocol`, `tls`, `port`, and `callCount` metadata for runtime drift and plaintext-edge detection.
 
 ## Related
 

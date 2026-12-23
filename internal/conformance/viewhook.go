@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/inclaro/concordia/internal/assessment"
-	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/edgekind"
 	"github.com/inclaro/concordia/internal/intent"
@@ -15,26 +14,28 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
-// ViewInput is the state of a run that the view checks read (`internal/views`): the model and the evidence as the
-// reconciliation sees them, the merged evidence with its entities and derived `placed-in` facts, the bindings,
-// the rules, the predicate coverage and the reconciliation result. It is plain data; no rule result, finding,
-// disposition, waiver, or baseline is in it, so a committed artifact does not depend on them.
-type ViewInput struct {
-	// Workspace is the loaded workspace (the view definitions, the environments, the projects).
-	Workspace *workspace.Workspace
-	// Reconcile is the input of the reconciliation of the run: the model, the binding set, the evidence and the
-	// supported edge kinds.
-	Reconcile *ReconcileInput
-	// Evidence is the merged evidence of the run, with the synthesized entities and the derived `placed-in` facts.
-	Evidence *observation.EvidenceQueryResult
-	// Bindings are the bindings of the workspace.
-	Bindings []binding.Binding
-	// Policies are the compiled rules of the run.
-	Policies []policy.RulePlan
-	// Coverage are the predicate coverage records of the run.
-	Coverage []observation.PredicateCoverage
-	// Reconciliation is the classification of the declared relationships.
-	Reconciliation []ReconciliationEntry
+type viewsIn struct {
+	viewInput *ViewInput
+}
+
+type viewsOut struct {
+	// structurizr is produced by the export verifier, not known before evaluation.
+	structurizr string
+	views       []ViewResult
+}
+
+type viewsValidationIn struct {
+	workspace *workspace.Workspace
+	model     *intent.ArchitectureModel
+}
+
+type viewsEvalIn struct {
+	workspace   *workspace.Workspace
+	viewInput   *ViewInput
+	evaluated   *EvaluateOutput
+	evaluation  *EvaluateInput
+	currency    *assessment.Evaluation
+	enforcement *EnforcementConfig
 }
 
 // ViewDiagnosticsFunc checks the view definitions of the workspace against the loaded model
@@ -44,15 +45,15 @@ type ViewInput struct {
 type ViewDiagnosticsFunc func(ctx context.Context, wspace *workspace.Workspace, model *intent.ArchitectureModel, git workspace.GitPort) ([]diag.Diagnostic, error)
 
 // checkViewDiagnostics runs Deps.ViewDiagnostics. With no hook it does nothing.
-func (c *checker) checkViewDiagnostics(ctx context.Context, wspace *workspace.Workspace, model *intent.ArchitectureModel) error {
-	hook := c.opts.Deps.ViewDiagnostics
+func checkViewDiagnostics(ctx context.Context, env *runEnv, input viewsValidationIn) ([]diag.Diagnostic, error) {
+	hook := env.opts.Deps.ViewDiagnostics
 	if hook == nil {
-		return nil
+		return nil, nil
 	}
 
-	found, err := hook(ctx, wspace, model, c.newGit(wspace.Root))
+	found, err := hook(ctx, input.workspace, input.model, env.newGit(input.workspace.Root))
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	failures := slices.DeleteFunc(slices.Clone(found), func(d diag.Diagnostic) bool { return d.Severity != diag.SeverityError })
@@ -65,12 +66,10 @@ func (c *checker) checkViewDiagnostics(ctx context.Context, wspace *workspace.Wo
 		first := failures[0]
 		first.Cause = append(slices.Clone(first.Cause), failures[1:]...)
 
-		return &diag.Error{Diagnostic: first, ExitCode: exit}
+		return nil, &diag.Error{Diagnostic: first, ExitCode: exit}
 	}
 
-	c.diags = append(c.diags, found...)
-
-	return nil
+	return found, nil
 }
 
 // ViewEvalInput is the input of Deps.EvaluateViews: the state of the run that the checks read, the Git port of the
@@ -110,46 +109,60 @@ type ViewEvaluation struct {
 type EvaluateViewsFunc func(ctx context.Context, in *ViewEvalInput) (*ViewEvaluation, error)
 
 // needsViewInput says whether the run keeps the state that the view checks read.
-func (c *checker) needsViewInput(wspace *workspace.Workspace) bool {
-	return c.opts.KeepViewInput || (len(wspace.Views) > 0 && c.opts.Deps.EvaluateViews != nil)
+func needsViewInput(env *runEnv, wspace *workspace.Workspace) bool {
+	return env.opts.KeepViewInput || (len(wspace.Views) > 0 && env.opts.Deps.EvaluateViews != nil)
 }
 
 // evaluateViews runs Deps.EvaluateViews after Evaluate and appends the rule results and findings to the output of
 // the evaluation, so that dispositions and the exit code treat them as normal findings. With no hook, or no
 // declared view, it does nothing.
-func (c *checker) evaluateViews(ctx context.Context, wspace *workspace.Workspace, evaluated *EvaluateOutput, input *EvaluateInput) error {
-	hook := c.opts.Deps.EvaluateViews
-	if hook == nil || len(wspace.Views) == 0 || c.viewInput == nil {
-		return nil
+func evaluateViews(ctx context.Context, env *runEnv, input *viewsEvalIn) (viewsOut, error) {
+	if !canEvaluateViews(env, input) {
+		return viewsOut{}, nil
 	}
 
-	onUnknown := policy.UnknownDisposition(wspace.Check.Unknown)
-	if c.opts.Unknown != "" {
-		onUnknown = c.opts.Unknown
-	}
+	wspace := input.workspace
 
-	out, err := hook(ctx, &ViewEvalInput{
-		State: c.viewInput, Git: c.newGit(wspace.Root), Getenv: c.opts.Deps.Getenv,
-		ToolVersion: c.opts.Env.ToolVersion, OnUnknown: onUnknown, Currency: c.currencyEvaluation(),
+	out, err := env.opts.Deps.EvaluateViews(ctx, &ViewEvalInput{
+		State: input.viewInput, Git: env.newGit(wspace.Root), Getenv: env.opts.Deps.Getenv,
+		ToolVersion: env.opts.Env.ToolVersion, OnUnknown: viewOnUnknown(env, wspace), Currency: input.currency,
 	})
 	if err != nil {
-		return err
+		return viewsOut{}, err
 	}
 
+	mergeViewEvaluation(out, input)
+	SortViews(out.Views)
+
+	return viewsOut{views: out.Views, structurizr: out.StructurizrVersion}, nil
+}
+
+func canEvaluateViews(env *runEnv, input *viewsEvalIn) bool {
+	if env.opts.Deps.EvaluateViews == nil || input.viewInput == nil {
+		return false
+	}
+
+	return len(input.workspace.Views) > 0
+}
+
+func viewOnUnknown(env *runEnv, wspace *workspace.Workspace) policy.UnknownDisposition {
+	if env.opts.Unknown != "" {
+		return env.opts.Unknown
+	}
+
+	return policy.UnknownDisposition(wspace.Check.Unknown)
+}
+
+func mergeViewEvaluation(out *ViewEvaluation, input *viewsEvalIn) {
 	for i := range out.Rules {
 		rule := &out.Rules[i]
-		rule.Enforcement = c.enforcement.Resolve(&rule.Plan, "").Mode
+		rule.Enforcement = input.enforcement.Resolve(&rule.Plan, "").Mode
 	}
 
-	for i := range out.Findings {
-		finding := &out.Findings[i]
+	applyDecisionEnforcement(out.Findings, out.Rules)
 
-		if at := slices.IndexFunc(out.Rules, func(r RuleResult) bool { return r.RuleID == finding.RuleID }); at >= 0 {
-			finding.Enforcement = out.Rules[at].Enforcement
-		}
-	}
-
-	completeFindings(out.Findings, out.Rules, input, evaluated.Reconciliation)
+	evaluated := input.evaluated
+	completeFindings(out.Findings, out.Rules, input.evaluation, evaluated.Reconciliation)
 
 	evaluated.RuleResults = append(evaluated.RuleResults, out.Rules...)
 	slices.SortStableFunc(evaluated.RuleResults, func(a, b RuleResult) int { return compareStrings(a.RuleID, b.RuleID) })
@@ -158,13 +171,6 @@ func (c *checker) evaluateViews(ctx context.Context, wspace *workspace.Workspace
 	slices.SortStableFunc(evaluated.Findings, func(a, b Finding) int {
 		return cmp.Or(compareStrings(a.RuleID, b.RuleID), compareStrings(a.Fingerprint, b.Fingerprint))
 	})
-
-	c.views = out.Views
-	c.structurizr = out.StructurizrVersion
-
-	SortViews(c.views)
-
-	return nil
 }
 
 // viewEvidenceKinds gives the canonical edge kinds that the checks of the declared views read: the code kinds
@@ -179,20 +185,28 @@ func viewEvidenceKinds(wspace *workspace.Workspace) []observation.CanonicalEdgeK
 	kinds := []observation.CanonicalEdgeKind{observation.KindCalls, observation.KindImports, observation.KindDiagramArrow}
 
 	for i := range wspace.Views {
-		if wspace.Views[i].Projection == nil {
-			continue
-		}
-
-		for _, token := range wspace.Views[i].Projection.EdgeKinds {
-			if resolved, ok := edgekind.Resolve(token); ok {
-				kinds = append(kinds, resolved...)
-			}
-		}
+		kinds = append(kinds, viewProjectionKinds(&wspace.Views[i])...)
 	}
 
 	slices.Sort(kinds)
 
 	return slices.Compact(kinds)
+}
+
+func viewProjectionKinds(view *workspace.View) []observation.CanonicalEdgeKind {
+	if view.Projection == nil {
+		return nil
+	}
+
+	var kinds []observation.CanonicalEdgeKind
+
+	for _, token := range view.Projection.EdgeKinds {
+		if resolved, ok := edgekind.Resolve(token); ok {
+			kinds = append(kinds, resolved...)
+		}
+	}
+
+	return kinds
 }
 
 // viewsNeedPlacement says whether a declared view reads the `placed-in` facts: a deployment view does.

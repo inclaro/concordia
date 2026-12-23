@@ -27,6 +27,30 @@ type Assurance struct {
 	Plans      []AssurancePlan      `json:"plans,omitempty"`
 	Producers  []Producer           `json:"producers,omitempty"`
 	Evaluators []AssuranceEvaluator `json:"evaluators,omitempty"`
+	Scanners   []AssuranceScanner   `json:"scanners,omitempty"`
+	Telemetry  []AssuranceTelemetry `json:"telemetry,omitempty"`
+}
+
+// AssuranceScanner declares an external SARIF 2.1.0 scanner report (such as semgrep, trivy,
+// checkov, kyverno, kubescape, or gitleaks) mapped to a Concordia assurance claim.
+type AssuranceScanner struct {
+	ID          string   `json:"id"`
+	Tool        string   `json:"tool"`
+	Format      string   `json:"format"`
+	File        string   `json:"file"`
+	MapsToClaim string   `json:"mapsToClaim"`
+	Environment string   `json:"environment,omitempty"`
+	SHA256      string   `json:"sha256,omitempty"`
+	RuleIDs     []string `json:"ruleIds,omitempty"`
+}
+
+// AssuranceTelemetry declares an exported OpenTelemetry Service Graph, Jaeger/Tempo, or
+// Cilium Hubble runtime topology snapshot ingested as runtime-observation edges.
+type AssuranceTelemetry struct {
+	ID          string `json:"id"`
+	Format      string `json:"format"`
+	File        string `json:"file"`
+	Environment string `json:"environment,omitempty"`
 }
 
 // AssuranceRendering holds the rendered sources and the confinement settings.

@@ -46,31 +46,37 @@ func (e *engine) anomalyIDs(anomaly *Anomaly) []string {
 	return sortedUnique(e.relatedIDs(anomaly.Paths))
 }
 
-// anomalyTargets are the targets of the finding of an anomaly: the missing successor, none for a duplicate ID, else
+// anomalyContext groups an anomaly with its resolved, sorted member IDs.
+type anomalyContext struct {
+	anomaly *Anomaly
+	ids     []string
+}
+
+// targets are the targets of the finding of an anomaly: the missing successor, none for a duplicate ID, else
 // the members.
-func anomalyTargets(anomaly *Anomaly, ids []string) []string {
-	if anomaly.Kind == ReasonMissingTarget {
-		return []string{anomaly.Value}
+func (c *anomalyContext) targets() []string {
+	if c.anomaly.Kind == ReasonMissingTarget {
+		return []string{c.anomaly.Value}
 	}
 
-	if anomaly.Kind == ReasonDuplicateID {
+	if c.anomaly.Kind == ReasonDuplicateID {
 		return nil
 	}
 
-	return ids
+	return c.ids
 }
 
 func (e *engine) anomalyFinding(plan *policy.RulePlan, anomaly *Anomaly) conformance.Finding {
-	ids := e.anomalyIDs(anomaly)
-	observed := e.anomalyText(anomaly, ids)
+	ctx := &anomalyContext{anomaly: anomaly, ids: e.anomalyIDs(anomaly)}
+	observed := e.anomalyText(ctx)
 	spec := &findingSpec{
-		Result: conformance.VerdictViolation, Reason: string(anomaly.Kind), Source: ids[0], Targets: anomalyTargets(anomaly, ids), Subject: ids[0],
+		Result: conformance.VerdictViolation, Reason: string(anomaly.Kind), Source: ctx.ids[0], Targets: ctx.targets(), Subject: ctx.ids[0],
 		Message: observed, Expected: "the supersession history of the decisions is consistent: one chain with a single head",
-		Observed: observed, Related: ids,
+		Observed: observed, Related: ctx.ids,
 	}
 
 	// The decision block and the place are those of the first member with provider evidence, in the order of the IDs.
-	if member := e.firstEvidenceMember(anomaly, ids); member != nil {
+	if member := e.firstEvidenceMember(ctx); member != nil {
 		spec.Location = &conformance.Location{Path: member.Path, Line: member.Decision.Line}
 		spec.Decision = e.memberBlock(member)
 	}
@@ -80,9 +86,9 @@ func (e *engine) anomalyFinding(plan *policy.RulePlan, anomaly *Anomaly) conform
 
 // firstEvidenceMember gives the history node of the first member of the anomaly that has provider evidence, in the
 // order of the IDs; nil when no member has any.
-func (e *engine) firstEvidenceMember(anomaly *Anomaly, ids []string) *HistoryNode {
-	for _, id := range ids {
-		if node := e.evidenceNodeNamed(anomaly.Paths, id); node != nil {
+func (e *engine) firstEvidenceMember(ctx *anomalyContext) *HistoryNode {
+	for _, id := range ctx.ids {
+		if node := e.evidenceNodeNamed(ctx.anomaly, id); node != nil {
 			return node
 		}
 	}
@@ -90,9 +96,9 @@ func (e *engine) firstEvidenceMember(anomaly *Anomaly, ids []string) *HistoryNod
 	return nil
 }
 
-// evidenceNodeNamed gives the history node of the first path whose canonical name is id and that has evidence.
-func (e *engine) evidenceNodeNamed(paths []string, id string) *HistoryNode {
-	for _, p := range paths {
+// evidenceNodeNamed gives the history node of the first anomaly path whose canonical name is id and that has evidence.
+func (e *engine) evidenceNodeNamed(anomaly *Anomaly, id string) *HistoryNode {
+	for _, p := range anomaly.Paths {
 		if e.nameOf(p) == id && e.nodes[p] != nil {
 			return e.nodes[p]
 		}
@@ -103,43 +109,28 @@ func (e *engine) evidenceNodeNamed(paths []string, id string) *HistoryNode {
 
 // memberBlock is the decision block of a history node.
 func (e *engine) memberBlock(member *HistoryNode) *conformance.FindingDecision {
+	decisionID := e.nameOf(member.Path)
+
+	var governs, enforcedBy []string
+
+	if dec := e.decisionAtNode(member); dec != nil {
+		decisionID = dec.Entry.ID
+		governs = dec.Subjects
+		enforcedBy = dec.RuleRefs()
+	}
+
 	return e.red.block(&blockSpec{
-		ID: e.registeredID(member.Path), Evidence: &member.Decision, Successors: e.relatedIDs(e.hist.Successors(member.Path)),
-		Predecessors: e.relatedIDs(e.hist.Predecessors(member.Path)), Governs: e.governsOf(member.Path), EnforcedBy: e.rulesOf(member.Path),
+		ID: decisionID, Evidence: &member.Decision, Successors: e.relatedIDs(e.hist.Successors(member.Path)),
+		Predecessors: e.relatedIDs(e.hist.Predecessors(member.Path)), Governs: governs, EnforcedBy: enforcedBy,
 	})
 }
 
-// decisionAtPath gives the registered decision whose provider evidence is at the path as written; nil when none is.
-func (e *engine) decisionAtPath(path string) *Decision {
+// decisionAtNode gives the registered decision whose provider evidence is at the member's path; nil when none is.
+func (e *engine) decisionAtNode(member *HistoryNode) *Decision {
 	for _, dec := range e.decisions {
-		if dec.Presence.Decision != nil && dec.Presence.Path == path {
+		if dec.Presence.Decision != nil && dec.Presence.Path == member.Path {
 			return dec
 		}
-	}
-
-	return nil
-}
-
-// registeredID gives the ID of the register entry that matched the path as written, else the canonical label.
-func (e *engine) registeredID(path string) string {
-	if dec := e.decisionAtPath(path); dec != nil {
-		return dec.Entry.ID
-	}
-
-	return e.nameOf(path)
-}
-
-func (e *engine) governsOf(path string) []string {
-	if dec := e.decisionAtPath(path); dec != nil {
-		return dec.Subjects
-	}
-
-	return nil
-}
-
-func (e *engine) rulesOf(path string) []string {
-	if dec := e.decisionAtPath(path); dec != nil {
-		return dec.RuleRefs()
 	}
 
 	return nil
@@ -155,8 +146,9 @@ func (e *engine) relatedIDs(paths []string) []string {
 }
 
 // anomalyText says what the anomaly is, naming the decisions.
-func (e *engine) anomalyText(anomaly *Anomaly, ids []string) string {
-	joined := strings.Join(ids, ", ")
+func (e *engine) anomalyText(ctx *anomalyContext) string {
+	anomaly := ctx.anomaly
+	joined := strings.Join(ctx.ids, ", ")
 
 	switch anomaly.Kind {
 	case ReasonCycle:

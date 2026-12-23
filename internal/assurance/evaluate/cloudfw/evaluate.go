@@ -46,12 +46,19 @@ func (e *Evaluator) Evaluate(q *Query) Result {
 	return finish(&res)
 }
 
-// evaluate applies the gates in order (plan coverage, endpoints, providers) and then asks the provider.
+// evaluate applies the gates in order (plan coverage, query port, endpoints, providers) and then asks the provider.
 func (e *Evaluator) evaluate(query *Query) Result {
 	if e.in.Coverage != assurance.CoverageComplete {
 		return unknownResult(evaluate.ReasonCoverageIncomplete, assurance.Gap{
 			Kind:   evaluate.GapIncompletePlan,
 			Detail: fmt.Sprintf("the plans of the environment have coverage %q", coverageText(e.in.Coverage)),
+		})
+	}
+
+	if query.Port < 1 || query.Port > maxPort {
+		return unknownResult(evaluate.ReasonUnsupportedConstruct, assurance.Gap{
+			Kind:   evaluate.GapInvalidPeer,
+			Detail: fmt.Sprintf("query port %d is not in 1-65535", query.Port),
 		})
 	}
 

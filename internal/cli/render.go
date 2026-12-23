@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/inclaro/concordia/internal/binding"
+	"github.com/inclaro/concordia/internal/bundle/export"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/fsutil"
@@ -93,22 +94,15 @@ func renderRun(ctx context.Context, app *Context, results string) (*projection.R
 	return projection.NewRunView(run), nil
 }
 
-// validateRenderFormat checks that format is dsl or an export format.
-func validateRenderFormat(format string) error {
-	if format == formatDSL {
-		return nil
+func requireRenderFormat(app *Context) error {
+	formats := make([]string, 1, len(projection.ExportFormats)+1)
+
+	formats[0] = formatDSL
+	for _, format := range projection.ExportFormats {
+		formats = append(formats, string(format))
 	}
 
-	exportFormats := make([]string, len(projection.ExportFormats))
-	for i, f := range projection.ExportFormats {
-		exportFormats[i] = string(f)
-	}
-
-	if slices.Contains(exportFormats, format) {
-		return nil
-	}
-
-	return diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("unsupported format '%s' (dsl, %s)", format, strings.Join(exportFormats, ", "))))
+	return requireFormat(app, formats...)
 }
 
 // validateRenderView checks --view and its need for --finding.
@@ -136,7 +130,7 @@ func checkRenderOptions(app *Context, opts *renderOptions) (format, cli string, 
 		format = formatDSL
 	}
 
-	if err := validateRenderFormat(format); err != nil {
+	if err := requireRenderFormat(app); err != nil {
 		return "", "", err
 	}
 
@@ -150,7 +144,7 @@ func checkRenderOptions(app *Context, opts *renderOptions) (format, cli string, 
 	}
 
 	if cli, err = projection.RequireCLI("--format "+format, app.IO.Getenv); err != nil {
-		return "", "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return "", "", err
 	}
 
 	return format, cli, nil
@@ -169,7 +163,7 @@ func renderArchitecturePath(ctx context.Context, app *Context, wsp *workspace.Wo
 
 	local, _, err := remote.ResolvePath(ctx, app.remoteResolver(wsp), source)
 	if err != nil {
-		return "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return "", err
 	}
 
 	if strings.HasPrefix(source, "https://") {
@@ -209,7 +203,7 @@ func loadRenderModel(ctx context.Context, app *Context, wsp *workspace.Workspace
 		Remote: func(u string) (string, string, string) { return res.Resolve(ctx, u) },
 	})
 	if err := policy.ThrowOnErrors(loaded.Diagnostics); err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	if loaded.Model == nil {
@@ -277,7 +271,7 @@ func buildRenderDSL(app *Context, wsp *workspace.Workspace, model *intent.Archit
 	}
 
 	if err := policy.ThrowOnErrors(bindings.Diagnostics); err != nil {
-		return "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return "", err
 	}
 
 	var diagnostics []diag.Diagnostic
@@ -289,7 +283,7 @@ func buildRenderDSL(app *Context, wsp *workspace.Workspace, model *intent.Archit
 
 	dsl, err := projection.ToStructurizrDSL(model, job.run, dslOpts)
 	if err != nil {
-		return "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return "", err
 	}
 
 	for _, d := range diagnostics {
@@ -319,24 +313,9 @@ func writeRenderDSL(app *Context, wsp *workspace.Workspace, opts *renderOptions,
 
 // renderWithRun renders the job.
 func renderWithRun(ctx context.Context, app *Context, job *renderJob) error {
-	wsp, err := app.LoadWorkspace()
+	wsp, model, err := prepareRenderRun(ctx, app, job)
 	if err != nil {
 		return err
-	}
-
-	model, err := loadRenderModel(ctx, app, wsp, job.opts)
-	if err != nil {
-		return err
-	}
-
-	if err := checkRenderFocus(model, job.opts.focus); err != nil {
-		return err
-	}
-
-	if job.run == nil {
-		if job.run, err = renderRun(ctx, app, job.opts.results); err != nil {
-			return err
-		}
 	}
 
 	dsl, err := buildRenderDSL(app, wsp, model, job)
@@ -356,6 +335,30 @@ func renderWithRun(ctx context.Context, app *Context, job *renderJob) error {
 	}
 
 	return exportRendered(ctx, app, job, out)
+}
+
+func prepareRenderRun(ctx context.Context, app *Context, job *renderJob) (*workspace.Workspace, *intent.ArchitectureModel, error) {
+	wsp, err := app.LoadWorkspace()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	model, err := loadRenderModel(ctx, app, wsp, job.opts)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err := checkRenderFocus(model, job.opts.focus); err != nil {
+		return nil, nil, err
+	}
+
+	if job.run == nil {
+		if job.run, err = renderRun(ctx, app, job.opts.results); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	return wsp, model, nil
 }
 
 // renderBuildGlobs match the build files that bind a dynamic view to its elements.
@@ -392,12 +395,17 @@ func renderDSLOptions(wsp *workspace.Workspace, opts *renderOptions, run *projec
 // exportRendered validates the DSL file with the Structurizr CLI, exports it and opens the result for --open.
 func exportRendered(ctx context.Context, app *Context, job *renderJob, out renderOutput) error {
 	if err := projection.Validate(ctx, job.cli, out.dslPath); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	exportDir := filepath.Join(out.outDir, job.format)
-	if err := projection.Export(ctx, job.cli, out.dslPath, projection.ExportFormat(job.format), exportDir); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+	if err := projection.Export(ctx, &projection.ExportRequest{
+		CLI:       job.cli,
+		DSLPath:   out.dslPath,
+		Format:    projection.ExportFormat(job.format),
+		OutputDir: exportDir,
+	}); err != nil {
+		return err
 	}
 
 	app.Err(fmt.Sprintf("exported %s: %s\n", job.format, exportDir))
@@ -431,7 +439,7 @@ func findingByPrefix(run *projection.RunView, wanted, hex string) (*conformance.
 
 	if len(hex) >= minPrefixLength {
 		for i := range run.Findings {
-			if strings.HasPrefix(hexOf(run.Findings[i].Fingerprint), hex) {
+			if strings.HasPrefix(export.HexOf(run.Findings[i].Fingerprint), hex) {
 				hits = append(hits, &run.Findings[i])
 			}
 		}
@@ -529,6 +537,9 @@ func dynamicSteps(finding *conformance.Finding, bindings []binding.Binding, buil
 
 	for i := range finding.EvidencePath {
 		step := &finding.EvidencePath[i]
+		if step.Node == nil && step.Edge == nil {
+			continue
+		}
 
 		if step.Edge != nil {
 			walk.noteEdge(step.Edge)
@@ -550,7 +561,7 @@ func dynamicSteps(finding *conformance.Finding, bindings []binding.Binding, buil
 // dynamicPathOf makes the dynamic view of the finding with the given fingerprint prefix.
 // It gives nil and no error when the path stays inside one element (PRJ008 is then in diagnostics).
 func dynamicPathOf(run *projection.RunView, wanted string, bindings []binding.Binding, buildFiles []string, diagnostics *[]diag.Diagnostic) (*projection.DynamicPath, error) {
-	hex := hexOf(wanted)
+	hex := export.HexOf(wanted)
 
 	finding, err := findingByPrefix(run, wanted, hex)
 	if err != nil {
@@ -565,7 +576,7 @@ func dynamicPathOf(run *projection.RunView, wanted string, bindings []binding.Bi
 	}
 
 	return &projection.DynamicPath{
-		Key:   "evidence-" + hex[:min(fingerprintShort, len(hex))],
+		Key:   "evidence-" + firstHex(wanted),
 		Title: finding.RuleID + ": " + finding.Message,
 		Steps: steps,
 	}, nil
@@ -578,7 +589,7 @@ func dynamicLabel(e *conformance.StepEdge) string {
 
 	label := e.NativeKind + " " + string(e.Confidence)
 	if e.Location != nil {
-		label += " " + locationText(e.Location)
+		label += " " + export.LocationText(e.Location)
 	}
 
 	return label

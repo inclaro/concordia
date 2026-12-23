@@ -43,18 +43,20 @@ const (
 	RBACGrants                  ID = "rbac-grants"
 	CheckOutcome                ID = "check-outcome"
 	QualityScenarioVerdict      ID = "quality-scenario-verdict"
+	EncryptedInTransit          ID = "encrypted-in-transit"
 )
 
-// IDs gives the thirteen registered claims in registry order.
+// IDs gives the fourteen registered claims in registry order.
 func IDs() []ID {
 	return []ID{
 		CompleteResourceSet, ContainerOccurrenceVersions, ResolvedSelections, PlannedResources,
 		ExactLineage, DeployedDigest, DeploymentSucceeded, RuntimeDrift,
 		NetworkIsolation, CloudNetworkIsolation, RBACGrants, CheckOutcome, QualityScenarioVerdict,
+		EncryptedInTransit,
 	}
 }
 
-// Registered says whether the id is one of the thirteen claims.
+// Registered says whether the id is one of the fourteen claims.
 func Registered(id ID) bool { return slices.Contains(IDs(), id) }
 
 // LevelNotApplicable is the evidence level of a claim that is not about a level of the deployment trace, such as the

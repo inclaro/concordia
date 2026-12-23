@@ -185,6 +185,10 @@ func isMissingWorkspace(err error) bool {
 }
 
 func policyList(app *Context, opts *policyListOptions) error {
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return err
+	}
+
 	configured, err := configuredRows(app, opts.rules)
 	if err != nil {
 		return err

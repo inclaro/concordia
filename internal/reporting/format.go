@@ -40,9 +40,9 @@ func isShownUnknown(rule *conformance.RuleResult) bool {
 	return rule.Verdict == conformance.VerdictUnknown && rule.Plan.EvidenceRequirements.OnUnknown != policy.UnknownIgnore
 }
 
-// xmlEscape escapes text for an XML attribute or text node. Control characters, which XML 1.0
+// XMLEscape escapes text for an XML attribute or text node. Control characters, which XML 1.0
 // forbids and a terminal would act on, are first replaced by a visible escape (redact.Sanitize).
-func xmlEscape(s string) string {
+func XMLEscape(s string) string {
 	var out strings.Builder
 
 	for _, char := range redact.Sanitize(s) {

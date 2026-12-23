@@ -167,7 +167,7 @@ func (l *Logger) Trace(ev TraceEvent) {
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 
-	if err := enc.Encode(traceLine{TS: clock.ISO(time.Now()), RunID: l.runID, TraceEvent: ev}); err != nil {
+	if err := enc.Encode(traceLine{TS: clock.ISO(clock.Now()), RunID: l.runID, TraceEvent: ev}); err != nil {
 		return
 	}
 

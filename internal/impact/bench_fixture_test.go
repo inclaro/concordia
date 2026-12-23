@@ -48,17 +48,27 @@ type observed struct {
 	entities, links int
 }
 
+// freezeSpec holds the parameters for freezing an observed graph from a client.
+type freezeSpec struct {
+	name    string
+	client  observation.Client
+	project string
+	head    string
+	kinds   []string
+}
+
 // freeze reads the evidence of a client the way the pipeline does and keeps the edge identities.
-func freeze(tb testing.TB, name string, client observation.Client, project, head string, kinds []string) *observed {
+func freeze(tb testing.TB, spec *freezeSpec) *observed {
 	tb.Helper()
 
-	provider := observation.NewCbmProvider(observation.CbmProviderOptions{Client: client, ExecutableVersion: "0.12.1"})
+	provider := observation.NewCbmProvider(observation.CbmProviderOptions{Client: spec.client, ExecutableVersion: "0.12.1"})
 
-	ref, err := provider.Freeze(context.Background(), observation.FreezeRequest{Project: project, GitRevision: head})
+	ref, err := provider.Freeze(context.Background(), observation.FreezeRequest{Project: spec.project, GitRevision: spec.head})
 	if err != nil {
-		tb.Fatalf("freeze %s: %v", name, err)
+		tb.Fatalf("freeze %s: %v", spec.name, err)
 	}
 
+	kinds := spec.kinds
 	if kinds == nil {
 		for _, t := range ref.Schema.EdgeTypes {
 			kinds = append(kinds, t.Type)
@@ -67,16 +77,16 @@ func freeze(tb testing.TB, name string, client observation.Client, project, head
 
 	res, err := provider.FetchEdges(context.Background(), ref, kinds)
 	if err != nil {
-		tb.Fatalf("fetch %s: %v", name, err)
+		tb.Fatalf("fetch %s: %v", spec.name, err)
 	}
 
-	out := &observed{name: name, entities: ref.Nodes, links: ref.Edges}
+	out := &observed{name: spec.name, entities: ref.Nodes, links: ref.Edges}
 	for _, e := range res.Edges {
 		out.edges = append(out.edges, fmt.Sprintf("%s:%s->%s", e.Kind, e.From, e.To))
 	}
 
 	if len(out.edges) == 0 {
-		tb.Fatalf("%s has no observed edges", name)
+		tb.Fatalf("%s has no observed edges", spec.name)
 	}
 
 	return out
@@ -92,7 +102,13 @@ func commerceGraph(tb testing.TB) *observed {
 	}
 
 	// The native kinds that the pipeline asked for when the recording was made.
-	return freeze(tb, "commerce", client, commerceProject, client.HeadSHA(), []string{"CALLS", "DEFINES", "DEFINES_METHOD", "IMPORTS"})
+	return freeze(tb, &freezeSpec{
+		name:    "commerce",
+		client:  client,
+		project: commerceProject,
+		head:    client.HeadSHA(),
+		kinds:   []string{"CALLS", "DEFINES", "DEFINES_METHOD", "IMPORTS"},
+	})
 }
 
 // generatedGraph is a larger graph from internal/testutil/fakegraph.go: files in packages, each importing the files of
@@ -120,7 +136,12 @@ func generatedGraph(tb testing.TB, files, fanout int) *observed {
 
 	graph := testutil.NewFakeGraph("generated", nodes, edges)
 
-	return freeze(tb, "generated", observation.NewFakeClient(graph.Handler, ""), "generated", graph.HeadSHA, nil)
+	return freeze(tb, &freezeSpec{
+		name:    "generated",
+		client:  observation.NewFakeClient(graph.Handler, ""),
+		project: "generated",
+		head:    graph.HeadSHA,
+	})
 }
 
 // benchFacts is the fact source of the benchmark: one public-entry-point item per identity. A change of a host moves
@@ -145,7 +166,11 @@ func newBenchFacts(g *observed) *benchFacts {
 }
 
 func (f *benchFacts) set(identity, variant string) {
-	f.items[identity] = impact.V1().NewItem(impact.KindPublicEntryPoint, identity, impact.Facets{"host": {hostOf(identity, variant)}, "path": {"/"}}, nil, nil)
+	f.items[identity] = impact.V1().NewItem(&impact.ItemInput{
+		Kind:     impact.KindPublicEntryPoint,
+		Identity: identity,
+		Facets:   impact.Facets{"host": {hostOf(identity, variant)}, "path": {"/"}},
+	})
 }
 
 func (f *benchFacts) Items(_ context.Context, sel impact.Selector) (impact.Match, error) { //nolint:gocritic // implements impact.FactSource.

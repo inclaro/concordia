@@ -46,17 +46,12 @@ func calmCoreParses(doc obj) bool {
 // calmReleaseSchema gives the parsed calm.json of a CALM release (the pattern of
 // a document whose `$schema` names the release).
 func calmReleaseSchema(version string) any {
-	data, err := schemaFS.ReadFile("schemas/calm-" + version + "/calm.json")
+	docs, err := baseDocs()
 	if err != nil {
 		return nil
 	}
 
-	var tree any
-	if json.Unmarshal(data, &tree) != nil {
-		return nil
-	}
-
-	return tree
+	return docs.calm[CalmSchemaID(version)]
 }
 
 // controlLocation is one control of the architecture (control-iteration.ts).
@@ -139,23 +134,23 @@ func (l *loader) controlRequirement(detail obj, pointer string, patternDoc any) 
 		return
 	}
 
-	config, ok := l.requirementConfig(detail, pointer)
+	config, configPointer, ok := l.requirementConfig(detail, pointer)
 	if !ok || !truthy(config) {
 		return
 	}
 
 	for _, e := range schema.Validate(config) {
-		l.controlError(pointer+e.InstancePath, e.Message)
+		l.controlError(configPointer+e.InstancePath, e.Message)
 	}
 }
 
 // requirementConfig gives the config of a control requirement: the document
-// behind config-url, or the inline config. It is false where config-url does not
-// load.
-func (l *loader) requirementConfig(detail obj, pointer string) (any, bool) {
+// behind config-url, or the inline config, together with the JSON Pointer to
+// that config. It is false where config-url does not load.
+func (l *loader) requirementConfig(detail obj, pointer string) (value any, configPointer string, ok bool) {
 	ref, hasURL := detail["config-url"]
 	if !hasURL {
-		return detail["config"], true
+		return detail["config"], pointer + "/config", true
 	}
 
 	refText := jsString(ref)
@@ -166,10 +161,10 @@ func (l *loader) requirementConfig(detail obj, pointer string) (any, bool) {
 			l.controlError(pointer, fmt.Sprintf("Could not load config from '%s': %s", refText, err))
 		}
 
-		return nil, false
+		return nil, "", false
 	}
 
-	return value, true
+	return value, pointer, true
 }
 
 // requirementRef locates the requirement-url of a control requirement: the URL
@@ -282,7 +277,7 @@ func compileByID(id string) (*jsonschema.Schema, error) {
 		return nil, err
 	}
 
-	return reg.Compile(id) //nolint:wrapcheck // the caller adds the URL.
+	return reg.Compile(id)
 }
 
 // errUnresolved is the error of a remote reference that did not resolve; the

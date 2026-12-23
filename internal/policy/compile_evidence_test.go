@@ -7,6 +7,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/intent"
+	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
 )
 
@@ -109,12 +110,74 @@ func TestEvidenceEdgeKindsBytesAndLanguages(t *testing.T) {
 		t.Errorf("confidence = %+v", req.EdgeKindConfidence)
 	}
 
-	if req.MinimumByteCoverage == nil || *req.MinimumByteCoverage != 0.9 || req.LanguageThreshold() != 0.8 {
-		t.Errorf("bytes/languages = %v / %v", req.MinimumByteCoverage, req.LanguageThreshold())
+	if req.MinimumByteCoverage == nil || *req.MinimumByteCoverage != 0.9 {
+		t.Errorf("bytes = %v, want 0.9", req.MinimumByteCoverage)
+	}
+
+	if req.LanguageThreshold() != 0.8 {
+		t.Errorf("languages = %v, want 0.8", req.LanguageThreshold())
 	}
 
 	if plain := compileOne(t, pack(rule("    subject: {calmNodes: [billing]}\n    declaredOnly: {edges: [IMPORTS]}\n"))); plain.Plans[0].EvidenceRequirements.LanguageThreshold() != 0.95 {
 		t.Errorf("language threshold = %v", plain.Plans[0].EvidenceRequirements.LanguageThreshold())
+	}
+}
+
+func TestEvidenceEdgeKindConfidenceExpandsAliases(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		want  map[observation.CanonicalEdgeKind]observation.Confidence
+		name  string
+		edges string
+	}{
+		{
+			name:  "all configures kinds",
+			edges: "configures",
+			want: map[observation.CanonicalEdgeKind]observation.Confidence{
+				observation.KindConfiguresEnvAccess:  "resolved",
+				observation.KindConfiguresEnvSet:     "resolved",
+				observation.KindConfiguresEnvRead:    "resolved",
+				observation.KindConfiguresKeySymbol:  "resolved",
+				observation.KindConfiguresHelmValues: "resolved",
+			},
+		},
+		{
+			name:  "only traversed kinds",
+			edges: "configures-key-symbol",
+			want: map[observation.CanonicalEdgeKind]observation.Confidence{
+				observation.KindConfiguresKeySymbol: "resolved",
+			},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			body := "    subject: {calmNodes: [billing]}\n    declaredOnly: {edges: [" + tt.edges + "]}\n" +
+				"    evidence:\n      edgeKinds: {configures: resolved}\n"
+			supported, _ := policy.ResolveEdgeKind("configures")
+
+			res, err := policy.CompilePolicies(
+				[]policy.PolicyFile{pack(rule(body))},
+				model(),
+				policy.ProviderCaps{SupportedCanonicalKinds: supported},
+				&policy.CompileOverrides{},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			wantCodes(t, &res)
+
+			if len(res.Plans) != 1 {
+				t.Fatalf("plans = %v", res.Plans)
+			}
+
+			if got := res.Plans[0].EvidenceRequirements.EdgeKindConfidence; !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("edge kind confidence = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

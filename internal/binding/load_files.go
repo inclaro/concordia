@@ -24,8 +24,9 @@ func ExpandFileGlobs(root string, globs []string) ([]string, error) {
 	}
 
 	out := []string{}
+	walker := &dirWalk{root: root, match: fsutil.GlobMatcher(globs), out: &out}
 
-	err := filepath.WalkDir(root, globWalker(root, fsutil.GlobMatcher(globs), &out))
+	err := filepath.WalkDir(root, walker.walk)
 	if err != nil {
 		return nil, fmt.Errorf("walk workspace %s: %w", root, err)
 	}
@@ -35,102 +36,119 @@ func ExpandFileGlobs(root string, globs []string) ([]string, error) {
 	return out, nil
 }
 
-// globWalker gives the walk function that adds the regular files under root
-// that match to out, and skips the directories in skipDirs.
-func globWalker(root string, match func(string) bool, out *[]string) fs.WalkDirFunc {
-	return func(current string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
+type dirWalk struct {
+	match func(string) bool
+	out   *[]string
+	root  string
+}
 
-		if entry.IsDir() {
-			return skipDirOf(root, current, entry)
-		}
+func (w *dirWalk) walk(current string, entry fs.DirEntry, err error) error {
+	if err != nil {
+		return err
+	}
 
-		if !entry.Type().IsRegular() {
-			return nil
-		}
-
-		rel, relErr := fsutil.ToPosixRelative(root, current)
-		if relErr != nil {
-			return relErr
-		}
-
-		if match(rel) {
-			*out = append(*out, rel)
+	if entry.IsDir() {
+		if current != w.root && isSkippedDir(entry) {
+			return filepath.SkipDir
 		}
 
 		return nil
 	}
-}
 
-// skipDirOf gives filepath.SkipDir for a directory under root that the walk does not enter.
-func skipDirOf(root, current string, entry fs.DirEntry) error {
-	if current != root && slices.Contains(skipDirs, entry.Name()) {
-		return filepath.SkipDir
+	if !entry.Type().IsRegular() {
+		return nil
+	}
+
+	rel, relErr := fsutil.ToPosixRelative(w.root, current)
+	if relErr != nil {
+		return relErr
+	}
+
+	if w.match(rel) {
+		*w.out = append(*w.out, rel)
 	}
 
 	return nil
 }
 
-// bindingFileProblem makes the CO-BND-002 diagnostic of a BindingSet file.
-func bindingFileProblem(file, detail, pointer string, line int) diag.Diagnostic {
-	return diag.New(diag.BND002, diag.Detail(detail),
-		diag.WithSource(diag.Source{URI: file, Pointer: pointer, Line: line}))
+// isSkippedDir reports whether a directory entry is excluded from workspace traversal.
+func isSkippedDir(entry fs.DirEntry) bool {
+	return slices.Contains(skipDirs, entry.Name())
 }
 
-// cannotParseProblems makes the one diagnostic of a BindingSet file that cannot be parsed.
-func cannotParseProblems(file string, err error) []diag.Diagnostic {
-	return []diag.Diagnostic{bindingFileProblem(file, "cannot parse: "+err.Error(), "", 0)}
+type bindingFile struct {
+	root string
+	path string
+}
+
+type fileProblem struct {
+	detail  string
+	pointer string
+	line    int
 }
 
 // readSet reads and validates one BindingSet file.
 func readSet(root, file string) ([]rawBinding, []diag.Diagnostic) {
-	text, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file))) //nolint:gosec // the file matched the workspace binding globs.
+	return (bindingFile{root: root, path: file}).read()
+}
+
+func (f bindingFile) read() ([]rawBinding, []diag.Diagnostic) {
+	text, err := os.ReadFile(filepath.Join(f.root, filepath.FromSlash(f.path)))
 	if err != nil {
-		return nil, cannotParseProblems(file, err)
+		return nil, f.cannotParse(err)
 	}
 
 	doc, problems := yamlparse.Parse(text)
 	if len(problems) > 0 {
-		return nil, yamlProblems(file, problems)
+		return nil, f.yamlProblems(problems)
 	}
 
 	if errs := bindingSchema().Validate(doc); len(errs) > 0 {
-		return nil, schemaProblems(file, errs)
+		return nil, f.schemaProblems(errs)
 	}
 
-	return decodeRawSet(file, doc)
+	return f.decodeRawSet(doc)
 }
 
-func yamlProblems(file string, problems []yamlparse.Problem) []diag.Diagnostic {
+// problem makes the CO-BND-002 diagnostic of a BindingSet file.
+func (f bindingFile) problem(p fileProblem) diag.Diagnostic {
+	return diag.New(diag.BND002, diag.Detail(p.detail),
+		diag.WithSource(diag.Source{URI: f.path, Pointer: p.pointer, Line: p.line}))
+}
+
+// cannotParse makes the one diagnostic of a BindingSet file that cannot be parsed.
+func (f bindingFile) cannotParse(err error) []diag.Diagnostic {
+	return []diag.Diagnostic{f.problem(fileProblem{detail: "cannot parse: " + err.Error()})}
+}
+
+func (f bindingFile) yamlProblems(problems []yamlparse.Problem) []diag.Diagnostic {
 	out := make([]diag.Diagnostic, len(problems))
 	for i, p := range problems {
-		out[i] = bindingFileProblem(file, "cannot parse: "+p.Message, "", p.Line)
+		out[i] = f.problem(fileProblem{detail: "cannot parse: " + p.Message, line: p.Line})
 	}
 
 	return out
 }
 
-func schemaProblems(file string, errs []jsonschema.Error) []diag.Diagnostic {
+func (f bindingFile) schemaProblems(errs []jsonschema.Error) []diag.Diagnostic {
 	out := make([]diag.Diagnostic, len(errs))
 	for i, e := range errs {
-		out[i] = bindingFileProblem(file, e.Message, e.InstancePath, 0)
+		out[i] = f.problem(fileProblem{detail: e.Message, pointer: e.InstancePath})
 	}
 
 	return out
 }
 
 // decodeRawSet decodes the parsed document of a BindingSet file.
-func decodeRawSet(file string, doc any) ([]rawBinding, []diag.Diagnostic) {
+func (f bindingFile) decodeRawSet(doc any) ([]rawBinding, []diag.Diagnostic) {
 	data, err := json.Marshal(doc)
 	if err != nil {
-		return nil, cannotParseProblems(file, err)
+		return nil, f.cannotParse(err)
 	}
 
 	var set rawBindingSet
 	if err := json.Unmarshal(data, &set); err != nil {
-		return nil, cannotParseProblems(file, err)
+		return nil, f.cannotParse(err)
 	}
 
 	return set.Bindings, nil

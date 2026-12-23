@@ -1,10 +1,8 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/inclaro/concordia/internal/conformance"
@@ -53,20 +51,31 @@ func indexSelected(ctx context.Context, req *indexRequest) ([]indexSummary, erro
 		},
 	}
 
-	results, repos, err := run.indexAll(ctx)
+	states, err := run.indexAll(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	if len(req.wsp.Observation.Projects) >= 2 {
+		allReused := allProjectsReused(states)
 		for i := range req.selected {
-			run.crossIndex(ctx, &req.selected[i], repos[i])
+			if !shouldCrossIndexProject(&states[i], allReused) {
+				continue
+			}
+
+			if targets, ok := run.crossIndex(ctx, &req.selected[i], states[i].repo); ok {
+				states[i].crossTargets = targets
+				states[i].crossSynced = true
+			} else {
+				states[i].crossTargets = nil
+				states[i].crossSynced = false
+			}
 		}
 	}
 
 	req.app.Logger.Trace(logger.TraceEvent{Phase: "index", Event: "ready", DurationMs: logger.Millis(time.Since(start))})
 
-	return run.finishAll(ctx, results)
+	return run.finishAll(ctx, states)
 }
 
 // indexPollInterval is the time between two polls of the index status.
@@ -78,25 +87,60 @@ func indexPollInterval(app *Context) time.Duration {
 	return app.Deps.PollInterval
 }
 
-// indexAll indexes each selected project and waits until it is ready. It gives the result of each project by name
-// and the repository path that each was indexed from, in the order of the selection.
-func (r *indexRun) indexAll(ctx context.Context) (results map[string]observation.IndexResult, repos []string, err error) {
-	repos = make([]string, len(r.selected))
-	results = make(map[string]observation.IndexResult, len(r.selected))
+// indexAll indexes each selected project and waits until it is ready, reusing a sound cached index when
+// the repository files and live graph structure match. It returns one state per selected project in order.
+func (r *indexRun) indexAll(ctx context.Context) ([]projectIndexState, error) {
+	states := make([]projectIndexState, len(r.selected))
 
 	for i := range r.selected {
 		proj := &r.selected[i]
-		repos[i] = r.repoOf(proj)
+		repo := r.repoOf(proj)
 
-		result, err := r.indexProject(ctx, proj, repos[i])
-		if err != nil {
-			return nil, nil, err
+		if cached, ok := r.tryReuseProjectIndex(ctx, proj); ok {
+			states[i] = reusedProjectState(repo, &cached)
+
+			continue
 		}
 
-		results[proj.Name] = result
+		state := projectIndexState{repo: repo, preTree: r.capturePreTree(ctx, repo)}
+
+		result, err := r.indexProject(ctx, proj, repo)
+		if err != nil {
+			return nil, err
+		}
+
+		state.result = result
+		states[i] = state
 	}
 
-	return results, repos, nil
+	return states, nil
+}
+
+func reusedProjectState(repo string, cached *reusedProject) projectIndexState {
+	tree := cached.tree
+
+	return projectIndexState{
+		preTree:      &tree,
+		crossTargets: cached.crossTargets,
+		repo:         repo,
+		reusedRev:    tree.revision,
+		result:       cached.result,
+		reused:       true,
+		crossSynced:  cached.crossSynced,
+	}
+}
+
+func (r *indexRun) capturePreTree(ctx context.Context, repo string) *gitTreeSnapshot {
+	if !r.cacheWriteEligible() {
+		return nil
+	}
+
+	pre, ok := r.cleanGitTree(ctx, repo)
+	if !ok {
+		return nil
+	}
+
+	return &pre
 }
 
 // repoOf is the repository path that the project is indexed from.
@@ -111,7 +155,7 @@ func (r *indexRun) repoOf(proj *workspace.Project) string {
 func (r *indexRun) indexProject(ctx context.Context, proj *workspace.Project, repo string) (observation.IndexResult, error) {
 	result, err := indexRepository(ctx, r.conn.Client, map[string]any{
 		"repo_path":   repo,
-		"mode":        cmp.Or(r.opts.mode, string(r.wsp.Observation.IndexMode)),
+		"mode":        r.effectiveMode(),
 		keyName:       proj.Name,
 		"persistence": r.opts.persist,
 	})
@@ -128,16 +172,8 @@ func (r *indexRun) indexProject(ctx context.Context, proj *workspace.Project, re
 
 // crossIndex runs the CBM cross-repository matching of one project against the other projects of
 // the workspace. A failure is a warning (CO-OBS-014): the index continues without cross edges.
-func (r *indexRun) crossIndex(ctx context.Context, proj *workspace.Project, repo string) {
-	targets := []string{}
-
-	for _, other := range r.wsp.Observation.Projects {
-		if other.Name != proj.Name {
-			targets = append(targets, other.Name)
-		}
-	}
-
-	slices.Sort(targets)
+func (r *indexRun) crossIndex(ctx context.Context, proj *workspace.Project, repo string) ([]string, bool) {
+	targets := r.crossTargetsFor(proj)
 
 	_, err := indexRepository(ctx, r.conn.Client, map[string]any{
 		"mode": "cross-repo-intelligence", keyName: proj.Name, "repo_path": repo, "target_projects": targets,
@@ -148,18 +184,19 @@ func (r *indexRun) crossIndex(ctx context.Context, proj *workspace.Project, repo
 
 	if err != nil {
 		r.app.Err(diag.FormatDiagnostic(diag.New(diag.OBS014, diag.Params{keyProject: proj.Name, keyDetail: err.Error()})) + "\n")
+
+		return nil, false
 	}
+
+	return targets, true
 }
 
 // finishAll writes the coverage file and the index record of each selected project.
-func (r *indexRun) finishAll(ctx context.Context, results map[string]observation.IndexResult) ([]indexSummary, error) {
+func (r *indexRun) finishAll(ctx context.Context, states []projectIndexState) ([]indexSummary, error) {
 	summaries := make([]indexSummary, 0, len(r.selected))
 
 	for i := range r.selected {
-		proj := &r.selected[i]
-		result := results[proj.Name]
-
-		summary, err := r.finishIndex(ctx, proj, &result)
+		summary, err := r.finishIndex(ctx, &r.selected[i], &states[i])
 		if err != nil {
 			return nil, err
 		}
@@ -186,15 +223,19 @@ func (r *indexRun) coverageGlobs(proj *workspace.Project) (include, exclude []st
 
 // indexedCoverage is the file coverage of a project at the git revision of its frozen graph generation.
 type indexedCoverage struct {
-	revision   string
-	generation string
-	coverage   observation.FileCoverage
+	revision        string
+	generation      string
+	headSHA         string
+	treeHash        string
+	structureDigest string
+	dirty           []string
+	coverage        observation.FileCoverage
 }
 
 // measureCoverage freezes the graph of the project and compares the files of the working tree with the files of the
 // graph.
-func (r *indexRun) measureCoverage(ctx context.Context, proj *workspace.Project) (*indexedCoverage, error) {
-	root := r.wsp.AbsProjectRoot(proj)
+func (r *indexRun) measureCoverage(ctx context.Context, proj *workspace.Project, state *projectIndexState) (*indexedCoverage, error) {
+	root := r.repoOf(proj)
 	git := r.app.Git(root)
 
 	revision, err := git.Revision(ctx)
@@ -202,9 +243,13 @@ func (r *indexRun) measureCoverage(ctx context.Context, proj *workspace.Project)
 		return nil, fmt.Errorf("git revision: %w", err)
 	}
 
-	ref, err := r.conn.Provider.Freeze(ctx, observation.FreezeRequest{Project: proj.Name, GitRevision: revision})
+	ref, err := r.conn.Provider.Freeze(ctx, observation.FreezeRequest{
+		Project:         proj.Name,
+		GitRevision:     revision,
+		IndexedRevision: state.reusedRev,
+	})
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	workspaceFiles, err := git.ListFiles(ctx)
@@ -214,7 +259,7 @@ func (r *indexRun) measureCoverage(ctx context.Context, proj *workspace.Project)
 
 	cbmFiles, err := r.conn.Provider.ListFiles(ctx, ref)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	dirty, err := git.DirtyFiles(ctx)
@@ -225,8 +270,12 @@ func (r *indexRun) measureCoverage(ctx context.Context, proj *workspace.Project)
 	include, exclude := r.coverageGlobs(proj)
 
 	return &indexedCoverage{
-		revision:   revision,
-		generation: ref.GraphGeneration,
+		revision:        revision,
+		generation:      ref.GraphGeneration,
+		headSHA:         ref.HeadSHA,
+		treeHash:        measuredTreeHash(ctx, git, revision, dirty),
+		structureDigest: ref.StructureDigest,
+		dirty:           dirty,
 		coverage: observation.ComputeFileCoverage(&observation.FileCoverageInput{
 			WorkspaceFiles: workspaceFiles,
 			Include:        include,
@@ -238,13 +287,36 @@ func (r *indexRun) measureCoverage(ctx context.Context, proj *workspace.Project)
 	}, nil
 }
 
+func measuredTreeHash(ctx context.Context, git workspace.GitPort, revision string, dirty []string) string {
+	if len(dirty) > 0 {
+		return ""
+	}
+
+	treeGit, ok := git.(workspace.IndexTreeGit)
+	if !ok {
+		return ""
+	}
+
+	hash, err := treeGit.TreeHash(ctx)
+	if err != nil || hash == "" {
+		return ""
+	}
+
+	postRev, err := git.Revision(ctx)
+	if err != nil || postRev != revision {
+		return ""
+	}
+
+	return hash
+}
+
 // finishIndex writes the coverage file and the index record of one project.
-func (r *indexRun) finishIndex(ctx context.Context, proj *workspace.Project, indexResult *observation.IndexResult) (indexSummary, error) {
+func (r *indexRun) finishIndex(ctx context.Context, proj *workspace.Project, state *projectIndexState) (indexSummary, error) {
 	project := proj.Name
 	atRoot := r.wsp.PathPrefix(proj) == ""
 	coverageFile := conformance.CoverageFileFor(atRoot, project)
 
-	measured, err := r.measureCoverage(ctx, proj)
+	measured, err := r.measureCoverage(ctx, proj, state)
 	if err != nil {
 		return indexSummary{}, err
 	}
@@ -259,10 +331,12 @@ func (r *indexRun) finishIndex(ctx context.Context, proj *workspace.Project, ind
 	}
 
 	// `check` reads the index result (excluded directories, files not indexed, partly parsed files) as coverage evidence.
-	record := indexResult.Record(project, measured.generation, measured.revision)
+	record := state.result.Record(project, measured.generation, measured.revision)
 	if writeErr := conformance.WriteIndexRecord(r.wsp.Root, conformance.IndexRecordFileFor(atRoot, project), &record); writeErr != nil {
-		return indexSummary{}, writeErr //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return indexSummary{}, writeErr
 	}
+
+	r.saveIndexCache(ctx, proj, state, measured)
 
 	return measured.summary(project, coverageFile), nil
 }

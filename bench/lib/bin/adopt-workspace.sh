@@ -13,17 +13,16 @@ rm -f policies/default.policy.yaml .github/workflows/concordia.yml
 rmdir --ignore-fail-on-non-empty .github/workflows .github 2>/dev/null || true
 concordia lock update
 concordia model validate
-concordia index
-concordia bind validate
 # Upstream .gitignore files may match workspace files (browser-use ignores *.json).
 git add -A
 git add -f -- concordia.yaml .concordia.lock architecture bindings policies exceptions
 [ -z "$derived" ] || printf '%s\n' "$derived" | xargs -d '\n' git add -f --
 git commit -q -m "chore: adopt Concordia"
 concordia index
+concordia bind validate
 # Exit 1 (active findings) is expected before the baseline; anything else is a failure.
 concordia check --no-color || [ $? -eq 1 ]
-concordia baseline create
+concordia baseline create --from build/concordia/results.json
 git add -f exceptions/concordia.baseline.json
 git commit -q -m "chore: baseline existing architecture findings"
 concordia index

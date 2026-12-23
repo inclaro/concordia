@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/inclaro/concordia/internal/canonjson"
+	"github.com/inclaro/concordia/internal/conformance/core"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/exceptions"
 	"github.com/inclaro/concordia/internal/intent"
@@ -27,7 +28,9 @@ func plannedObligations(plans []policy.RulePlan, model *intent.ArchitectureModel
 			continue
 		}
 
-		built := BuildObligations(plan, model, ctx.Workspace, ctx.Bindings, ctx.Environments)
+		built := BuildObligations(plan, &ObligationInput{
+			Model: model, Workspace: ctx.Workspace, Bindings: ctx.Bindings, Environments: ctx.Environments,
+		})
 		for i := range built {
 			out = append(out, PlannedObligation{Obligation: built[i], Plan: plan})
 		}
@@ -155,17 +158,24 @@ func applyPrecedenceReport(results []ObligationResult, report policy.ConflictRep
 		index[results[i].ID] = i
 	}
 
-	for _, loss := range report.Losses {
+	applyPrecedenceLosses(results, index, report.Losses)
+	applyPrecedenceConflicts(results, index, report.Conflicts)
+}
+
+func applyPrecedenceLosses(results []ObligationResult, index map[string]int, losses []policy.Loss) {
+	for _, loss := range losses {
 		if i, ok := index[loss.ObligationID]; ok {
 			results[i].SupersededBy = append(results[i].SupersededBy, loss.By)
 		}
 	}
+}
 
-	for i := range report.Conflicts {
-		c := &report.Conflicts[i]
-		text := conflictText([]policy.Conflict{*c})
+func applyPrecedenceConflicts(results []ObligationResult, index map[string]int, conflicts []policy.Conflict) {
+	for i := range conflicts {
+		conflict := &conflicts[i]
+		text := conflictText([]policy.Conflict{*conflict})
 
-		for _, id := range []string{c.AffirmativeObligation, c.NegativeObligation} {
+		for _, id := range []string{conflict.AffirmativeObligation, conflict.NegativeObligation} {
 			if j, ok := index[id]; ok && results[j].Verdict != VerdictError {
 				results[j].Verdict, results[j].Reason, results[j].Detail = VerdictError, "", diag.New(diag.POL017, diag.Detail(text)).Message
 			}
@@ -198,7 +208,7 @@ func unsupportedFamilyDiagnostics(families map[string]struct{}) []diag.Diagnosti
 // ruleResult gives the result of a typed rule and its findings. The verdict of the rule is the worst verdict of its
 // obligations that no precedence entry supersedes (error, violation, unknown, pass); it is `not-applicable` when
 // every obligation is not applicable, there is none, or all are superseded. Every obligation result stays in the result.
-func (t *typedEvaluation) ruleResult(plan *policy.RulePlan, input *EvaluateInput, nodesByID map[string]*intent.NodeDeclaration) (RuleResult, []Finding) {
+func (t *typedEvaluation) ruleResult(plan *policy.RulePlan, input *EvaluateInput, nodesByID map[string]*intent.NodeDeclaration) (resultRule RuleResult, resultFindings []Finding) {
 	obligations := t.byRule[plan.RuleID]
 	base := RuleResult{
 		RuleID: plan.RuleID, Name: plan.Name, Severity: plan.Severity, Policy: plan.Pack, Family: plan.Predicate.Family,
@@ -317,11 +327,19 @@ func (t *typedEvaluation) findings(plan *policy.RulePlan, res *ObligationResult,
 		}
 	}
 
-	if res.Verdict == VerdictUnknown && !gap && plan.EvidenceRequirements.OnUnknown != policy.UnknownIgnore {
+	if needsUnknownFinding(plan, res, gap) {
 		out = append(out, unknownFinding(plan, res, nodesByID))
 	}
 
 	return out
+}
+
+func needsUnknownFinding(plan *policy.RulePlan, res *ObligationResult, hasGap bool) bool {
+	if res.Verdict != VerdictUnknown || hasGap {
+		return false
+	}
+
+	return plan.EvidenceRequirements.OnUnknown != policy.UnknownIgnore
 }
 
 // isDecisiveViolation says whether the occurrence result is a violation that decides the verdict.
@@ -331,7 +349,7 @@ func isDecisiveViolation(occ *OccurrenceResult) bool {
 
 // isBoundGap says whether the occurrence result is a binding gap of a fact that has a bound edge.
 func isBoundGap(occ *OccurrenceResult) bool {
-	return occ.Class == OccurrenceBindingGap && occ.Reason == ReasonBindingGap && occ.bound != nil
+	return occ.Class == OccurrenceBindingGap && occ.Reason == ReasonBindingGap && occ.Bound != nil
 }
 
 // unknownFinding makes the finding of an obligation with no definite result. Its severity is `info` and its
@@ -358,13 +376,16 @@ func unknownFinding(plan *policy.RulePlan, res *ObligationResult, nodesByID map[
 		}
 	}
 
-	finding.Fingerprint = TypedFingerprint(&TypedParts{
+	tp := TypedParts{
 		Parts: Parts{
 			RuleID: plan.RuleID, SourceArchitectureID: res.Subject, TargetArchitectureID: target,
 			CanonicalEdgeKind: "unknown:" + string(res.Reason) + ":" + string(res.Relation.Kind),
 		},
 		Environment: res.Environment,
-	})
+	}
+
+	finding.Fingerprint = TypedFingerprint(&tp)
+	finding.LegacyFingerprints = []string{LegacyTypedFingerprint(&tp)}
 
 	return finding
 }
@@ -404,7 +425,9 @@ func typedFinding(plan *policy.RulePlan, res *ObligationResult, occ *OccurrenceR
 		parts.NormalizedRepositoryPath = occ.Location.Path
 	}
 
-	finding.Fingerprint = TypedFingerprint(&TypedParts{Parts: parts, Environment: res.Environment, Occurrence: occ.Occurrence})
+	tp := TypedParts{Parts: parts, Environment: res.Environment, Occurrence: occ.Occurrence}
+	finding.Fingerprint = TypedFingerprint(&tp)
+	finding.LegacyFingerprints = []string{LegacyTypedFingerprint(&tp)}
 	finding.Expected = obligationExpected(res)
 	finding.Observed = occurrenceObserved(occ)
 
@@ -434,7 +457,7 @@ func classifyOccurrence(finding *Finding, parts *Parts, occ *OccurrenceResult) {
 // attachOccurrenceEvidence sets the endpoints, the edge, and the evidence path of the finding from the bound
 // edge of the occurrence, or else the observed node that anchors it.
 func attachOccurrenceEvidence(finding *Finding, parts *Parts, occ *OccurrenceResult, input *EvaluateInput) {
-	if bound := occ.bound; bound != nil {
+	if bound := occ.Bound; bound != nil {
 		finding.Source = Endpoint{ArchitectureID: cmp.Or(firstOrEmpty(bound.FromIDs), finding.Source.ArchitectureID), Observed: observedRef(&bound.From)}
 		finding.Target = Endpoint{ArchitectureID: cmp.Or(firstOrEmpty(bound.ToIDs), finding.Target.ArchitectureID), Observed: observedRef(&bound.To)}
 		finding.Edge = edgeRef(bound)
@@ -522,4 +545,14 @@ func isNewRelatedLocation(kept *Finding, loc *Location) bool {
 	}
 
 	return !slices.Contains(kept.RelatedLocations, *loc)
+}
+
+// PartialFingerprint computes the partial fallback fingerprint of a finding.
+func PartialFingerprint(parts Parts, environment, obligationID string) string { //nolint:gocritic // mirrors Fingerprint.
+	return core.PartialFingerprint(parts, environment, obligationID)
+}
+
+// TypedPartialFingerprint computes the partial fallback fingerprint of a typed finding.
+func TypedPartialFingerprint(parts Parts, environment, obligationID, occurrence string) string { //nolint:gocritic // mirrors PartialFingerprint.
+	return core.TypedPartialFingerprint(parts, environment, obligationID, occurrence)
 }

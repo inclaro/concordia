@@ -31,52 +31,16 @@ func idProject(observedID string) string {
 // without a match is removed. A target with no project prefix keeps its edge.
 // The result is the number of removed edges.
 func ResolveCrossProject(result *EvidenceQueryResult, projects []string) int {
-	byProject := map[string]*projectIndex{}
-
-	for i := range projects {
-		byProject[projects[i]] = &projectIndex{name: projects[i], byQN: map[string][]string{}, files: map[string][]string{}}
-	}
-
-	for id := range result.Nodes {
-		idx := byProject[idProject(id)]
-		if idx == nil {
-			continue
-		}
-
-		n := result.Nodes[id]
-		idx.byQN[n.QualifiedName] = append(idx.byQN[n.QualifiedName], id)
-
-		if n.Label == "File" && n.FilePath != "" {
-			idx.files[n.FilePath] = append(idx.files[n.FilePath], id)
-		}
-	}
+	resolver := newCrossResolver(result.Nodes, projects)
 
 	dropped := 0
 	kept := result.Edges[:0]
 
 	for _, edge := range result.Edges {
-		if !strings.HasPrefix(edge.NativeKind, CrossNativePrefix) {
+		if resolver.keepEdge(edge, result.Nodes) {
 			kept = append(kept, edge)
-
-			continue
-		}
-
-		target, ok := result.Nodes[edge.To]
-		if !ok {
-			kept = append(kept, edge)
-
-			continue
-		}
-
-		matched, resolved := crossTarget(&target, projects, byProject)
-		switch {
-		case !matched:
-			kept = append(kept, edge)
-		case resolved == "":
+		} else {
 			dropped++
-		default:
-			edge.To = resolved
-			kept = append(kept, edge)
 		}
 	}
 
@@ -92,12 +56,80 @@ type projectIndex struct {
 	name  string
 }
 
+type crossResolver struct {
+	byProject map[string]*projectIndex
+	projects  []string
+}
+
+type indexedNode struct {
+	node *ObservedNode
+	id   string
+}
+
+type crossCandidate struct {
+	target *ObservedNode
+	own    string
+	rest   string
+}
+
+func newCrossResolver(nodes map[string]ObservedNode, projects []string) *crossResolver {
+	byProject := make(map[string]*projectIndex, len(projects))
+
+	for i := range projects {
+		byProject[projects[i]] = &projectIndex{name: projects[i], byQN: map[string][]string{}, files: map[string][]string{}}
+	}
+
+	for id := range nodes {
+		idx := byProject[idProject(id)]
+		if idx == nil {
+			continue
+		}
+
+		node := nodes[id]
+		idx.addNode(indexedNode{id: id, node: &node})
+	}
+
+	return &crossResolver{projects: projects, byProject: byProject}
+}
+
+func (idx *projectIndex) addNode(entry indexedNode) {
+	idx.byQN[entry.node.QualifiedName] = append(idx.byQN[entry.node.QualifiedName], entry.id)
+
+	if entry.node.Label == "File" && entry.node.FilePath != "" {
+		idx.files[entry.node.FilePath] = append(idx.files[entry.node.FilePath], entry.id)
+	}
+}
+
+func (r *crossResolver) keepEdge(edge *EvidenceEdge, nodes map[string]ObservedNode) bool {
+	if !strings.HasPrefix(edge.NativeKind, CrossNativePrefix) {
+		return true
+	}
+
+	target, ok := nodes[edge.To]
+	if !ok {
+		return true
+	}
+
+	matched, resolved := r.crossTarget(&target)
+	if !matched {
+		return true
+	}
+
+	if resolved == "" {
+		return false
+	}
+
+	edge.To = resolved
+
+	return true
+}
+
 // crossTarget gives matched=false when no project prefix matches the target,
 // else the observed ID of the resolved node ("" when there is none).
-func crossTarget(target *ObservedNode, projects []string, byProject map[string]*projectIndex) (matched bool, resolved string) {
+func (r *crossResolver) crossTarget(target *ObservedNode) (matched bool, resolved string) {
 	own := idProject(target.ObservedID)
 
-	for _, proj := range projects {
+	for _, proj := range r.projects {
 		if proj == own {
 			continue
 		}
@@ -107,22 +139,27 @@ func crossTarget(target *ObservedNode, projects []string, byProject map[string]*
 			continue
 		}
 
-		idx := byProject[proj]
-		if ids := idx.byQN[rest]; len(ids) == 1 {
-			return true, ids[0]
-		}
-
-		if target.FilePath != "" {
-			raw := strings.TrimPrefix(target.FilePath, "@"+own+"/")
-
-			ids := slices.Concat(idx.files[raw], idx.files["@"+proj+"/"+raw])
-			if len(ids) == 1 {
-				return true, ids[0]
-			}
-		}
-
-		return true, ""
+		return true, r.byProject[proj].matchTarget(crossCandidate{target: target, own: own, rest: rest})
 	}
 
 	return false, ""
+}
+
+func (idx *projectIndex) matchTarget(cand crossCandidate) string {
+	if ids := idx.byQN[cand.rest]; len(ids) == 1 {
+		return ids[0]
+	}
+
+	if cand.target.FilePath == "" {
+		return ""
+	}
+
+	raw := strings.TrimPrefix(cand.target.FilePath, "@"+cand.own+"/")
+	ids := slices.Concat(idx.files[raw], idx.files["@"+idx.name+"/"+raw])
+
+	if len(ids) == 1 {
+		return ids[0]
+	}
+
+	return ""
 }

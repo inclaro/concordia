@@ -46,7 +46,11 @@ func twoAssessmentFiles() map[string]string {
 }
 
 func roleBinding(identity string) impact.Item {
-	return impact.V1().NewItem(impact.KindRoleBinding, identity, impact.Facets{"roleReference": {"admin"}}, nil, nil)
+	return impact.V1().NewItem(&impact.ItemInput{
+		Kind:     impact.KindRoleBinding,
+		Identity: identity,
+		Facets:   impact.Facets{"roleReference": {"admin"}},
+	})
 }
 
 // incrementalInput is the input of the two-assessment tree with the cache at dir. The approval binds the edge subject.
@@ -458,8 +462,11 @@ func TestIncrementalReportsAWidenedScopeLikeTheFullRun(t *testing.T) {
 
 	dir := t.TempDir()
 	api := entryPoint("k8s:ingress/api", "api.example.com")
-	files := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "      selector:\n        calmNodes: [api-gateway]\nassumptions",
-		"      selector:\n        calmNodes: [api-gateway]\n        host: [api.example.com]\nassumptions")
+	files := edit(t, edgeFiles(), textEdit{
+		file: "assessments/ASM-EDGE/v1.yaml",
+		old:  "      selector:\n        calmNodes: [api-gateway]\nassumptions",
+		repl: "      selector:\n        calmNodes: [api-gateway]\n        host: [api.example.com]\nassumptions",
+	})
 
 	input := func(gap bool) *assessment.EvalInput {
 		facts := newFacts(api)

@@ -39,76 +39,117 @@ func EvaluateReviewed(sc *Scenario, evaluated bool, currency []assessment.Subjec
 		return res
 	}
 
-	var conditions []string
+	tally := newReviewedTally()
+	tally.collect(currency)
+	tally.apply(&res)
 
-	byBucket := map[bucket][]string{}
-	unknownReason := ""
+	return res
+}
 
+type reviewedTally struct {
+	byBucket      map[bucket][]string
+	unknownReason string
+	conditions    []string
+	details       []string
+}
+
+func newReviewedTally() *reviewedTally {
+	return &reviewedTally{byBucket: map[bucket][]string{}, details: []string{}}
+}
+
+func (t *reviewedTally) collect(currency []assessment.SubjectCurrency) {
 	for i := range currency {
 		cur := &currency[i]
 		if cur.Type != assessment.TypeQuality {
 			continue
 		}
 
-		which, detail := classify(cur)
-		byBucket[which] = append(byBucket[which], cur.ID)
+		t.add(cur)
+	}
+}
 
-		switch {
-		case which == bucketPassed && detail != "":
-			conditions = append(conditions, detail)
-		case detail != "":
-			res.Details = append(res.Details, detail)
-		}
+func (t *reviewedTally) add(cur *assessment.SubjectCurrency) {
+	which, detail := classify(cur)
+	t.byBucket[which] = append(t.byBucket[which], cur.ID)
 
-		if which == bucketOther && cur.State == assessment.CurrencyUnknown && unknownReason == "" {
-			unknownReason = cur.UnknownReason
-		}
+	t.recordDetail(which, detail)
+	t.recordUnknownReason(which, cur)
+}
+
+func (t *reviewedTally) recordDetail(which bucket, detail string) {
+	if detail == "" {
+		return
 	}
 
-	rejected, unsatisfactory := byBucket[bucketRejected], byBucket[bucketUnsatisfactory]
-	inconclusive, passed := byBucket[bucketInconclusive], byBucket[bucketPassed]
+	if which == bucketPassed {
+		t.conditions = append(t.conditions, detail)
+
+		return
+	}
+
+	t.details = append(t.details, detail)
+}
+
+func (t *reviewedTally) recordUnknownReason(which bucket, cur *assessment.SubjectCurrency) {
+	if which != bucketOther || t.unknownReason != "" {
+		return
+	}
+
+	if cur.State == assessment.CurrencyUnknown {
+		t.unknownReason = cur.UnknownReason
+	}
+}
+
+func (t *reviewedTally) apply(res *Result) {
+	res.Details = t.details
 
 	// Worst wins: a rejection, then an approved unsatisfactory assessment (both violations), then an approved
 	// inconclusive one, then a pass. An assessment that is not current and approved never lowers a pass.
 	switch {
-	case len(rejected) > 0:
+	case len(t.byBucket[bucketRejected]) > 0:
 		res.Verdict = VerdictViolation
-		res.Evidence = rejected
-	case len(unsatisfactory) > 0:
+		res.Evidence = t.byBucket[bucketRejected]
+	case len(t.byBucket[bucketUnsatisfactory]) > 0:
 		res.Verdict = VerdictViolation
-		res.Evidence = unsatisfactory
-	case len(inconclusive) > 0:
+		res.Evidence = t.byBucket[bucketUnsatisfactory]
+	case len(t.byBucket[bucketInconclusive]) > 0:
 		res.Reason = ReasonNoEvidenceSupplied
-		res.Evidence = inconclusive
-	case len(passed) > 0:
-		res.Verdict = VerdictPass
-		res.Evidence = passed
-		res.Details = conditions
-
-		if res.Details == nil {
-			res.Details = []string{}
-		}
+		res.Evidence = t.byBucket[bucketInconclusive]
+	case len(t.byBucket[bucketPassed]) > 0:
+		t.applyPass(res)
 	default:
-		res.Reason = ReasonNoEvidenceSupplied
-		if unknownReason != "" {
-			res.Reason = unknownReason
-		}
+		t.applyUnknown(res)
+	}
+}
 
-		if len(res.Details) == 0 {
-			res.Details = append(res.Details, "no quality assessment covers the scenario")
-		}
+func (t *reviewedTally) applyPass(res *Result) {
+	res.Verdict = VerdictPass
+	res.Evidence = t.byBucket[bucketPassed]
+	res.Details = t.conditions
+
+	if res.Details == nil {
+		res.Details = []string{}
+	}
+}
+
+func (t *reviewedTally) applyUnknown(res *Result) {
+	res.Reason = ReasonNoEvidenceSupplied
+	if t.unknownReason != "" {
+		res.Reason = t.unknownReason
 	}
 
-	return res
+	if len(res.Details) == 0 {
+		res.Details = append(res.Details, "no quality assessment covers the scenario")
+	}
 }
 
 // rejection says whether the assessment version was rejected by an approval record.
 func rejection(cur *assessment.SubjectCurrency) bool {
-	if cur.ReviewState != assessment.StateRejected {
-		return false
+	if slices.Contains(cur.Reasons, assessment.DetailApprovalRejected) {
+		return true
 	}
 
-	return cur.State == assessment.CurrencyCurrent || slices.Contains(cur.Reasons, assessment.DetailApprovalRejected)
+	return cur.ReviewState == assessment.StateRejected && cur.State == assessment.CurrencyCurrent
 }
 
 // notApprovedHint says that a current assessment is not approved, because the currency state alone ("current")

@@ -148,3 +148,49 @@ func requireFailure(t *testing.T, err error) *diag.Error {
 
 	return failure
 }
+
+func requireSinglePlan(t *testing.T, res *policy.CompileResult) policy.RulePlan {
+	t.Helper()
+
+	if len(res.Plans) != 1 {
+		t.Fatalf("plans = %+v", res.Plans)
+	}
+
+	return res.Plans[0]
+}
+
+func assertAdvisoryFamily(t *testing.T, plan *policy.RulePlan, family policy.PredicateFamily) {
+	t.Helper()
+
+	if plan.Predicate.Family != family {
+		t.Fatalf("predicate family = %q, want %q (%+v)", plan.Predicate.Family, family, plan.Predicate)
+	}
+
+	if plan.Predicate.Maturity != policy.MaturityAdvisory {
+		t.Fatalf("predicate maturity = %q, want %q (%+v)", plan.Predicate.Maturity, policy.MaturityAdvisory, plan.Predicate)
+	}
+}
+
+func assertNoEdgeFindings(t *testing.T, plan *policy.RulePlan) {
+	t.Helper()
+
+	if plan.Predicate.Family.EdgeFindings() {
+		t.Errorf("family %q must not have edge findings", plan.Predicate.Family)
+	}
+}
+
+func assertEmptyScope(t *testing.T, plan *policy.RulePlan) {
+	t.Helper()
+
+	if len(plan.Subjects) != 0 {
+		t.Errorf("subjects = %v, want empty", plan.Subjects)
+	}
+
+	if len(plan.Targets) != 0 {
+		t.Errorf("targets = %v, want empty", plan.Targets)
+	}
+
+	if len(plan.Traversal.EdgeKinds) != 0 {
+		t.Errorf("traversal = %+v, want no edge kinds", plan.Traversal)
+	}
+}

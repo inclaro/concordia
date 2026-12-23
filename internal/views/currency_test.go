@@ -74,6 +74,34 @@ func isExpectedLatencyEntry(entry *conformance.ViewAssessment) bool {
 	return entry.ID == "ASM-LATENCY" && entry.Type == "quality" && slices.Equal(entry.Reasons, []string{assessment.DetailNoApproval})
 }
 
+func requireMatchingAssessments(t *testing.T, got *conformance.ViewAssessmentCurrency) {
+	t.Helper()
+
+	if got.State != "review-required" || len(got.Assessments) != 2 {
+		t.Fatalf("assessment currency = %+v", *got)
+	}
+
+	if first := &got.Assessments[0]; !isExpectedEdgeEntry(first) {
+		t.Errorf("first = %+v", *first)
+	}
+
+	if second := &got.Assessments[1]; !isExpectedLatencyEntry(second) {
+		t.Errorf("second = %+v", *second)
+	}
+}
+
+func requireUncoveredAssessment(t *testing.T, again, plain *conformance.ViewResult) {
+	t.Helper()
+
+	if again.Assessment.State != conformance.AssessmentCurrencyNotEvaluated || len(again.Assessment.Assessments) != 0 {
+		t.Errorf("assessment currency = %+v", again.Assessment)
+	}
+
+	if again.Presence.Status != plain.Presence.Status || again.Freshness.Status != plain.Freshness.Status {
+		t.Errorf("the checks changed with the currency: %+v vs %+v", *again, *plain)
+	}
+}
+
 // Scenario: View lists matching assessments.
 func TestAViewListsTheAssessmentsThatCoverItsSubject(t *testing.T) {
 	t.Parallel()
@@ -88,30 +116,12 @@ func TestAViewListsTheAssessmentsThatCoverItsSubject(t *testing.T) {
 
 	evaluation := evaluationCovering(depicted[0])
 	got := fixture.evaluate(t, evaluation).Views[0].Assessment
-
-	if got.State != "review-required" || len(got.Assessments) != 2 {
-		t.Fatalf("assessment currency = %+v", got)
-	}
-
-	if first := &got.Assessments[0]; !isExpectedEdgeEntry(first) {
-		t.Errorf("first = %+v", *first)
-	}
-
-	if second := &got.Assessments[1]; !isExpectedLatencyEntry(second) {
-		t.Errorf("second = %+v", *second)
-	}
+	requireMatchingAssessments(t, &got)
 
 	// An evaluation that covers nothing the view depicts leaves the entry not-evaluated, and the verdicts do not change.
 	evaluation.Assessments = evaluation.Assessments[2:]
 	again := fixture.evaluate(t, evaluation)
-
-	if again.Views[0].Assessment.State != conformance.AssessmentCurrencyNotEvaluated || len(again.Views[0].Assessment.Assessments) != 0 {
-		t.Errorf("assessment currency = %+v", again.Views[0].Assessment)
-	}
-
-	if again.Views[0].Presence.Status != plain.Views[0].Presence.Status || again.Views[0].Freshness.Status != plain.Views[0].Freshness.Status {
-		t.Errorf("the checks changed with the currency: %+v vs %+v", again.Views[0], plain.Views[0])
-	}
+	requireUncoveredAssessment(t, &again.Views[0], &plain.Views[0])
 }
 
 // evaluateViews runs the view evaluation of the standard test view with the given currency.
@@ -159,11 +169,19 @@ func TestWithoutAssessmentsEveryViewIsNotEvaluated(t *testing.T) {
 	requireSameVerdicts(t, plain, evaluateViews(t, &assessment.Evaluation{}))
 }
 
+func sameDigest(a, b *string) bool {
+	if a == nil || b == nil {
+		return false
+	}
+
+	return *a == *b
+}
+
 // requireStableInterfaceValues checks that a view has the same semantic digest and depicted subject in two runs.
 func requireStableInterfaceValues(t *testing.T, a, b *conformance.ViewResult) {
 	t.Helper()
 
-	if a.SemanticDigest == nil || b.SemanticDigest == nil || *a.SemanticDigest != *b.SemanticDigest {
+	if !sameDigest(a.SemanticDigest, b.SemanticDigest) {
 		t.Errorf("view %s: semantic digest %v vs %v", a.ID, a.SemanticDigest, b.SemanticDigest)
 	}
 

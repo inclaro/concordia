@@ -96,9 +96,12 @@ func TestA24UnchangedAssessmentReachedFromChangedIngress(t *testing.T) {
 	g := build(map[impact.NodeID]impact.NodeType{
 		a1: impact.NodeAssumption, a2: impact.NodeAssumption, edge: impact.NodeAssessment, other: impact.NodeAssessment, third: impact.NodeAssessment,
 	}, []edgeSpec{
-		{a1, ingress}, {edge, a1},
-		{a2, otherItem}, {other, a2},
-		{third, a1}, {third, a2},
+		{a1, ingress},
+		{edge, a1},
+		{a2, otherItem},
+		{other, a2},
+		{third, a1},
+		{third, a2},
 	})
 
 	baseline := []impact.Entry{entry(impact.KindPublicEntryPoint, "prod/ingress/api", "sha256:1"), entry(impact.KindProtocol, "other", "sha256:o")}
@@ -244,7 +247,12 @@ func TestA22CodeChangeReachesAssessmentNotTopologyView(t *testing.T) {
 
 	items := []impact.Item{
 		routeItem(c, "api.example.com"),
-		c.NewItem(impact.KindImplementation, "authz", impact.Facets{"subject": {"authorization"}}, []string{"auth/policy.go"}, nil),
+		c.NewItem(&impact.ItemInput{
+			Kind:               impact.KindImplementation,
+			Identity:           "authz",
+			Facets:             impact.Facets{"subject": {"authorization"}},
+			ImplementationRefs: []string{"auth/policy.go"},
+		}),
 	}
 
 	baseline := sealEntries(t, c, items, digester)

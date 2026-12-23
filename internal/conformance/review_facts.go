@@ -210,52 +210,65 @@ func (f *ReviewFacts) EvaluatorVersions() map[string]string {
 	return out
 }
 
+// fileRef identifies a workspace file at an optional git revision.
+type fileRef struct {
+	revision string
+	path     string
+}
+
+// unselectableFacet identifies a selector facet that the active capability profile cannot evaluate.
+type unselectableFacet struct {
+	kind impact.Kind
+	name string
+}
+
 // FileDigest implements impact.FactSource. An empty revision reads the working tree below the workspace root
 // (the candidate being checked); any other revision reads git.
 func (f *ReviewFacts) FileDigest(ctx context.Context, revision, path string) (sum string, found bool, err error) {
-	if revision == "" {
-		return f.workingTreeDigest(path)
+	ref := fileRef{revision: revision, path: path}
+	if ref.revision == "" {
+		return f.workingTreeDigest(ref)
 	}
 
-	return f.revisionDigest(ctx, revision, path)
+	return f.revisionDigest(ctx, ref)
 }
 
 // workingTreeDigest digests a file below the workspace root. A file that does not exist is not found, not an error.
-func (f *ReviewFacts) workingTreeDigest(path string) (sum string, found bool, err error) {
+func (f *ReviewFacts) workingTreeDigest(ref fileRef) (sum string, found bool, err error) {
 	if f.root == "" {
 		return "", false, errors.New("review facts: no workspace root to read the working tree")
 	}
 
-	abs, err := fsutil.Confine(f.root, path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", false, nil
-		}
+	abs, err := fsutil.Confine(f.root, ref.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
 
+	if err != nil {
 		return "", false, fmt.Errorf("review facts: %w", err)
 	}
 
 	data, err := os.ReadFile(abs) //nolint:gosec // abs is confined below the workspace root by fsutil.Confine.
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", false, nil
-		}
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
 
-		return "", false, fmt.Errorf("review facts: read %s: %w", path, err)
+	if err != nil {
+		return "", false, fmt.Errorf("review facts: read %s: %w", ref.path, err)
 	}
 
 	return digest.OfBytes(data), true, nil
 }
 
 // revisionDigest digests a file as git holds it at a revision.
-func (f *ReviewFacts) revisionDigest(ctx context.Context, revision, path string) (sum string, found bool, err error) {
+func (f *ReviewFacts) revisionDigest(ctx context.Context, ref fileRef) (sum string, found bool, err error) {
 	if f.git == nil {
 		return "", false, errors.New("review facts: no git port to read a revision")
 	}
 
-	data, found, err := f.git.ShowFile(ctx, revision, path)
+	data, found, err := f.git.ShowFile(ctx, ref.revision, ref.path)
 	if err != nil {
-		return "", false, fmt.Errorf("review facts: read %s at %s: %w", path, revision, err)
+		return "", false, fmt.Errorf("review facts: read %s at %s: %w", ref.path, ref.revision, err)
 	}
 
 	if !found {
@@ -276,8 +289,8 @@ func (f *ReviewFacts) Items(_ context.Context, sel impact.Selector) (impact.Matc
 		return f.unsupported("the capability profile does not map the kind"), nil
 	}
 
-	if facet := f.unselectable(kind, &sel); facet != "" {
-		return f.unsupported(unselectableDetail(kind, facet, f.profile.ID)), nil
+	if facet, ok := f.unselectable(kind, &sel); ok {
+		return f.unsupported(f.unselectableDetail(facet)), nil
 	}
 
 	found := f.selectItems(kind, &sel)
@@ -313,8 +326,8 @@ func (f *ReviewFacts) unsupported(detail string) impact.Match {
 	}
 }
 
-// unselectable gives the first facet name of the selector that the profile cannot select on, "" when there is none.
-func (f *ReviewFacts) unselectable(kind impact.Kind, sel *impact.Selector) string {
+// unselectable gives the first facet of the selector that the profile cannot select on.
+func (f *ReviewFacts) unselectable(kind impact.Kind, sel *impact.Selector) (unselectableFacet, bool) {
 	names := make([]string, 0, len(sel.Match))
 	for name := range sel.Match {
 		names = append(names, name)
@@ -324,32 +337,31 @@ func (f *ReviewFacts) unselectable(kind impact.Kind, sel *impact.Selector) strin
 
 	for _, name := range names {
 		if !f.profile.SupportsSelector(kind, name) {
-			return name
+			return unselectableFacet{kind: kind, name: name}, true
 		}
 	}
 
-	return ""
+	return unselectableFacet{}, false
 }
 
 // terraformFacets are the selector names that ask for a Terraform source of a reference.
 var terraformFacets = []string{"via", facetFamily, "terraformRef"}
 
-func unselectableDetail(kind impact.Kind, facet, profile string) string {
-	if slices.Contains(terraformFacets, facet) {
-		return fmt.Sprintf("Terraform references (via: terraform) are not mapped to %s by the capability profile %s", kind, profile)
+func (f *ReviewFacts) unselectableDetail(facet unselectableFacet) string {
+	if slices.Contains(terraformFacets, facet.name) {
+		return fmt.Sprintf("Terraform references (via: terraform) are not mapped to %s by the capability profile %s", facet.kind, f.profile.ID)
 	}
 
-	return fmt.Sprintf("the capability profile %s cannot select %s on the facet %q", profile, kind, facet)
+	return fmt.Sprintf("the capability profile %s cannot select %s on the facet %q", f.profile.ID, facet.kind, facet.name)
 }
 
 // selectItems gives the items of the kind that the selector matches, sorted by identity.
 func (f *ReviewFacts) selectItems(kind impact.Kind, sel *impact.Selector) []impact.Item {
 	rest := *sel
-	paths := sel.Match[facetPath]
-	pathSelector := kind == impact.KindImplementation && len(paths) > 0
+	pathSelector := kind == impact.KindImplementation && len(sel.Match[facetPath]) > 0
 
 	if pathSelector {
-		rest.Match = reviewMatchWithoutPath(sel.Match)
+		rest.Match = reviewMatchWithoutPath(sel)
 	}
 
 	if kind == impact.KindQualityScenario {
@@ -359,12 +371,12 @@ func (f *ReviewFacts) selectItems(kind impact.Kind, sel *impact.Selector) []impa
 	items := []impact.Item{}
 
 	// A path-only selector names files, not the images of the workloads.
-	if !pathSelector || len(sel.Identities) > 0 || len(sel.CalmNodes) > 0 {
+	if selectsCandidates(sel, pathSelector) {
 		items = append(items, f.matchingCandidates(kind, &rest)...)
 	}
 
 	if kind == impact.KindImplementation {
-		items = append(items, f.fileItems(kind, paths)...)
+		items = append(items, f.fileItems(kind, sel)...)
 	}
 
 	slices.SortFunc(items, func(a, b impact.Item) int { return canonjson.CompareUTF16(a.Identity, b.Identity) })
@@ -372,11 +384,20 @@ func (f *ReviewFacts) selectItems(kind impact.Kind, sel *impact.Selector) []impa
 	return slices.CompactFunc(items, func(a, b impact.Item) bool { return a.Identity == b.Identity })
 }
 
-// reviewMatchWithoutPath copies the facet filter of a selector without the `path` facet, which names files.
-func reviewMatchWithoutPath(match map[string][]string) map[string][]string {
-	rest := make(map[string][]string, len(match))
+// selectsCandidates says whether a selector can match non-file candidates.
+func selectsCandidates(sel *impact.Selector, pathSelector bool) bool {
+	if !pathSelector {
+		return true
+	}
 
-	for name, values := range match {
+	return len(sel.Identities) > 0 || len(sel.CalmNodes) > 0
+}
+
+// reviewMatchWithoutPath copies the facet filter of a selector without the `path` facet, which names files.
+func reviewMatchWithoutPath(sel *impact.Selector) map[string][]string {
+	rest := make(map[string][]string, len(sel.Match))
+
+	for name, values := range sel.Match {
 		if name != facetPath {
 			rest[name] = values
 		}
@@ -399,13 +420,17 @@ func (f *ReviewFacts) matchingCandidates(kind impact.Kind, sel *impact.Selector)
 }
 
 // fileItems gives the item of each file that a selector names by path.
-func (f *ReviewFacts) fileItems(kind impact.Kind, paths []string) []impact.Item {
+func (f *ReviewFacts) fileItems(kind impact.Kind, sel *impact.Selector) []impact.Item {
+	paths := sel.Match[facetPath]
 	items := make([]impact.Item, 0, len(paths))
 
 	for _, path := range paths {
-		items = append(items, f.contract.NewItem(
-			kind, "file:"+path, impact.Facets{facetSubject: {path}}, []string{path}, nil,
-		))
+		items = append(items, f.contract.NewItem(&impact.ItemInput{
+			Kind:               kind,
+			Identity:           "file:" + path,
+			Facets:             impact.Facets{facetSubject: {path}},
+			ImplementationRefs: []string{path},
+		}))
 	}
 
 	return items
@@ -414,24 +439,24 @@ func (f *ReviewFacts) fileItems(kind impact.Kind, paths []string) []impact.Item 
 // matches says whether the selector selects the candidate. An item that has no environment (the CALM model) matches
 // every environment.
 func (c *reviewCandidate) matches(sel *impact.Selector) bool {
-	return c.inEnvironment(sel.Environment) && c.matchesCalmNodes(sel.CalmNodes) &&
-		c.matchesIdentities(sel.Identities) && c.matchesFacets(sel.Match)
+	return c.inEnvironment(sel) && c.matchesCalmNodes(sel) &&
+		c.matchesIdentities(sel) && c.matchesFacets(sel)
 }
 
-func (c *reviewCandidate) inEnvironment(environment string) bool {
-	return environment == "" || c.env == "" || c.env == environment
+func (c *reviewCandidate) inEnvironment(sel *impact.Selector) bool {
+	return sel.Environment == "" || c.env == "" || c.env == sel.Environment
 }
 
-func (c *reviewCandidate) matchesCalmNodes(nodes []string) bool {
-	return len(nodes) == 0 || intersects(c.calm, nodes)
+func (c *reviewCandidate) matchesCalmNodes(sel *impact.Selector) bool {
+	return len(sel.CalmNodes) == 0 || intersects(c.calm, sel.CalmNodes)
 }
 
-func (c *reviewCandidate) matchesIdentities(identities []string) bool {
-	return len(identities) == 0 || slices.ContainsFunc(identities, c.hasIdentity)
+func (c *reviewCandidate) matchesIdentities(sel *impact.Selector) bool {
+	return len(sel.Identities) == 0 || slices.ContainsFunc(sel.Identities, c.hasIdentity)
 }
 
-func (c *reviewCandidate) matchesFacets(match map[string][]string) bool {
-	for name, want := range match {
+func (c *reviewCandidate) matchesFacets(sel *impact.Selector) bool {
+	for name, want := range sel.Match {
 		if !intersects(c.item.Facets[name], want) {
 			return false
 		}

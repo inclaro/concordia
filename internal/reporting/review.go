@@ -87,33 +87,48 @@ func assessmentRows(run *conformance.Run) []string {
 	var rows []string
 
 	for i := range report.Assessments {
-		e := &report.Assessments[i]
-		rows = append(rows, assessmentRow(e)...)
-
-		for j := range e.Triggers {
-			rows = append(rows, "    changed: "+e.Triggers[j].ChangeText()+"; next action: "+e.Triggers[j].Action)
-		}
-
-		for _, n := range e.NotApplied {
-			rows = append(rows, fmt.Sprintf("    not applied: %s (%s): %s", n.Record, n.Kind, n.Reason))
-		}
+		rows = append(rows, assessmentEntryRows(&report.Assessments[i])...)
 	}
 
-	if run.Governance != nil {
-		open := 0
-
-		for _, ch := range run.Governance.Relaxations {
-			if ch.Relaxation {
-				open++
-			}
-		}
-
-		if open > 0 {
-			rows = append(rows, fmt.Sprintf("  %d relaxation(s) of the review configuration without a governance disposition", open))
-		}
+	if row, ok := openRelaxationRow(run.Governance); ok {
+		rows = append(rows, row)
 	}
 
 	return sanitized(rows)
+}
+
+func assessmentEntryRows(entry *conformance.AssessmentEntry) []string {
+	rows := assessmentRow(entry)
+
+	for j := range entry.Triggers {
+		rows = append(rows, "    changed: "+entry.Triggers[j].ChangeText()+"; next action: "+entry.Triggers[j].Action)
+	}
+
+	for _, item := range entry.NotApplied {
+		rows = append(rows, fmt.Sprintf("    not applied: %s (%s): %s", item.Record, item.Kind, item.Reason))
+	}
+
+	return rows
+}
+
+func openRelaxationRow(gov *conformance.GovernanceReport) (string, bool) {
+	if gov == nil {
+		return "", false
+	}
+
+	open := 0
+
+	for _, change := range gov.Relaxations {
+		if change.Relaxation {
+			open++
+		}
+	}
+
+	if open == 0 {
+		return "", false
+	}
+
+	return fmt.Sprintf("  %d relaxation(s) of the review configuration without a governance disposition", open), true
 }
 
 // Keys of the review entries in the SARIF run properties.
@@ -151,13 +166,21 @@ func hasRequiredAssessments(run *conformance.Run) bool {
 // the reports show, or nil for an entry that passes.
 func requiredFinding(run *conformance.Run, entry *conformance.RequiredEntry) *conformance.Finding {
 	for i := range run.Findings {
-		f := &run.Findings[i]
-		if f.RuleID == reviewApprovalRule && f.Source.ArchitectureID == entry.ID && conformance.Visible(f) {
-			return f
+		finding := &run.Findings[i]
+		if isVisibleRequiredFinding(finding, entry.ID) {
+			return finding
 		}
 	}
 
 	return nil
+}
+
+func isVisibleRequiredFinding(finding *conformance.Finding, entryID string) bool {
+	if finding.RuleID != reviewApprovalRule || finding.Source.ArchitectureID != entryID {
+		return false
+	}
+
+	return conformance.Visible(finding)
 }
 
 // findingGates says whether a finding that is not a pass blocks: it is live and its mode is `mandatory` (or unset).
@@ -165,10 +188,24 @@ func findingGates(f *conformance.Finding) bool {
 	return conformance.IsLive(f) && (f.Enforcement == "" || f.Enforcement == policy.EnforcementMandatory)
 }
 
+func violationRequiredFails(run *conformance.Run, entry *conformance.RequiredEntry, finding *conformance.Finding) bool {
+	return entry.Verdict == conformance.VerdictViolation && conformance.IsFailing(finding, run.Summary.FailOn)
+}
+
+func unknownRequiredFails(rule *conformance.RuleResult, entry *conformance.RequiredEntry, finding *conformance.Finding) bool {
+	if entry.Verdict != conformance.VerdictUnknown || !findingGates(finding) {
+		return false
+	}
+
+	onUnknown := rule.Plan.EvidenceRequirements.OnUnknown
+
+	return onUnknown != policy.UnknownWarn && onUnknown != policy.UnknownIgnore
+}
+
 // renderRequiredCase renders the testcase of one required assessment. `current` passes; a violation fails when it
 // blocks and is reported otherwise; an `unknown` currency fails when it blocks and the rule says `onUnknown: fail`.
 func renderRequiredCase(run *conformance.Run, rule *conformance.RuleResult, entry *conformance.RequiredEntry) renderedCase {
-	open := `    <testcase classname="` + xmlEscape("assessments/"+entry.Assessment) + `" name="` + xmlEscape(entry.ID+" "+entry.Assessment) + `"`
+	open := `    <testcase classname="` + XMLEscape("assessments/"+entry.Assessment) + `" name="` + XMLEscape(entry.ID+" "+entry.Assessment) + `"`
 	base := caseCounts{tests: 1}
 
 	if entry.Verdict == conformance.VerdictPass {
@@ -179,30 +216,29 @@ func renderRequiredCase(run *conformance.Run, rule *conformance.RuleResult, entr
 	finding := requiredFinding(run, entry)
 	if finding == nil {
 		return renderedCase{caseCounts: caseCounts{tests: 1, skipped: 1}, xml: []string{
-			open + ">", `      <skipped message="` + xmlEscape(entry.Currency+" (not shown in this enforcement mode)") + `"/>`, endCase,
+			open + ">", `      <skipped message="` + XMLEscape(entry.Currency+" (not shown in this enforcement mode)") + `"/>`, endCase,
 		}}
 	}
 
 	text := finding.Fingerprint + findingLocation(finding) + ": " + finding.Message
 
 	switch {
-	case entry.Verdict == conformance.VerdictViolation && conformance.IsFailing(finding, run.Summary.FailOn):
+	case violationRequiredFails(run, entry, finding):
 		base.failures = 1
 
 		return renderedCase{caseCounts: base, xml: []string{
-			open + ">", `      <failure type="violation" message="` + xmlEscape(entry.Currency) + `">` + xmlEscape(text) + `</failure>`, endCase,
+			open + ">", `      <failure type="violation" message="` + XMLEscape(entry.Currency) + `">` + XMLEscape(text) + `</failure>`, endCase,
 		}}
-	case entry.Verdict == conformance.VerdictUnknown && findingGates(finding) && rule.Plan.EvidenceRequirements.OnUnknown != policy.UnknownWarn &&
-		rule.Plan.EvidenceRequirements.OnUnknown != policy.UnknownIgnore:
+	case unknownRequiredFails(rule, entry, finding):
 		base.failures = 1
 
 		return renderedCase{caseCounts: base, xml: []string{
-			open + ">", `      <failure type="unknown" message="` + xmlEscape(entry.UnknownReason) + `">` + xmlEscape(text) + `</failure>`, endCase,
+			open + ">", `      <failure type="unknown" message="` + XMLEscape(entry.UnknownReason) + `">` + XMLEscape(text) + `</failure>`, endCase,
 		}}
 	}
 
 	return renderedCase{caseCounts: base, xml: []string{
-		open + ">", "      <system-out>" + xmlEscape(string(finding.Disposition)+": "+text) + "</system-out>", endCase,
+		open + ">", "      <system-out>" + XMLEscape(string(finding.Disposition)+": "+text) + "</system-out>", endCase,
 	}}
 }
 
@@ -231,7 +267,7 @@ func renderRequiredSuite(run *conformance.Run, total *caseCounts) []string {
 
 	total.add(sum)
 
-	body := []string{`  <testsuite name="` + xmlEscape("assessments/"+rule.Policy.ID) + `"` + fmt.Sprintf(` tests="%d" failures="%d" errors="%d" skipped="%d">`,
+	body := []string{`  <testsuite name="` + XMLEscape("assessments/"+rule.Policy.ID) + `"` + fmt.Sprintf(` tests="%d" failures="%d" errors="%d" skipped="%d">`,
 		sum.tests, sum.failures, sum.errors, sum.skipped)}
 
 	for _, c := range cases {

@@ -18,8 +18,10 @@ const (
 	protocolVersion = "2025-06-18"
 	clientName      = "concordia"
 	clientVersion   = "1"
-	// scanStartBytes is the first size of the line buffer. It grows up to procexec.DefaultMaxBuffer.
+	// scanStartBytes is the first size of the line buffer. It grows up to maxResponseBytes.
 	scanStartBytes = 64 * 1024
+	// CBM responses carry graph data, unlike bounded process version and error output.
+	maxResponseBytes = 512 * 1024 * 1024
 )
 
 // initializeParams are the parameters of `initialize`.
@@ -89,7 +91,7 @@ type session struct {
 // newSession wraps a started CBM process. It does not talk to it yet.
 func newSession(stream *procexec.Stream) *session {
 	lines := bufio.NewScanner(stream.Stdout)
-	lines.Buffer(make([]byte, 0, scanStartBytes), procexec.DefaultMaxBuffer)
+	lines.Buffer(make([]byte, 0, scanStartBytes), maxResponseBytes)
 
 	return &session{stream: stream, lines: lines}
 }
@@ -175,35 +177,53 @@ func (s *session) send(message map[string]any) error {
 // await reads lines until the response with the given id. Notifications of the
 // server are skipped; a request of the server gets a "method not found" error.
 func (s *session) await(id int64) (*toolResult, error) {
+	msg, err := s.nextResponse()
+	if err != nil {
+		return nil, err
+	}
+
 	want := strconv.FormatInt(id, 10)
 
-	for s.lines.Scan() {
-		line := bytes.TrimSpace(s.lines.Bytes())
-		if len(line) == 0 {
-			continue
+	switch {
+	case string(msg.ID) != want:
+		return nil, fmt.Errorf("response with id %s, want %s", msg.ID, want)
+	case msg.Error != nil:
+		return nil, msg.Error
+	case msg.Result == nil:
+		return nil, errors.New("response without result")
+	default:
+		return msg.Result, nil
+	}
+}
+
+func (s *session) nextResponse() (rpcMessage, error) {
+	for {
+		line, err := s.nextNonEmptyLine()
+		if err != nil {
+			return rpcMessage{}, err
 		}
 
 		var msg rpcMessage
 		if err := json.Unmarshal(line, &msg); err != nil {
-			return nil, fmt.Errorf("malformed response: %w", err)
+			return rpcMessage{}, fmt.Errorf("malformed response: %w", err)
 		}
 
-		switch {
-		case msg.Method != "":
-			if err := s.refuseRequest(msg.ID); err != nil {
-				return nil, err
-			}
-
-			continue
-		case string(msg.ID) != want:
-			return nil, fmt.Errorf("response with id %s, want %s", msg.ID, want)
-		case msg.Error != nil:
-			return nil, msg.Error
-		case msg.Result == nil:
-			return nil, errors.New("response without result")
+		if msg.Method == "" {
+			return msg, nil
 		}
 
-		return msg.Result, nil
+		if err := s.refuseRequest(msg.ID); err != nil {
+			return rpcMessage{}, err
+		}
+	}
+}
+
+func (s *session) nextNonEmptyLine() ([]byte, error) {
+	for s.lines.Scan() {
+		line := bytes.TrimSpace(s.lines.Bytes())
+		if len(line) > 0 {
+			return line, nil
+		}
 	}
 
 	return nil, s.readFailure()
@@ -233,7 +253,7 @@ func (s *session) readFailure() error {
 	case err == nil:
 		return io.EOF
 	case errors.Is(err, bufio.ErrTooLong):
-		return fmt.Errorf("%w (limit %d bytes)", procexec.ErrOutputTooLarge, procexec.DefaultMaxBuffer)
+		return fmt.Errorf("%w (limit %d bytes)", procexec.ErrOutputTooLarge, maxResponseBytes)
 	default:
 		return fmt.Errorf("read the response: %w", err)
 	}

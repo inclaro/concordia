@@ -67,7 +67,11 @@ func checkApproval(src *source, rec *Approval) error {
 
 // checkExpiry fails when the expiry time is not after the decision.
 func checkExpiry(src *source, rec *Approval) error {
-	if rec.Expiry == nil || rec.Expiry.ExpiresAt.IsZero() || rec.Expiry.ExpiresAt.After(rec.DecidedAt) {
+	if rec.Expiry == nil || rec.Expiry.ExpiresAt.IsZero() {
+		return nil
+	}
+
+	if rec.Expiry.ExpiresAt.After(rec.DecidedAt) {
 		return nil
 	}
 

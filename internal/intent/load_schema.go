@@ -13,7 +13,7 @@ import (
 // diagnostic is added).
 func (l *loader) schemaOf(seen map[string]struct{}, resources *[]workspace.ResourceRef) (string, *patternFile, bool) {
 	value, isStr := l.doc["$schema"].(string)
-	if !isStr || isCalmSchemaURL(value) {
+	if !isStr || schemaURL(value).isCalm() {
 		version, ok := SchemaVersionOf(l.doc)
 		if !ok {
 			l.add(diag.INT003, diag.Params{paramSchema: declaredSchemaText(l.doc["$schema"])}, "/$schema")
@@ -61,9 +61,7 @@ func (l *loader) patternURI(value, file string) string {
 // the CALM CLI. selfPattern says that patterns[0] comes from `$schema`.
 func (l *loader) calmRules(data []byte, version string, patterns []patternFile, selfPattern bool) {
 	if !selfPattern {
-		for _, e := range l.set.calm[version].ValidateJSON(data) {
-			l.add(diag.INT002, diag.Detail(e.Message), e.InstancePath, diag.WithRule(ruleJSONSchema))
-		}
+		l.validateReleaseSchema(data, version)
 	}
 
 	patternDoc, compiled := l.validatePatterns(data, patterns)
@@ -74,14 +72,24 @@ func (l *loader) calmRules(data []byte, version string, patterns []patternFile, 
 		return
 	}
 
-	if patternDoc == nil {
-		if _, declared := l.doc["$schema"]; declared {
-			patternDoc = calmReleaseSchema(version)
-		}
+	if patternDoc == nil && l.hasDeclaredSchema() {
+		patternDoc = calmReleaseSchema(version)
 	}
 
 	l.controlRules(patternDoc)
 	l.nodeDetails()
+}
+
+func (l *loader) validateReleaseSchema(data []byte, version string) {
+	for _, e := range l.set.calm[version].ValidateJSON(data) {
+		l.add(diag.INT002, diag.Detail(e.Message), e.InstancePath, diag.WithRule(ruleJSONSchema))
+	}
+}
+
+func (l *loader) hasDeclaredSchema() bool {
+	_, declared := l.doc["$schema"]
+
+	return declared
 }
 
 // validatePatterns validates the document against each pattern. It gives the tree of the first pattern and
@@ -92,7 +100,7 @@ func (l *loader) validatePatterns(data []byte, patterns []patternFile) (any, boo
 	var patternDoc any
 
 	for i, p := range patterns {
-		result := validatePattern(data, l.doc, p, l.uri, l.prefix)
+		result := l.validatePattern(data, p)
 		l.diagnostics = append(l.diagnostics, result.diagnostics...)
 		compiled = compiled && result.compiled
 

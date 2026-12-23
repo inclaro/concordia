@@ -18,6 +18,7 @@ import (
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/cbmpin"
 	"github.com/inclaro/concordia/internal/diag"
+	"github.com/inclaro/concordia/internal/lockimpact"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/procexec"
 	"github.com/inclaro/concordia/internal/projection"
@@ -34,7 +35,6 @@ const (
 	statusIncompatible capabilityStatus = "incompatible"
 
 	probeTimeout   = 15 * time.Second
-	ownerWritable  = 0o200
 	namePad        = 15
 	statusPad      = 12
 	capWorkspace   = "workspace"
@@ -51,7 +51,7 @@ const (
 )
 
 // requiredCapabilities make `doctor` fail (exit code 5) when they are missing or incompatible.
-var requiredCapabilities = []string{capWorkspace, capCalmSchema, capCbm}
+var requiredCapabilities = []string{capWorkspace, capCalmSchema, capCbm, capLock}
 
 var (
 	gitVersionPattern    = regexp.MustCompile(`(\d+\.\d+(\.\d+)?)`)
@@ -184,28 +184,38 @@ func firstLine(text string) string {
 	return ""
 }
 
-// writable says whether the owner can write to a directory.
-func writable(dir string) bool {
-	info, err := os.Stat(dir)
-
-	return err == nil && info.IsDir() && info.Mode().Perm()&ownerWritable != 0
-}
-
-// message gives the message of a diagnostic error, or the text of another error.
-func message(err error) string {
-	var failure *diag.Error
-	if errors.As(err, &failure) {
-		return failure.Diagnostic.Message
+// writable probes whether the current process can write a file or directory.
+func writable(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
 	}
 
-	return err.Error()
+	if !info.IsDir() {
+		file, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY, 0)
+		if err != nil {
+			return false
+		}
+
+		return file.Close() == nil
+	}
+
+	file, err := os.CreateTemp(path, ".concordia-writable-*")
+	if err != nil {
+		return false
+	}
+
+	closeErr := file.Close()
+	removeErr := os.Remove(file.Name())
+
+	return closeErr == nil && removeErr == nil
 }
 
 func checkWorkspace(wsp *workspace.Workspace, loadErr error) capability {
 	if wsp == nil {
 		detail := "workspace not loaded"
 		if loadErr != nil {
-			detail = message(loadErr)
+			detail = lockimpact.Message(loadErr)
 		}
 
 		return capability{Name: capWorkspace, Status: statusMissing, Detail: detail}
@@ -241,7 +251,7 @@ func listAllProjects(ctx context.Context, client observation.Client) ([]projectE
 			"offset":              len(all),
 		})
 		if err != nil {
-			return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return nil, err
 		}
 
 		all = append(all, page.Projects...)
@@ -261,7 +271,7 @@ func cbmUnavailable(err error) capability {
 		status = statusIncompatible
 	}
 
-	return capability{Name: capCbm, Status: status, Detail: message(err)}
+	return capability{Name: capCbm, Status: status, Detail: lockimpact.Message(err)}
 }
 
 // unindexedProject gives the first project of the workspace that CBM has not indexed, or "".
@@ -293,7 +303,7 @@ func checkCbm(ctx context.Context, client observation.Client, wsp *workspace.Wor
 	identity, err := observation.IdentifyExecutable(client)
 	if err != nil {
 		if item.Status == statusAvailable {
-			item.Status, item.Detail = statusDegraded, "cannot identify the executable: "+message(err)
+			item.Status, item.Detail = statusDegraded, "cannot identify the executable: "+lockimpact.Message(err)
 		}
 
 		return item
@@ -313,12 +323,12 @@ func checkCbmBuild(ctx context.Context, client observation.Client, wsp *workspac
 
 	assessment, _, err := observation.AssessBuild(version)
 	if err != nil {
-		return capability{Name: capCbm, Status: statusIncompatible, Version: version, Detail: message(err)}
+		return capability{Name: capCbm, Status: statusIncompatible, Version: version, Detail: lockimpact.Message(err)}
 	}
 
 	projects, err := listAllProjects(ctx, client)
 	if err != nil {
-		return capability{Name: capCbm, Status: statusDegraded, Version: version, Detail: "list_projects failed: " + message(err)}
+		return capability{Name: capCbm, Status: statusDegraded, Version: version, Detail: "list_projects failed: " + lockimpact.Message(err)}
 	}
 
 	if name := unindexedProject(wsp, projects); name != "" {
@@ -328,7 +338,7 @@ func checkCbmBuild(ctx context.Context, client observation.Client, wsp *workspac
 	profile := newCapabilityProfile(assessment.Profile)
 
 	if assessment.Support == observation.VersionDegraded {
-		return capability{Name: capCbm, Status: statusDegraded, Version: version, Detail: "CBM version is newer than the tested 0.12.x; no capability profile", Profile: profile}
+		return capability{Name: capCbm, Status: statusDegraded, Version: version, Detail: "CBM version is newer than the tested 0.12.x/0.13.x series; no capability profile", Profile: profile}
 	}
 
 	detail := "no capability profile for this build; code families only"
@@ -410,7 +420,7 @@ func checkLock(wsp *workspace.Workspace, cbm *capability, renderers []rendererSt
 
 	lock, found, err := workspace.ReadLock(workspace.LockPathFor(wsp.Root))
 	if err != nil {
-		return capability{Name: capLock, Status: statusIncompatible, Detail: message(err)}
+		return capability{Name: capLock, Status: statusIncompatible, Detail: lockimpact.Message(err)}
 	}
 
 	if !found {
@@ -456,7 +466,7 @@ func checkJava(ctx context.Context, app *Context) capability {
 func structurizrCapability(output string) capability {
 	version := projection.ParseCLIVersion(output)
 	if version == "" {
-		version = "unknown"
+		version = statusUnknown
 	}
 
 	if version != projection.PinnedStructurizrCLI {
@@ -603,6 +613,10 @@ func prettyProfile(p *capabilityProfile) string {
 }
 
 func doctorHandler(ctx context.Context, app *Context, opts doctorOptions) (int, error) {
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return diag.InvalidInput, err
+	}
+
 	caps := collectCapabilities(ctx, app)
 
 	text := prettyCapabilities(caps) + prettyContracts(claims.Default())

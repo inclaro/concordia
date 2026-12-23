@@ -1,10 +1,12 @@
 package render
 
 import (
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/inclaro/concordia/internal/assurance"
@@ -32,43 +34,51 @@ type finding struct {
 
 var remoteScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
+type refCandidate struct {
+	ref           string
+	existsLocally bool
+}
+
 // isRemoteRef says that a kustomize resource, base, or component reference names something to download: a URL, a
 // git address, or a `host.tld/org/repo` form that is not a local path.
 func isRemoteRef(ref string, existsLocally bool) bool {
-	if hasRemoteMarker(ref) {
+	return refCandidate{ref: ref, existsLocally: existsLocally}.isRemote()
+}
+
+func (r refCandidate) isRemote() bool {
+	if r.hasRemoteMarker() {
 		return true
 	}
 
-	if existsLocally || isLocalPathForm(ref) {
+	if r.existsLocally || r.isLocalPathForm() {
 		return false
 	}
 
-	host, _, hasPath := strings.Cut(ref, "/")
+	host, _, hasPath := strings.Cut(r.ref, "/")
 
 	return hasPath && strings.Contains(host, ".")
 }
 
 // isLocalPathForm says that a reference is written as a relative or absolute path.
-func isLocalPathForm(ref string) bool {
-	return strings.HasPrefix(ref, ".") || strings.HasPrefix(ref, "/")
+func (r refCandidate) isLocalPathForm() bool {
+	return strings.HasPrefix(r.ref, ".") || strings.HasPrefix(r.ref, "/")
 }
 
 // hasRemoteMarker says that a reference carries a URL scheme, a git address, or a `?ref=` query.
-func hasRemoteMarker(ref string) bool {
-	if remoteScheme.MatchString(ref) || strings.Contains(ref, "?ref=") {
+func (r refCandidate) hasRemoteMarker() bool {
+	if remoteScheme.MatchString(r.ref) || strings.Contains(r.ref, "?ref=") {
 		return true
 	}
 
-	return strings.HasPrefix(ref, "git@") || strings.HasPrefix(ref, "git::")
+	return strings.HasPrefix(r.ref, "git@") || strings.HasPrefix(r.ref, "git::")
 }
 
-// isRemoteRepository says that a chart dependency repository is not a local `file://` path.
-func isRemoteRepository(repo string) bool {
-	return repo != "" && !strings.HasPrefix(repo, "file://")
+type yamlPath struct {
+	file string
 }
 
-func readYAMLFile(file string) (any, bool) {
-	data, err := os.ReadFile(file) //nolint:gosec // G304: file is in the confined copy of the declared paths.
+func readYAMLFile(target yamlPath) (any, bool) {
+	data, err := os.ReadFile(target.file)
 	if err != nil {
 		return nil, false
 	}
@@ -78,67 +88,108 @@ func readYAMLFile(file string) (any, bool) {
 	return v, len(problems) == 0
 }
 
-// scanHelm checks a chart in the confined copy for dependencies that are not vendored (Concordia never downloads
-// them) and for post-renderer requests in the values files. confined is the confined directory, chart the repository
-// path of the chart, values the repository paths of the values files.
-func scanHelm(confined, chart string, values []string) []finding {
-	chartDir := filepath.Join(confined, filepath.FromSlash(chart))
+type helmScan struct {
+	confined string
+	chart    string
+	values   []string
+}
 
-	meta := asMap(firstYAML(filepath.Join(chartDir, "Chart.yaml")))
-	if meta == nil {
-		return []finding{{Gap: assurance.Gap{Kind: GapMissingSource, Detail: "the chart has no readable Chart.yaml", Path: chart}, Blocking: true}}
+type helmScanner struct {
+	confined string
+	chart    string
+	chartDir string
+	values   []string
+}
+
+// scanHelm checks a chart in the confined copy for dependencies that are not vendored (Concordia never downloads
+// them) and for post-renderer requests in the values files.
+func scanHelm(req helmScan) []finding {
+	scanner := &helmScanner{
+		confined: req.confined,
+		chart:    req.chart,
+		chartDir: filepath.Join(req.confined, filepath.FromSlash(req.chart)),
+		values:   req.values,
 	}
 
-	out := dependencyFindings(chart, chartDir, chartDependencies(chartDir, meta))
+	return scanner.scan()
+}
 
-	return append(out, postRendererFindings(confined, chart, values)...)
+func (h *helmScanner) scan() []finding {
+	meta := asMap(firstYAML(yamlPath{file: filepath.Join(h.chartDir, "Chart.yaml")}))
+	if meta == nil {
+		return []finding{{Gap: assurance.Gap{Kind: GapMissingSource, Detail: "the chart has no readable Chart.yaml", Path: h.chart}, Blocking: true}}
+	}
+
+	out := h.dependencyFindings(h.chartDependencies(meta))
+
+	return append(out, h.postRendererFindings()...)
 }
 
 // chartDependencies lists the dependencies of Chart.yaml and of the legacy requirements.yaml.
-func chartDependencies(chartDir string, meta map[string]any) []any {
+func (h *helmScanner) chartDependencies(meta map[string]any) []any {
 	deps := asList(meta["dependencies"])
-	if req := asMap(firstYAML(filepath.Join(chartDir, "requirements.yaml"))); req != nil {
+	if req := asMap(firstYAML(yamlPath{file: filepath.Join(h.chartDir, "requirements.yaml")})); req != nil {
 		deps = append(deps, asList(req["dependencies"])...)
 	}
 
 	return deps
 }
 
+type chartDep struct {
+	name string
+	repo string
+}
+
+// isRemoteRepository says that a chart dependency repository is not a local `file://` path.
+func (d chartDep) isRemoteRepository() bool {
+	return d.repo != "" && !strings.HasPrefix(d.repo, "file://")
+}
+
+func (d chartDep) gapKind() string {
+	if d.isRemoteRepository() {
+		return GapRemoteChartRepo
+	}
+
+	return GapUnvendoredDependency
+}
+
+func (d chartDep) missingDetail() string {
+	detail := "the chart dependency " + d.name + " is not in charts/ and is not downloaded"
+	if d.repo != "" {
+		detail += " (repository " + d.repo + ")"
+	}
+
+	return detail
+}
+
 // dependencyFindings gives a blocking finding for each dependency that is not vendored.
-func dependencyFindings(chart, chartDir string, deps []any) []finding {
+func (h *helmScanner) dependencyFindings(deps []any) []finding {
 	var out []finding
 
 	for _, d := range deps {
 		dm := asMap(d)
-		name, repo := str(dm, "name"), str(dm, "repository")
+		dep := chartDep{name: str(dm, "name"), repo: str(dm, "repository")}
 
-		if name == "" || vendored(chartDir, name) {
+		if dep.name == "" || vendored(h.chartDir, dep.name) {
 			continue
 		}
 
-		kind := GapUnvendoredDependency
-		if isRemoteRepository(repo) {
-			kind = GapRemoteChartRepo
-		}
-
-		detail := "the chart dependency " + name + " is not in charts/ and is not downloaded"
-		if repo != "" {
-			detail += " (repository " + repo + ")"
-		}
-
-		out = append(out, finding{Gap: assurance.Gap{Kind: kind, Detail: detail, Path: chart + "/Chart.yaml"}, Blocking: true})
+		out = append(out, finding{
+			Gap:      assurance.Gap{Kind: dep.gapKind(), Detail: dep.missingDetail(), Path: h.chart + "/Chart.yaml"},
+			Blocking: true,
+		})
 	}
 
 	return out
 }
 
 // postRendererFindings gives a non-blocking finding for each values file of the chart that asks for a post-renderer.
-func postRendererFindings(confined, chart string, values []string) []finding {
+func (h *helmScanner) postRendererFindings() []finding {
 	var out []finding
 
-	candidates := append([]string{path.Join(chart, "values.yaml")}, values...)
+	candidates := append([]string{path.Join(h.chart, "values.yaml")}, h.values...)
 	for _, v := range candidates {
-		if key, ok := findPostRenderer(firstYAML(filepath.Join(confined, filepath.FromSlash(v)))); ok {
+		if key, ok := findPostRenderer(firstYAML(yamlPath{file: filepath.Join(h.confined, filepath.FromSlash(v))})); ok {
 			out = append(out, finding{Gap: assurance.Gap{
 				Kind: GapPostRenderer, Path: v,
 				Detail: "the values ask for a post-renderer (" + key + "); Concordia never starts one, so the output is without it",
@@ -149,14 +200,23 @@ func postRendererFindings(confined, chart string, values []string) []finding {
 	return out
 }
 
-func firstYAML(file string) any {
-	v, _ := readYAMLFile(file)
+func firstYAML(target yamlPath) any {
+	v, _ := readYAMLFile(target)
 
 	return v
 }
 
 // vendored says that the dependency is present in the charts directory, as a directory or as an archive.
 func vendored(chartDir, name string) bool {
+	switch name {
+	case ".", "..":
+		return false
+	}
+
+	if strings.ContainsAny(name, `/\*?[`) {
+		return false
+	}
+
 	if info, err := os.Stat(filepath.Join(chartDir, "charts", name)); err == nil && info.IsDir() {
 		return true
 	}
@@ -168,12 +228,6 @@ func vendored(chartDir, name string) bool {
 
 // postRendererKey strips dashes and underscores so that `post-renderer` and `post_renderers` match.
 var postRendererKey = strings.NewReplacer("-", "", "_", "")
-
-func isPostRendererKey(k string) bool {
-	lower := strings.ToLower(postRendererKey.Replace(k))
-
-	return lower == "postrenderer" || lower == "postrenderers"
-}
 
 // findPostRenderer looks for a post-renderer key at any depth of a values document.
 func findPostRenderer(v any) (string, bool) {
@@ -188,12 +242,13 @@ func findPostRenderer(v any) (string, bool) {
 }
 
 func findPostRendererInMap(m map[string]any) (string, bool) {
-	for k, item := range m {
-		if isPostRendererKey(k) {
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		lower := strings.ToLower(postRendererKey.Replace(k))
+		if lower == "postrenderer" || lower == "postrenderers" {
 			return k, true
 		}
 
-		if key, ok := findPostRenderer(item); ok {
+		if key, ok := findPostRenderer(m[k]); ok {
 			return key, true
 		}
 	}
@@ -220,6 +275,22 @@ type kustomizeScanner struct {
 	findings []finding
 }
 
+type kustomizeDir struct {
+	dir string
+}
+
+type kustomizeFile struct {
+	dir  string
+	file string
+}
+
+type refCheck struct {
+	label string
+	dir   string
+	ref   string
+	file  string
+}
+
 var kustomizationNames = []string{"kustomization.yaml", "kustomization.yml", "Kustomization"}
 
 // scanKustomize copies the overlay and every local base or component that it reaches, and scans their
@@ -231,82 +302,92 @@ func scanKustomize(c *copier, overlay string) []finding {
 		return []finding{{Gap: *gap, Blocking: true}}
 	}
 
-	s.scanDir(overlay)
+	s.scanDir(kustomizeDir{dir: overlay})
 
 	return s.findings
 }
 
-func (s *kustomizeScanner) add(kind, detail, where string) {
-	s.findings = append(s.findings, finding{Gap: assurance.Gap{Kind: kind, Detail: detail, Path: where}, Blocking: true})
+func (s *kustomizeScanner) add(gap assurance.Gap) {
+	s.findings = append(s.findings, finding{Gap: gap, Blocking: true})
 }
 
-func (s *kustomizeScanner) scanDir(dir string) {
-	if s.seen[dir] {
+func (s *kustomizeScanner) scanDir(target kustomizeDir) {
+	if s.seen[target.dir] {
 		return
 	}
 
-	s.seen[dir] = true
+	s.seen[target.dir] = true
 
-	file, doc := s.readKustomization(dir)
+	kfile, doc := s.readKustomization(target)
 	if doc == nil {
-		s.add(GapMissingSource, "the directory "+dir+" has no readable kustomization file", dir)
+		s.add(assurance.Gap{
+			Kind:   GapMissingSource,
+			Detail: "the directory " + target.dir + " has no readable kustomization file",
+			Path:   target.dir,
+		})
 
 		return
 	}
 
 	if len(asList(doc["helmCharts"])) > 0 {
-		s.add(GapHelmInflation, "helmCharts needs a helm run during the build, which Concordia never starts", file)
+		s.add(assurance.Gap{
+			Kind:   GapHelmInflation,
+			Detail: "helmCharts needs a helm run during the build, which Concordia never starts",
+			Path:   kfile.file,
+		})
 	}
 
-	s.followAll(dir, file, doc)
-	s.scanPlugins(dir, file, doc)
+	s.followAll(kfile, doc)
+	s.scanPlugins(kfile, doc)
 }
 
-func (s *kustomizeScanner) followAll(dir, file string, doc map[string]any) {
+func (s *kustomizeScanner) followAll(kf kustomizeFile, doc map[string]any) {
 	for _, field := range []string{"resources", "bases", "components"} {
 		for _, item := range asList(doc[field]) {
 			if ref, ok := item.(string); ok {
-				s.follow(dir, file, ref)
+				s.follow(refCheck{label: "the reference", dir: kf.dir, ref: ref, file: kf.file})
 			}
 		}
 	}
 }
 
-func (s *kustomizeScanner) scanPlugins(dir, file string, doc map[string]any) {
+func (s *kustomizeScanner) scanPlugins(kf kustomizeFile, doc map[string]any) {
 	for _, field := range []string{"generators", "transformers", "validators"} {
 		for _, item := range asList(doc[field]) {
-			s.scanPlugin(dir, file, field, item)
+			if ref, ok := item.(string); ok {
+				s.scanPlugin(pluginEntry{dir: kf.dir, file: kf.file, field: field, ref: ref})
+			}
 		}
 	}
 }
 
-// readKustomization gives the repository path and the document of the first readable kustomization file of dir.
-func (s *kustomizeScanner) readKustomization(dir string) (repoPath string, doc map[string]any) {
+// readKustomization gives the repository path and the document of the first readable kustomization file of target.
+func (s *kustomizeScanner) readKustomization(target kustomizeDir) (kf kustomizeFile, doc map[string]any) {
 	for _, name := range kustomizationNames {
-		candidate := filepath.Join(s.copier.in, filepath.FromSlash(dir), name)
-		if v, ok := readYAMLFile(candidate); ok && asMap(v) != nil {
-			return path.Join(dir, name), asMap(v)
+		candidate := filepath.Join(s.copier.in, filepath.FromSlash(target.dir), name)
+		if v, ok := readYAMLFile(yamlPath{file: candidate}); ok && asMap(v) != nil {
+			return kustomizeFile{dir: target.dir, file: path.Join(target.dir, name)}, asMap(v)
 		}
 	}
 
-	return "", nil
+	return kustomizeFile{}, nil
 }
 
 // checkRef resolves a reference against the directory of the file that holds it. A remote reference and one that
 // leaves the workspace root are findings, and ok is then false. label starts the finding detail.
-func (s *kustomizeScanner) checkRef(label, dir, ref, file string) (string, bool) {
-	local := path.Clean(path.Join(dir, ref))
+func (s *kustomizeScanner) checkRef(req refCheck) (kustomizeDir, bool) {
+	local := kustomizeDir{dir: path.Clean(path.Join(req.dir, req.ref))}
 	// A reference that leaves the workspace root is never looked at, so no host file is read.
-	escapes := leavesRoot(local)
+	escapes := path.IsAbs(req.ref) || leavesRoot(local.dir)
 	exists := !escapes && s.existsInRoot(local)
 
 	switch {
-	case isRemoteRef(ref, exists):
-		s.add(GapRemoteBase, label+" "+ref+" is remote; it is not fetched", file)
+	case isRemoteRef(req.ref, exists):
+		s.add(assurance.Gap{Kind: GapRemoteBase, Detail: req.label + " " + req.ref + " is remote; it is not fetched", Path: req.file})
 
 		return local, false
 	case escapes:
-		s.add(GapPathEscape, label+" "+ref+" leaves the workspace root", file)
+		s.add(assurance.Gap{Kind: GapPathEscape, Detail: req.label + " " + req.ref + " leaves the workspace root", Path: req.file})
 
 		return local, false
 	}
@@ -314,15 +395,15 @@ func (s *kustomizeScanner) checkRef(label, dir, ref, file string) (string, bool)
 	return local, true
 }
 
-func (s *kustomizeScanner) existsInRoot(local string) bool {
-	_, err := os.Lstat(filepath.Join(s.copier.root, filepath.FromSlash(local)))
+func (s *kustomizeScanner) existsInRoot(local kustomizeDir) bool {
+	_, err := os.Lstat(filepath.Join(s.copier.root, filepath.FromSlash(local.dir)))
 
 	return err == nil
 }
 
 // copyLocal copies a local path into the confined copy. A copy that fails is a blocking finding.
-func (s *kustomizeScanner) copyLocal(local string) bool {
-	gap := s.copier.copy(local)
+func (s *kustomizeScanner) copyLocal(local kustomizeDir) bool {
+	gap := s.copier.copy(local.dir)
 	if gap == nil {
 		return true
 	}
@@ -332,26 +413,27 @@ func (s *kustomizeScanner) copyLocal(local string) bool {
 	return false
 }
 
-// follow handles a resource, base, or component reference: remote is a gap, a local directory is copied and
-// scanned, a local file is left to the copy (a file in the overlay directory is there already).
-func (s *kustomizeScanner) follow(dir, file, ref string) {
-	local, ok := s.checkRef("the reference", dir, ref, file)
+// follow copies a local resource, base, or component reference and scans it if it is a directory.
+func (s *kustomizeScanner) follow(req refCheck) {
+	local, ok := s.checkRef(req)
 	if !ok {
 		return
 	}
 
-	info, err := os.Lstat(filepath.Join(s.copier.root, filepath.FromSlash(local)))
+	if !s.copyLocal(local) {
+		return
+	}
+
+	info, err := os.Lstat(filepath.Join(s.copier.root, filepath.FromSlash(local.dir)))
 	if err != nil {
-		s.add(GapMissingSource, "the reference "+ref+" does not exist", file)
+		s.add(assurance.Gap{Kind: GapMissingSource, Detail: "the reference " + req.ref + " does not exist", Path: req.file})
 
 		return
 	}
 
-	if !info.IsDir() || !s.copyLocal(local) {
-		return
+	if info.IsDir() {
+		s.scanDir(local)
 	}
-
-	s.scanDir(local)
 }
 
 // pluginEntry is one generators, transformers, or validators entry of a kustomization file.
@@ -361,14 +443,7 @@ type pluginEntry struct {
 
 // scanPlugin checks one entry of generators, transformers, or validators. Builtin plugin configurations are
 // kustomize's own code; a KRM function runs a container or program, and any other plugin is an exec plugin.
-func (s *kustomizeScanner) scanPlugin(dir, file, field string, item any) {
-	ref, ok := item.(string)
-	if !ok {
-		return
-	}
-
-	pe := pluginEntry{dir: dir, file: file, field: field, ref: ref}
-
+func (s *kustomizeScanner) scanPlugin(pe pluginEntry) {
 	text, ok := s.pluginText(pe)
 	if !ok {
 		return
@@ -389,14 +464,18 @@ func (s *kustomizeScanner) pluginText(entry pluginEntry) (string, bool) {
 		return entry.ref, true
 	}
 
-	local, ok := s.checkRef("the "+entry.field+" reference", entry.dir, entry.ref, entry.file)
+	local, ok := s.checkRef(refCheck{label: "the " + entry.field + " reference", dir: entry.dir, ref: entry.ref, file: entry.file})
 	if !ok || !s.copyLocal(local) {
 		return "", false
 	}
 
-	data, err := os.ReadFile(filepath.Join(s.copier.in, filepath.FromSlash(local)))
+	data, err := os.ReadFile(filepath.Join(s.copier.in, filepath.FromSlash(local.dir)))
 	if err != nil {
-		s.add(GapMissingSource, "the "+entry.field+" file "+entry.ref+" cannot be read", entry.file)
+		s.add(assurance.Gap{
+			Kind:   GapMissingSource,
+			Detail: "the " + entry.field + " file " + entry.ref + " cannot be read",
+			Path:   entry.file,
+		})
 
 		return "", false
 	}
@@ -410,8 +489,10 @@ func (s *kustomizeScanner) checkPluginDocument(e pluginEntry, doc map[string]any
 
 	switch {
 	case krm:
-		s.add(GapKRMFunction, "the "+e.field+" entry "+e.ref+" is a KRM function, which would start a program or container", e.file)
-	case !strings.HasPrefix(str(doc, "apiVersion"), "builtin"):
-		s.add(GapExecGenerator, "the "+e.field+" entry "+e.ref+" is an exec plugin ("+str(doc, "kind")+"), which Concordia never starts", e.file)
+		s.add(assurance.Gap{Kind: GapKRMFunction, Detail: "the " + e.field + " entry " + e.ref + " is a KRM function, which would start a program or container", Path: e.file})
+	case str(doc, "kind") == "HelmChartInflationGenerator":
+		s.add(assurance.Gap{Kind: GapHelmInflation, Detail: "the " + e.field + " entry " + e.ref + " is a HelmChartInflationGenerator, which runs helm during the build and Concordia never starts", Path: e.file})
+	case str(doc, "apiVersion") != "builtin":
+		s.add(assurance.Gap{Kind: GapExecGenerator, Detail: "the " + e.field + " entry " + e.ref + " is an exec plugin (" + str(doc, "kind") + "), which Concordia never starts", Path: e.file})
 	}
 }

@@ -343,7 +343,7 @@ func (c *commerceRun) junit(t *testing.T) {
 	}
 
 	text := c.repo.read("r.xml")
-	if !xmlIsWellFormed(text) {
+	if !xmlIsWellFormed(strings.NewReader(text)) {
 		t.Error("r.xml is not well-formed")
 	}
 
@@ -447,7 +447,7 @@ func (c *commerceRun) deterministicRuns(t *testing.T) {
 		t.Errorf("exit codes differ: %d, %d", first.code, second.code)
 	}
 
-	if a, b := withoutVolatile(t, first.stdout), withoutVolatile(t, second.stdout); a != b {
+	if a, b := withoutVolatile(t, first), withoutVolatile(t, second); a != b {
 		t.Errorf("results differ:\n%s\n%s", a, b)
 	}
 }

@@ -48,9 +48,11 @@ The workspace keys `exceptions.baseline` and `exceptions.waivers` set the paths 
 | `findings[].owner` | string, required | The finding owner, or `unassigned` when `baseline create` finds none. |
 | `findings[].reason` | string, required | `Inherited before enforcement` for `baseline create`; the `--reason` value for `baseline update --accept`. |
 | `findings[].createdAt` | string, required | ISO 8601 timestamp (honors `CONCORDIA_NOW`). |
-| `findings[].expiresAt` | string, optional | Set by `baseline create --expires`. The pipeline does not read it. |
+| `findings[].expiresAt` | string, optional | Date (`YYYY-MM-DD`), set by `baseline create --expires`. The entry remains active through the end of that day in UTC. Empty or absent means no expiry. |
 
 An invalid file gives `CO-EXC-001`. `baseline create` skips findings that are already `waived`.
+
+An expired baseline entry no longer baselines a finding and raises `CO-EXC-012`. Waivers still take precedence.
 
 ## Waiver YAML
 
@@ -163,7 +165,7 @@ Two bookkeeping lists come out of the same step:
 
 ## Related diagnostics
 
-`CO-EXC-001` to `CO-EXC-004`, `CO-EXC-006` to `CO-EXC-011`: see [Diagnostics reference](diagnostics.md). `CO-EXC-005` is reserved.
+`CO-EXC-001` to `CO-EXC-004`, `CO-EXC-006` to `CO-EXC-012`: see [Diagnostics reference](diagnostics.md). `CO-EXC-005` is reserved.
 
 ## Next steps
 

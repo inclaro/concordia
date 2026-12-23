@@ -172,10 +172,14 @@ func sortReport(report *ConflictReport) {
 			canonjson.CompareUTF16(x.Subject, y.Subject), canonjson.CompareUTF16(x.Environment, y.Environment),
 			canonjson.CompareUTF16(x.Affirmative, y.Affirmative), canonjson.CompareUTF16(x.Negative, y.Negative),
 			canonjson.CompareUTF16(x.Relation, y.Relation),
+			canonjson.CompareUTF16(x.AffirmativeObligation, y.AffirmativeObligation),
+			canonjson.CompareUTF16(x.NegativeObligation, y.NegativeObligation),
 		)
 	})
 	slices.SortFunc(report.Losses, func(x, y Loss) int {
-		return cmp.Or(canonjson.CompareUTF16(x.ObligationID, y.ObligationID), canonjson.CompareUTF16(x.By.RuleID, y.By.RuleID))
+		return cmp.Or(canonjson.CompareUTF16(x.ObligationID, y.ObligationID),
+			canonjson.CompareUTF16(x.By.RuleID, y.By.RuleID),
+			canonjson.CompareUTF16(x.By.PrecedenceID, y.By.PrecedenceID))
 	})
 }
 
@@ -301,6 +305,10 @@ func Disjoint(left, right *SelectorExpr) bool {
 		return Disjoint(right, left)
 	}
 
+	return disjointRanked(left, right)
+}
+
+func disjointRanked(left, right *SelectorExpr) bool {
 	switch left.Op {
 	case OpAnyOf:
 		return allDisjoint(left.Operands, right)
@@ -387,5 +395,9 @@ func acceptsOnly(own, accepted []string) bool {
 
 // leavesOfOneDimension says whether both selectors are leaves of one dimension.
 func leavesOfOneDimension(a, b *SelectorExpr) bool {
+	if a == nil || b == nil {
+		return false
+	}
+
 	return a.Op == OpMatch && b.Op == OpMatch && a.Dimension == b.Dimension
 }

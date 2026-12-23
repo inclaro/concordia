@@ -74,6 +74,12 @@ func checkEmbeddedAsset(t *testing.T, goos string, asset *cbmpin.Asset) {
 		t.Errorf("%s: archive %q is not the portable build", asset.Platform, asset.Archive)
 	}
 
+	checkAssetDigests(t, asset)
+}
+
+func checkAssetDigests(t *testing.T, asset *cbmpin.Asset) {
+	t.Helper()
+
 	for _, sum := range []string{asset.ArchiveSHA256, asset.BinarySHA256} {
 		if !strings.HasPrefix(sum, digest.Prefix) || len(sum) != len(digest.Prefix)+64 {
 			t.Errorf("%s: digest %q is not sha256:<64 hex>", asset.Platform, sum)
@@ -90,8 +96,19 @@ func TestParseReadsRowsCommentsAndWindowsLineEndings(t *testing.T) {
 	}
 
 	asset, ok := pin.Asset("windows", "amd64")
-	if !ok || asset.Binary != "cbm.exe" || asset.ArchiveSHA256 != "sha256:"+hexB || asset.BinarySHA256 != "sha256:"+hexA {
-		t.Errorf("asset = %+v, %v", asset, ok)
+	if !ok {
+		t.Fatalf("windows-amd64 asset not found")
+	}
+
+	want := cbmpin.Asset{
+		Platform:      "windows-amd64",
+		Archive:       "cbm-windows-amd64.zip",
+		ArchiveSHA256: "sha256:" + hexB,
+		Binary:        "cbm.exe",
+		BinarySHA256:  "sha256:" + hexA,
+	}
+	if asset != want {
+		t.Errorf("asset = %+v, want %+v", asset, want)
 	}
 
 	if _, ok := pin.Asset("linux", "arm64"); ok {
@@ -100,6 +117,19 @@ func TestParseReadsRowsCommentsAndWindowsLineEndings(t *testing.T) {
 
 	if pin.Version() != "v1.2.3" || pin.Repository() != "acme/cbm" {
 		t.Errorf("version = %q, repository = %q", pin.Version(), pin.Repository())
+	}
+}
+
+func TestRepositoryRefusesTraversal(t *testing.T) {
+	for _, name := range []string{"../..", "owner/..", "owner/repo.v2"} {
+		t.Run(name, func(t *testing.T) {
+			text := strings.Replace(pinText(validRows()...), "acme/cbm", name, 1)
+
+			_, err := cbmpin.Parse([]byte(text))
+			if (err == nil) != (name == "owner/repo.v2") {
+				t.Fatalf("repository %q: %v", name, err)
+			}
+		})
 	}
 }
 

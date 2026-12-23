@@ -385,12 +385,13 @@ func acceptedAs(r *intent.LoadResult, version string) bool {
 	return r.Model.SchemaVersion == version && len(r.Diagnostics) == 0
 }
 
-func TestLoadAcceptsCalm12And13(t *testing.T) {
+func TestLoadAcceptsCalm12To14(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct{ name, schema, want string }{
 		{"1.2", `"$schema":"https://calm.finos.org/release/1.2/meta/calm.json",`, "1.2"},
 		{"1.3", `"$schema":"https://calm.finos.org/release/1.3/meta/calm.json",`, "1.3"},
+		{"1.4", `"$schema":"https://calm.finos.org/release/1.4/meta/calm.json",`, "1.4"},
 		{"no $schema", "", "1.2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -556,7 +557,7 @@ func configMatches(cfg *intent.ControlConfig, ruleIDs, checkIDs []string) bool {
 func TestControlConfigAcceptsCheckIDs(t *testing.T) {
 	t.Parallel()
 
-	for _, release := range []string{"1.2", "1.3"} {
+	for _, release := range []string{"1.2", "1.3", "1.4"} {
 		for _, tc := range []struct {
 			name      string
 			config    map[string]any
@@ -566,8 +567,10 @@ func TestControlConfigAcceptsCheckIDs(t *testing.T) {
 			{"checks only", map[string]any{"engine": "concordia", "check-ids": []any{"unit-tests"}}, nil, []string{"unit-tests"}},
 			{"rules only", map[string]any{"engine": "concordia", "rule-ids": []any{"CO-BND-001"}}, []string{"CO-BND-001"}, nil},
 			{
-				"both", map[string]any{"engine": "concordia", "rule-ids": []any{"CO-BND-001"}, "check-ids": []any{"unit-tests", "sast"}},
-				[]string{"CO-BND-001"}, []string{"unit-tests", "sast"},
+				"both",
+				map[string]any{"engine": "concordia", "rule-ids": []any{"CO-BND-001"}, "check-ids": []any{"unit-tests", "sast"}},
+				[]string{"CO-BND-001"},
+				[]string{"unit-tests", "sast"},
 			},
 		} {
 			t.Run(release+"/"+tc.name, func(t *testing.T) {
@@ -590,7 +593,7 @@ func TestControlConfigAcceptsCheckIDs(t *testing.T) {
 func TestControlConfigWithNeitherListExitsWithCode2(t *testing.T) {
 	t.Parallel()
 
-	for _, release := range []string{"1.2", "1.3"} {
+	for _, release := range []string{"1.2", "1.3", "1.4"} {
 		t.Run(release, func(t *testing.T) {
 			t.Parallel()
 

@@ -52,14 +52,36 @@ def on_branch(ctx, branch: str | None, create: bool = False):
             ctx.delete_branch(branch)
 
 
+def _apply_mutations(ctx, mutations: tuple[str, ...], stack: ExitStack) -> list[str]:
+    changed: list[str] = []
+    for name in mutations:
+        changed += stack.enter_context(mutated(ctx, name))
+    return changed
+
+
+@contextmanager
+def prepared_group(ctx, branch: str | None, mutations: tuple[str, ...]):
+    """Prepare a shared (branch, mutations) state once for a group of checks."""
+    with on_branch(ctx, branch, False), ExitStack() as stack:
+        changed = _apply_mutations(ctx, mutations, stack)
+        ctx.enter_prepared_env(branch, mutations, changed)
+        try:
+            yield changed
+        finally:
+            ctx.exit_prepared_env()
+
+
 @contextmanager
 def prepared(ctx, check: dict):
     """Check out the check's `branch` (created from HEAD with `newBranch: true`), apply its
     `mutations` in order; undo both afterwards.
 
     Yields every file that the mutations created, overwrote or deleted."""
-    with on_branch(ctx, check.get("branch"), bool(check.get("newBranch"))), ExitStack() as stack:
-        changed: list[str] = []
-        for name in check.get("mutations") or []:
-            changed += stack.enter_context(mutated(ctx, name))
-        yield changed
+    branch = check.get("branch")
+    mutations = tuple(check.get("mutations") or ())
+    new_branch = bool(check.get("newBranch"))
+    if not new_branch and getattr(ctx, "active_env_matches", lambda _b, _m: False)(branch, mutations):
+        yield ctx.active_changed()
+        return
+    with on_branch(ctx, branch, new_branch), ExitStack() as stack:
+        yield _apply_mutations(ctx, mutations, stack)

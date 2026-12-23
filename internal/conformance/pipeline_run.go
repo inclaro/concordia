@@ -6,174 +6,146 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
-	"time"
 
-	"github.com/inclaro/concordia/internal/binding"
+	"github.com/inclaro/concordia/internal/assessment"
+	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/clock"
 	"github.com/inclaro/concordia/internal/deployment"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/exceptions"
 	"github.com/inclaro/concordia/internal/fsutil"
+	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
-	"github.com/inclaro/concordia/internal/policy"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
-// disposed holds the result of the exception registers.
-type disposed struct {
-	orphaned []string
-	resolved []string
-	applied  []AppliedWaiver
-	// scoped are the records of the scoped waivers. nil when the register has none.
-	scoped []ScopedWaiver
+func (c *inputLoader) loadAnchorPhase(ctx context.Context, wspace *workspace.Workspace) *assessment.Anchor {
+	c.anchorOut = readRunAnchor(ctx, c.runEnv, anchorIn{workspace: wspace, cached: c.anchor})
+
+	return c.anchor
 }
 
-// applyDispositions sets the disposition of each finding. Only rules that gave a real
-// answer (pass or violation) can resolve a baseline entry or orphan a waiver.
-func (c *checker) applyDispositions(wspace *workspace.Workspace, inp *inputs, evaluated *EvaluateOutput, when time.Time) (*disposed, error) {
-	ran := ranRuleIDs(evaluated.RuleResults)
-	findings := evaluated.Findings
-	result := exceptions.ApplyDispositions(findingKeys(findings), inp.baseline, inp.scoped.applicable(inp.waivers), when, ran)
-
-	for i := range findings {
-		findings[i].Disposition = result.Assignments[i].Disposition
-
-		if ref := result.Assignments[i].Ref; ref != "" {
-			findings[i].DispositionRef = &ref
-		}
+func (c *inputLoader) runScopedWaiverPhase(ctx context.Context, wspace *workspace.Workspace, inp *inputs) error {
+	options := &WaiverVerifyOptions{
+		Workspace: wspace, Git: c.newGit(wspace.Root), Getenv: c.getenv(), Offline: c.opts.Env.Offline,
+	}
+	if slices.ContainsFunc(inp.waivers, func(w exceptions.Waiver) bool { return w.IsScoped() }) {
+		options.Anchor = c.loadAnchorPhase(ctx, wspace)
 	}
 
-	waiverByID := make(map[string]*exceptions.Waiver, len(inp.waivers))
-	for i := range inp.waivers {
-		waiverByID[inp.waivers[i].ID] = &inp.waivers[i]
-	}
+	out, diagnostics, err := verifyScopedWaivers(ctx, scopedWaiversIn{
+		options: options, register: inp.waiversPath, waivers: inp.waivers,
+	})
+	c.diags = append(c.diags, diagnostics...)
 
-	orphaned := orphanedWaiverIDs(result.OrphanedWaivers, waiverByID, ran)
-
-	if err := c.noteExceptionDiagnostics(wspace, inp, &result, orphaned, waiverByID); err != nil {
-		return nil, err
-	}
-
-	return &disposed{
-		orphaned: orphaned, resolved: nonNilStrings(result.ResolvedBaselineEntries), applied: appliedWaivers(findings, waiverByID, when),
-		scoped: inp.scoped.records(inp.waivers, findings, when),
-	}, nil
-}
-
-// ranRuleIDs gives the IDs of the rules that gave a real answer.
-func ranRuleIDs(results []RuleResult) []string {
-	ran := []string{}
-
-	for i := range results {
-		if v := results[i].Verdict; v == VerdictPass || v == VerdictViolation {
-			ran = append(ran, results[i].RuleID)
-		}
-	}
-
-	return ran
-}
-
-func findingKeys(findings []Finding) []exceptions.Key {
-	keys := make([]exceptions.Key, len(findings))
-
-	for i := range findings {
-		keys[i] = exceptions.Key{
-			Fingerprint: findings[i].Fingerprint, RuleID: findings[i].RuleID,
-			Subject: findings[i].Subject, Environment: findings[i].Environment, ObligationID: findings[i].ObligationID,
-		}
-	}
-
-	return keys
-}
-
-// orphanedWaiverIDs keeps the orphaned waivers of the rules that ran.
-func orphanedWaiverIDs(ids []string, waiverByID map[string]*exceptions.Waiver, ran []string) []string {
-	orphaned := []string{}
-
-	for _, id := range ids {
-		if w := waiverByID[id]; w != nil && slices.Contains(ran, w.Rule) {
-			orphaned = append(orphaned, id)
-		}
-	}
-
-	return orphaned
-}
-
-func (c *checker) noteExceptionDiagnostics(
-	wspace *workspace.Workspace, inp *inputs, result *exceptions.Result, orphaned []string, waiverByID map[string]*exceptions.Waiver,
-) error {
-	waiversRel, err := waiversRelPath(wspace.Root, inp.waiversPath)
 	if err != nil {
 		return err
 	}
 
-	for _, d := range result.Diagnostics {
-		if d.Code != diag.EXC003 && d.Code != diag.EXC010 {
-			c.diags = append(c.diags, d)
-		}
-	}
-
-	c.diags = append(c.diags, orphanDiagnostics(orphaned, waiverByID, waiversRel)...)
+	inp.scoped = out.scoped
 
 	return nil
 }
 
-// waiversRelPath gives the workspace-relative path of the waiver file, or "" when there is none.
-func waiversRelPath(root, waiversPath string) (string, error) {
-	if waiversPath == "" {
-		return "", nil
-	}
+func (c *inputLoader) runAssurancePhase(ctx context.Context, wspace *workspace.Workspace, state *frozen, inp *inputs) error {
+	lead := state.lead()
 
-	rel, err := fsutil.ToPosixRelative(root, waiversPath)
-	if err != nil {
-		return "", err //nolint:wrapcheck // already has context.
-	}
-
-	return rel, nil
+	return c.runAssuranceLoad(ctx, &assuranceLoadIn{
+		workspace: wspace, lockPath: inp.lockPath, bindings: inp.bindings.Bindings,
+		loadContext: assurance.Context{Now: c.startedAt, Revision: lead.revision, Offline: c.opts.Env.Offline, DirtyTree: len(lead.dirty) > 0},
+	})
 }
 
-// orphanDiagnostics gives one diagnostic per orphaned waiver, sourced at the waiver file when there is one.
-func orphanDiagnostics(orphaned []string, waiverByID map[string]*exceptions.Waiver, waiversRel string) []diag.Diagnostic {
-	out := make([]diag.Diagnostic, 0, len(orphaned))
+func (c *inputLoader) runAssuranceLoad(ctx context.Context, input *assuranceLoadIn) error {
+	out, diagnostics, err := loadAssuranceEvidence(ctx, c.runEnv, input)
+	c.diags = append(c.diags, diagnostics...)
 
-	for _, id := range orphaned {
-		d := exceptions.OrphanDiagnostic(waiverByID[id])
-		if waiversRel != "" {
-			d.Source = &diag.Source{URI: waiversRel}
-		}
-
-		out = append(out, d)
+	if err != nil {
+		return err
 	}
 
-	return out
+	c.assuranceOut = out
+	if run := out.assurance; run != nil {
+		c.knownCheckIDs = run.ev.CheckIDs
+	}
+
+	return nil
+}
+
+// reportIn is a terminal assembly input, not shared mutable phase state.
+type reportIn struct {
+	env         *runEnv
+	state       *runState
+	evaluated   *evaluatedRun
+	obligations *obligationsIn
+	viewInput   *ViewInput
+	metrics     obligationsOut
+	extras      reportExtras
+	diagnostics []diag.Diagnostic
+}
+
+type reportExtras struct {
+	decisionsOut
+	reviewOut
+	assuranceOut
+	trustOut
+	viewsOut
+}
+
+func completeRun(ctx context.Context, input *reportIn) (*Run, error) {
+	run, err := buildRun(input)
+	if err != nil {
+		return nil, err
+	}
+
+	env, state := input.env, input.state
+	env.logFresh(run, state.frozen.conn.Diagnostics)
+	run.ViewInput = input.viewInput
+
+	if err := env.finishRun(ctx, state.wspace, run, &state.evidence.result); err != nil {
+		return nil, err
+	}
+
+	env.phase("done")
+
+	return run, nil
 }
 
 // buildRun applies the dispositions and assembles the result.
-func (c *checker) buildRun(
-	wspace *workspace.Workspace, inp *inputs, state *frozen, result *observation.EvidenceQueryResult, bindingSet *binding.Set, evaluated *EvaluateOutput, startedAt time.Time,
-) (*Run, error) {
-	opts := c.opts
+func buildRun(input *reportIn) (*Run, error) {
+	env, rs := input.env, input.state
+	wspace, inp, state := rs.wspace, rs.inp, rs.frozen
+	result, bindingSet, evaluated := &rs.evidence.result, &rs.evidence.bindingSet, &input.evaluated.out
+	opts, startedAt := env.opts, env.startedAt
 
-	exc, err := c.applyDispositions(wspace, inp, evaluated, startedAt)
+	exc, diagnostics, err := applyDispositions(&dispositionsIn{
+		baseline: inp.baseline, scoped: inp.scoped, evaluated: evaluated, root: wspace.Root,
+		waiversPath: inp.waiversPath, waivers: inp.waivers, when: startedAt,
+	})
+	allDiagnostics := input.diagnostics
+	allDiagnostics = append(allDiagnostics, diagnostics...)
+
 	if err != nil {
 		return nil, err
 	}
 
-	ruleResults, findings := c.reduceToChangedFiles(state, evaluated.RuleResults, evaluated.Findings)
-	failOn := c.effectiveFailOn(wspace)
-	controls, summary := c.controlsAndSummary(inp.selected.Controls, ruleResults, findings, failOn, c.effectiveUnknown(wspace))
+	ruleResults, findings, diagnostics := reduceToChangedFiles(state, evaluated.RuleResults, evaluated.Findings)
+	allDiagnostics = append(allDiagnostics, diagnostics...)
+	controls, summary := controlsAndSummary(&controlsSummaryIn{
+		external: input.metrics.external, enforcement: &input.obligations.enforcement, controls: inp.selected.Controls, rules: ruleResults, findings: findings,
+		failOn: env.effectiveFailOn(wspace), unknownPolicy: env.effectiveUnknown(wspace), unknownOverride: opts.Unknown,
+	})
 
-	runInputs, err := c.runInputs(wspace, inp, result.QueryPlanDigest)
+	runInputs, err := runInputRecords(input.obligations, wspace, inp, result.QueryPlanDigest)
 	if err != nil {
 		return nil, err
 	}
 
-	if c.decisions != nil {
-		runInputs.Decisions = c.decisions.evaluation.Inputs
+	if input.extras.decisions != nil {
+		runInputs.Decisions = input.extras.decisions.evaluation.Inputs
 	}
 
-	c.reviewInputs(wspace, &runInputs)
+	reviewInputs(input.extras.review, wspace, &runInputs)
 
 	lead := state.lead()
 
@@ -182,7 +154,7 @@ func (c *checker) buildRun(
 		Run: RunInfo{
 			ID:              opts.Env.RunID,
 			StartedAt:       clock.ISO(startedAt),
-			FinishedAt:      clock.ISO(c.now()),
+			FinishedAt:      clock.ISO(env.now()),
 			SourceRevision:  optionalRevision(lead.revision),
 			DirtyTreeDigest: lead.dirtyDigest,
 			GraphGeneration: state.generation,
@@ -196,6 +168,7 @@ func (c *checker) buildRun(
 			CalmSchema: inp.model.SchemaVersion,
 			Cbm: CbmToolchain{
 				ExecutableVersion: state.caps.ExecutableVersion, SHA256: state.conn.SHA256,
+				ProfileMode:   cbmProfileMode(state.conn),
 				AdapterSchema: state.caps.AdapterSchema, Profile: NewCbmProfile(state.caps.Profile),
 			},
 		},
@@ -206,15 +179,18 @@ func (c *checker) buildRun(
 		Reconciliation: evaluated.Reconciliation,
 		Controls:       controls,
 		Exceptions:     exc.runExceptions(),
-		Diagnostics:    nonNilDiagnostics(diag.Sort(c.diags)),
-		Coverage:       c.runCov,
-		Observability:  observabilityOf(result, &c.runCov, c.conflicts+occurrenceConflicts(evaluated.RuleResults), c.cacheHits),
+		Diagnostics:    nonNilDiagnostics(diag.Sort(allDiagnostics)),
+		Coverage:       input.obligations.runCov,
+		IntentCoverage: ComputeIntentCoverage(inp.model),
+		Observability:  observabilityOf(result, &input.obligations.runCov, input.metrics.conflicts+occurrenceConflicts(evaluated.RuleResults), input.metrics.cacheHits),
 	}
 
-	run.DeploymentTrace = *deployment.BuildTrace(c.traceInput(wspace, inp, result, bindingSet, evaluated.RuleResults))
-	run.Areas.DeploymentTrace = areaOfTrace(&run.DeploymentTrace)
+	attachDeploymentTrace(run, &traceIn{
+		workspace: wspace, model: inp.model, evidence: result, bindingSet: bindingSet,
+		obligations: input.obligations, bindings: inp.bindings.Bindings, rules: evaluated.RuleResults,
+	}, input.extras.assurance)
 
-	c.attachRunExtras(run, wspace, findings)
+	attachRunExtras(&input.extras, run, wspace, findings)
 
 	sum, err := ResultDigest(run)
 	if err != nil {
@@ -226,50 +202,36 @@ func (c *checker) buildRun(
 	return run, nil
 }
 
-// reduceToChangedFiles keeps the rules and findings of the changed files when the run is a `--changed` run, and
-// notes the rules of full scope and the empty change set. Without a change set it returns its input.
-func (c *checker) reduceToChangedFiles(state *frozen, ruleResults []RuleResult, findings []Finding) ([]RuleResult, []Finding) {
-	if state.changed == nil {
-		return ruleResults, findings
+func attachDeploymentTrace(run *Run, input *traceIn, assured *assuranceRun) {
+	trace := traceInput(input)
+	if assured != nil {
+		trace.Lineage = assured.lineageStatus
+		trace.Evaluated = assured.evaluatedEnvironments(input.bindingSet)
 	}
 
-	set := make(map[string]struct{}, len(state.changed.Files))
-	for _, f := range state.changed.Files {
-		set[f] = struct{}{}
-	}
-
-	ruleResults, findings = reduceToChanged(ruleResults, findings, set)
-
-	if full := fullScopeRules(ruleResults); len(full) > 0 {
-		c.diags = append(c.diags, diag.New(diag.CON027, diag.Params{"rules": strings.Join(full, ", ")}))
-	}
-
-	if len(set) == 0 {
-		c.diags = append(c.diags, diag.New(diag.CON029, nil))
-	}
-
-	return ruleResults, findings
+	run.DeploymentTrace = *deployment.BuildTrace(trace)
+	run.Areas.DeploymentTrace = areaOfTrace(&run.DeploymentTrace)
 }
 
 // attachRunExtras adds the views, the decisions, the trust, the assurance and the review to the run and settles
 // its areas.
-func (c *checker) attachRunExtras(run *Run, wspace *workspace.Workspace, findings []Finding) {
-	if len(c.views) > 0 {
-		run.Views = c.views
-		run.Toolchain.Structurizr = c.structurizr
-		run.Areas.DiagramCurrency = AreaOfViews(c.views, findings)
+func attachRunExtras(extras *reportExtras, run *Run, wspace *workspace.Workspace, findings []Finding) {
+	if len(extras.views) > 0 {
+		run.Views = extras.views
+		run.Toolchain.Structurizr = extras.structurizr
+		run.Areas.DiagramCurrency = AreaOfViews(extras.views, findings)
 	}
 
-	if c.decisions != nil {
-		run.DecisionSummary = c.decisions.evaluation.Summary
-		run.DecisionRedactions = c.decisions.evaluation.Redactions
+	if extras.decisions != nil {
+		run.DecisionSummary = extras.decisions.evaluation.Summary
+		run.DecisionRedactions = extras.decisions.evaluation.Redactions
 	}
 
-	run.Trust = c.trust
+	run.Trust = extras.trust
 
-	c.applyAssurance(run)
+	applyAssurance(extras.assurance, run)
 
-	c.applyReview(run, wspace)
+	applyReview(extras.review, run, wspace)
 
 	run.SettleAreas()
 }
@@ -281,6 +243,69 @@ func optionalRevision(revision string) *string {
 	}
 
 	return &revision
+}
+
+func cbmProfileMode(conn *observation.Connection) string {
+	if conn == nil {
+		return ""
+	}
+
+	if conn.Assessment.Probed {
+		return "probed"
+	}
+
+	if conn.Assessment.Profile == nil {
+		return ""
+	}
+
+	if conn.Executable != "" || conn.SHA256 != "" {
+		return "pinned"
+	}
+
+	return ""
+}
+
+// ComputeIntentCoverage tallies human-ratified, agent-inferred, and unmarked CALM
+// nodes and relationships. Returns nil when no provenance metadata is declared so
+// runs without provenance stay byte-identical to prior releases.
+func ComputeIntentCoverage(model *intent.ArchitectureModel) *IntentCoverage {
+	if model == nil {
+		return nil
+	}
+
+	var nodes, rels IntentProvenanceCounts
+
+	for i := range model.Nodes {
+		tallyProvenance(&nodes, model.Nodes[i].Provenance)
+	}
+
+	for i := range model.Relationships {
+		tallyProvenance(&rels, model.Relationships[i].Provenance)
+	}
+
+	if nodes.Ratified+nodes.Inferred+rels.Ratified+rels.Inferred == 0 {
+		return nil
+	}
+
+	return &IntentCoverage{Nodes: nodes, Relationships: rels}
+}
+
+func tallyProvenance(counts *IntentProvenanceCounts, prov *intent.IntentProvenance) {
+	counts.Total++
+	if prov == nil {
+		counts.Unmarked++
+
+		return
+	}
+
+	switch prov.Origin {
+	case intent.OriginHumanRatified:
+		counts.Ratified++
+	case intent.OriginAgentInferred:
+		counts.Inferred++
+	default:
+		counts.Unmarked++
+	}
 }
 
 // runProjectsOf gives the project records of a multi-project run, or nil for a single project.
@@ -303,14 +328,6 @@ func runProjectsOf(state *frozen) []RunProject {
 	return projects
 }
 
-// summarize counts the rules and findings of the run and records the active rollback, if any.
-func (c *checker) summarize(rules []RuleResult, findings []Finding, failOn diag.Severity, unknownPolicy policy.UnknownDisposition) RunSummary {
-	summary := Summarize(rules, findings, failOn, unknownPolicy)
-	summary.Rollback = c.enforcement.Rollback
-
-	return summary
-}
-
 func nonNilDiagnostics(list []diag.Diagnostic) []diag.Diagnostic {
 	if list == nil {
 		return []diag.Diagnostic{}
@@ -319,51 +336,7 @@ func nonNilDiagnostics(list []diag.Diagnostic) []diag.Diagnostic {
 	return list
 }
 
-func appliedWaivers(findings []Finding, waiverByID map[string]*exceptions.Waiver, when time.Time) []AppliedWaiver {
-	ids := usedWaiverIDs(findings, waiverByID)
-	out := make([]AppliedWaiver, 0, len(ids))
-
-	for _, id := range ids {
-		w := waiverByID[id]
-		state := waiverStateExpired
-
-		if exceptions.IsWaiverActive(w, when) {
-			state = waiverStateActive
-		}
-
-		out = append(out, AppliedWaiver{
-			ID: w.ID, Rule: w.Rule, Finding: w.Finding, Owner: w.Owner, Reason: w.Reason,
-			Issue: w.Issue, Expires: w.Expires, State: state,
-		})
-	}
-
-	return out
-}
-
-// usedWaiverIDs gives the sorted IDs of the known waivers that the findings reference.
-func usedWaiverIDs(findings []Finding, waiverByID map[string]*exceptions.Waiver) []string {
-	used := map[string]struct{}{}
-
-	for i := range findings {
-		ref := findings[i].DispositionRef
-		if ref == nil || waiverByID[*ref] == nil {
-			continue
-		}
-
-		used[*ref] = struct{}{}
-	}
-
-	ids := make([]string, 0, len(used))
-	for id := range used {
-		ids = append(ids, id)
-	}
-
-	slices.SortFunc(ids, compareStrings)
-
-	return ids
-}
-
-func (c *checker) runInputs(wspace *workspace.Workspace, inp *inputs, queryPlanDigest string) (RunInputs, error) {
+func runInputRecords(c *obligationsIn, wspace *workspace.Workspace, inp *inputs, queryPlanDigest string) (RunInputs, error) {
 	out := RunInputs{
 		QueryPlanDigest: queryPlanDigest,
 		Environments:    c.environments,
@@ -393,6 +366,12 @@ func runFileInputs(root string, inp *inputs, out *RunInputs) error {
 
 	if out.Decorators, err = inputRefs(root, inp.decoratorPaths); err != nil {
 		return err
+	}
+
+	if len(inp.flowPaths) > 0 {
+		if out.Flows, err = inputRefs(root, inp.flowPaths); err != nil {
+			return err
+		}
 	}
 
 	if out.Bindings, err = inputRefs(root, runWorkspacePaths(root, inp.bindings.Files)); err != nil {
@@ -523,22 +502,4 @@ func coverageGlobs(state *frozen) (include, exclude []string) {
 	}
 
 	return include, exclude
-}
-
-// prepareViews evaluates the assessment currency and keeps the state that the view checks read. The currency is
-// evaluated once per run, over the full evidence: `--changed` reduces the findings of edge rules only and never the
-// currency (A44). The views read the evaluation.
-func (c *checker) prepareViews(ctx context.Context, wspace *workspace.Workspace, inp *inputs, state *frozen, evidence *fetched, evaluated *EvaluateOutput, reconcile *ReconcileInput) error {
-	if err := c.runReview(ctx, wspace, inp, state, evidence); err != nil {
-		return err
-	}
-
-	if c.needsViewInput(wspace) {
-		c.viewInput = &ViewInput{
-			Workspace: wspace, Reconcile: reconcile, Evidence: &evidence.result, Bindings: inp.bindings.Bindings,
-			Policies: inp.selected.Plans, Coverage: c.runCov.Predicates, Reconciliation: evaluated.Reconciliation,
-		}
-	}
-
-	return nil
 }

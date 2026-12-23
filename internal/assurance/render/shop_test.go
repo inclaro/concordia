@@ -10,6 +10,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -217,7 +218,7 @@ func replayShop(t *testing.T, tc shopCase) {
 	run := &recorder{}
 	body := `cat "` + filepath.Join(fixtures(t), filepath.FromSlash(tc.recorded)) + `"`
 
-	res, err := render.Render(context.Background(), fakeOptions(t, fixtures(t), tc.src, body, run.run))
+	res, err := render.Render(context.Background(), fakeOptions(t, fakeRenderSpec{root: fixtures(t), src: tc.src, body: body, run: run.run}))
 	if err != nil {
 		t.Fatalf("%s: Render: %v", tc.name, err)
 	}
@@ -274,7 +275,7 @@ func TestShopRealRenderers(t *testing.T) {
 func checkRealShop(t *testing.T, tc shopCase, exe string) {
 	t.Helper()
 
-	id, err := render.Identify(context.Background(), nil, tc.src.Tool, exe)
+	id, err := renderer.Identify(context.Background(), nil, tc.src.Tool, exe)
 	if err != nil {
 		t.Fatalf("%s: Identify: %v", tc.name, err)
 	}

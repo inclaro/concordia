@@ -10,6 +10,7 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/plan"
 	"github.com/inclaro/concordia/internal/assurance/provenance"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/assurance/statement"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/digest"
@@ -89,7 +90,7 @@ type contractsFile struct {
 	TrustContractDigest  string              `json:"trustContractDigest,omitempty"`
 	Contracts            []contractRef       `json:"contracts"`
 	Evaluators           []EvaluatorIdentity `json:"evaluators"`
-	Renderers            []render.Identity   `json:"renderers"`
+	Renderers            []renderer.Identity `json:"renderers"`
 }
 
 type contractRef struct {
@@ -247,7 +248,7 @@ func renderedSourceOf(env string, entry *RenderedEntry, found *evidence.Evidence
 	source := renderedFileSource{RenderedEntry: *entry, Resources: []renderedFileResource{}}
 
 	for _, res := range found.Renders {
-		if res.Environment != env || res.Path != entry.Source || res.Tool != entry.Tool {
+		if !matchesRenderedSource(res, env, entry) {
 			continue
 		}
 
@@ -259,6 +260,11 @@ func renderedSourceOf(env string, entry *RenderedEntry, found *evidence.Evidence
 	}
 
 	return source
+}
+
+// matchesRenderedSource reports whether a render result produced the rendered entry in env.
+func matchesRenderedSource(res *render.Result, env string, entry *RenderedEntry) bool {
+	return res.Environment == env && res.Path == entry.Source && res.Tool == entry.Tool
 }
 
 func renderedResourceOf(r *render.Resource) renderedFileResource {
@@ -314,7 +320,7 @@ func planResources(p *plan.Plan) []planFileResource {
 
 // contractsOf lists the claim contracts that the run loaded with their digests, the evaluators, and the toolchain.
 func contractsOf(run *Run) (contractsFile, error) {
-	out := contractsFile{Contracts: []contractRef{}, Evaluators: []EvaluatorIdentity{}, Renderers: []render.Identity{}}
+	out := contractsFile{Contracts: []contractRef{}, Evaluators: []EvaluatorIdentity{}, Renderers: []renderer.Identity{}}
 
 	if tc := run.Toolchain.Assurance; tc != nil {
 		out.Evaluators, out.Renderers, out.Cosign = tc.Evaluators, tc.Renderers, tc.Cosign

@@ -13,7 +13,6 @@
   "control-requirement-validation",
   "current-moment-must-reference-moment-in-timeline",
   "current-moment-required-when-moments-non-empty",
-  "flow-transitions-have-unique-sequence-numbers",
   "flow-transitions-references-existing-relationship-in-architecture",
   "group-relationship-references-existing-nodes-in-pattern",
   "group-relationship-with-const-nodes-references-existing-nodes-in-pattern",

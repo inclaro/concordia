@@ -181,10 +181,20 @@ func composeDescendants(model *intent.ArchitectureModel, out map[string]bool) bo
 			continue
 		}
 
-		for _, target := range rel.Targets {
-			if !out[target] {
-				out[target], changed = true, true
-			}
+		if addNewElements(out, rel.Targets) {
+			changed = true
+		}
+	}
+
+	return changed
+}
+
+func addNewElements(out map[string]bool, targets []string) bool {
+	changed := false
+
+	for _, target := range targets {
+		if !out[target] {
+			out[target], changed = true, true
 		}
 	}
 
@@ -228,12 +238,28 @@ func sortedCoverage(c *Coverage) *Coverage {
 	return &Coverage{Elements: sortedCopy(c.Elements), Relationships: sortedCopy(c.Relationships)}
 }
 
+func sortedMapping(mapping *Mapping) *Mapping {
+	if mapping == nil {
+		return nil
+	}
+
+	out := *mapping
+	if mapping.Depicts != nil {
+		depicts := *mapping.Depicts
+		depicts.Elements = sortedCopy(depicts.Elements)
+		depicts.Relationships = sortedCopy(depicts.Relationships)
+		out.Depicts = &depicts
+	}
+
+	return &out
+}
+
 // DefinitionDigest gives the digest of the effective definition of a view: the defaults are filled in, so an
 // explicit default and an omitted one give the same digest.
 func DefinitionDigest(view *Definition) (string, error) {
 	doc := definitionDocument{
 		ID: view.ID, Kind: string(view.Kind), Origin: string(view.Origin), Abstraction: string(view.Abstraction),
-		Environment: stringPtr(view.Environment), Scope: sortedCopy(view.Scope), Mapping: view.Mapping, Coverage: sortedCoverage(view.Coverage),
+		Environment: stringPtr(view.Environment), Scope: sortedCopy(view.Scope), Mapping: sortedMapping(view.Mapping), Coverage: sortedCoverage(view.Coverage),
 		Projection: definitionProjection{
 			Merge: "binding", SelfEdges: view.EffectiveSelfEdges(), ParallelEdges: view.EffectiveParallelEdges(),
 			EdgeKinds: []string{}, Semantic: []string{},
@@ -310,6 +336,7 @@ type controlConfigDocument struct {
 	PolicyRef             string   `json:"policyRef"`
 	UnknownDisposition    string   `json:"unknownDisposition"`
 	RuleIDs               []string `json:"ruleIds"`
+	CheckIDs              []string `json:"checkIds"`
 }
 
 // ControlDigest gives the digest of the CALM controls that apply to the depicted subject: the controls of a
@@ -360,6 +387,7 @@ func controlDocumentOf(control *intent.ControlAttachment) controlDocument {
 		doc.Config = &controlConfigDocument{
 			MinimumPolicyCoverage: cfg.MinimumPolicyCoverage, Engine: cfg.Engine, PolicyRef: cfg.PolicyRef,
 			UnknownDisposition: cfg.UnknownDisposition, RuleIDs: nonNil(cfg.RuleIDs),
+			CheckIDs: sortedCopy(cfg.CheckIDs),
 		}
 	}
 

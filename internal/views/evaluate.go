@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 
-	"github.com/inclaro/concordia/internal/assessment"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -42,14 +41,14 @@ func Evaluate(ctx context.Context, input *conformance.ViewEvalInput) (*conforman
 
 		res := outcome{View: view}
 		res.Presence = CheckPresence(ctx, &PresenceInput{View: view, Git: input.Git, Root: wsp.Root, IndexedPaths: indexed})
-		res.Freshness = CheckFreshness(ctx, &FreshnessInput{View: view, Inputs: inputs, Git: input.Git, Tools: tools, ToolVersion: input.ToolVersion})
+		res.Freshness = CheckFreshness(ctx, &FreshnessInput{View: view, Inputs: inputs, Snapshot: snap, Git: input.Git, Tools: tools, ToolVersion: input.ToolVersion})
 		res.Correspondence = Correspond(&CorrespondenceInput{
 			View: view, Declared: snap.Model, Observed: snap.Observed, Evidence: evidence, Model: inputs.Model,
 			ImageDigest: committedImageDigest(ctx, input.Git, view), Freshness: res.Freshness.Status, Bindings: inputs.Bindings,
 		})
 
 		outcomes = append(outcomes, res)
-		out.Views = append(out.Views, resultOf(ctx, input.Git, &res, snap, input.Currency))
+		out.Views = append(out.Views, resultOf(ctx, input, &res, snap))
 
 		if out.StructurizrVersion == "" {
 			out.StructurizrVersion = res.Freshness.StructurizrVersion
@@ -78,7 +77,7 @@ func committedImageDigest(ctx context.Context, git workspace.GitPort, view *Defi
 
 // resultOf makes the plain result of one view (conformance.ViewResult): the three checks, the assessment-currency
 // entry (design D26, from the evaluation of the run), and the `GENERATED_FROM` link of a generated artifact.
-func resultOf(ctx context.Context, git workspace.GitPort, res *outcome, snap *Snapshot, currency *assessment.Evaluation) conformance.ViewResult {
+func resultOf(ctx context.Context, input *conformance.ViewEvalInput, res *outcome, snap *Snapshot) conformance.ViewResult {
 	view := res.View
 	semantic := snap.Digests.Semantic
 
@@ -90,7 +89,7 @@ func resultOf(ctx context.Context, git workspace.GitPort, res *outcome, snap *Sn
 		Correspondence: correspondenceOf(&res.Correspondence), Depicts: depictsOf(view, snap), NextAction: viewNextAction(res),
 	}
 
-	result.Assessment = conformance.ViewAssessmentCurrencyOf(currency, slices.Concat(result.Depicts.Elements, result.Depicts.Relationships))
+	result.Assessment = conformance.ViewAssessmentCurrencyOf(input.Currency, slices.Concat(result.Depicts.Elements, result.Depicts.Relationships))
 
 	if view.Environment != "" {
 		environment := view.Environment
@@ -98,18 +97,24 @@ func resultOf(ctx context.Context, git workspace.GitPort, res *outcome, snap *Sn
 	}
 
 	if view.Origin == OriginGenerated && view.Output != nil {
-		result.GeneratedFrom = generatedFrom(ctx, git, res)
+		result.GeneratedFrom = generatedFrom(ctx, input.Git, res)
 	}
 
 	return result
 }
 
+func rasterDepicts(view *Definition) *Depicts {
+	if !view.IsRaster() || view.Mapping == nil {
+		return nil
+	}
+
+	return view.Mapping.Depicts
+}
+
 // depictsOf gives the depicted subject: the claim of a supplemental mapping when the view has one, else the
 // subject of the model projection (the elements and relationships that the view must show).
 func depictsOf(view *Definition, snap *Snapshot) conformance.ViewDepicts {
-	if view.IsRaster() && view.Mapping != nil && view.Mapping.Depicts != nil {
-		depicts := view.Mapping.Depicts
-
+	if depicts := rasterDepicts(view); depicts != nil {
 		return conformance.ViewDepicts{Elements: sortedCopy(depicts.Elements), Relationships: sortedCopy(depicts.Relationships)}
 	}
 
@@ -119,21 +124,41 @@ func depictsOf(view *Definition, snap *Snapshot) conformance.ViewDepicts {
 // generatedFrom is the `GENERATED_FROM` link: the artifact path and digest, the semantic digest that the committed
 // manifest names, and the manifest path.
 func generatedFrom(ctx context.Context, git workspace.GitPort, res *outcome) *conformance.ViewGeneratedFrom {
-	link := &conformance.ViewGeneratedFrom{ArtifactPath: res.View.Output.Path, ManifestPath: res.View.ManifestPath()}
+	artifactPath := res.View.Output.Path
+	manifestPath := res.View.ManifestPath()
 
-	for i := range res.Freshness.Artifacts {
-		if res.Freshness.Artifacts[i].Path == link.ArtifactPath {
-			link.ArtifactDigest = res.Freshness.Artifacts[i].Digest
+	return &conformance.ViewGeneratedFrom{
+		ArtifactPath:   artifactPath,
+		ManifestPath:   manifestPath,
+		ArtifactDigest: artifactDigestOf(res.Freshness.Artifacts, artifactPath),
+		SemanticDigest: committedManifestDigest(ctx, git, manifestPath),
+	}
+}
+
+func artifactDigestOf(artifacts []ArtifactFreshness, target string) string {
+	digest := ""
+
+	for i := range artifacts {
+		if artifacts[i].Path == target {
+			digest = artifacts[i].Digest
 		}
 	}
 
-	if data, ok := committedFile(ctx, git, link.ManifestPath); ok {
-		if manifest, err := ParseManifest(data); err == nil {
-			link.SemanticDigest = manifest.SemanticDigest
-		}
+	return digest
+}
+
+func committedManifestDigest(ctx context.Context, git workspace.GitPort, manifestPath string) string {
+	data, ok := committedFile(ctx, git, manifestPath)
+	if !ok {
+		return ""
 	}
 
-	return link
+	manifest, err := ParseManifest(data)
+	if err != nil {
+		return ""
+	}
+
+	return manifest.SemanticDigest
 }
 
 // viewNextAction is the next-action category of the first check of the view that is not a pass (presence,

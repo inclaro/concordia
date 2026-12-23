@@ -111,10 +111,18 @@ func TestInfraCheckDerivesPlacementFromTheWorkloadNodes(t *testing.T) {
 	staging := nodeOf(t, got.run, evidenceNodeRef{"k8s/staging/worker.yaml", "apps/Deployment/payments/worker", "staging"})
 
 	for _, f := range facts {
-		if f.From == staging.ObservedID && (f.To == namespace.ObservedID || f.Environment != "staging") {
+		if isBadStagingPlacementFact(f, staging.ObservedID, namespace.ObservedID) {
 			t.Errorf("staging fact = %+v", f)
 		}
 	}
+}
+
+func isBadStagingPlacementFact(f *observation.EvidenceEdge, stagingID, namespaceID string) bool {
+	if f.From != stagingID {
+		return false
+	}
+
+	return f.To == namespaceID || f.Environment != "staging"
 }
 
 func assertAPIFactTargetsNamespace(t *testing.T, apiFact *observation.EvidenceEdge, namespace *observation.ObservedNode) {
@@ -124,7 +132,11 @@ func assertAPIFactTargetsNamespace(t *testing.T, apiFact *observation.EvidenceEd
 		t.Fatalf("api fact = %+v, want an edge to %s", apiFact, namespace.ObservedID)
 	}
 
-	if apiFact.To != namespace.ObservedID || apiFact.Environment != "production" || apiFact.SourceSpan.Path != infraProdDeploy {
+	if apiFact.To != namespace.ObservedID || apiFact.Environment != "production" {
+		t.Fatalf("api fact = %+v, want an edge to %s", apiFact, namespace.ObservedID)
+	}
+
+	if apiFact.SourceSpan.Path != infraProdDeploy {
 		t.Fatalf("api fact = %+v, want an edge to %s", apiFact, namespace.ObservedID)
 	}
 }
@@ -189,7 +201,11 @@ func assertProductionWorkloadSetGaps(t *testing.T, set *observation.PredicateCov
 		return
 	}
 
-	if gaps[0].Path != "charts/api/templates/deployment.yaml" || gaps[0].Line != 1 || !strings.Contains(gaps[0].Detail, "1-1") {
+	if gaps[0].Path != "charts/api/templates/deployment.yaml" || gaps[0].Line != 1 {
+		t.Errorf("parse-partial = %+v", gaps)
+	}
+
+	if !strings.Contains(gaps[0].Detail, "1-1") {
 		t.Errorf("parse-partial = %+v", gaps)
 	}
 }
@@ -282,8 +298,8 @@ func TestInfraCheckUnsupportedSourceMakesPlacementUnknown(t *testing.T) {
     cluster: stg-eu
     sources: ["k8s/staging/**", "terraform/main.tf"]
 `
-	policies := typedRule("CO-PLC-001", "payments-worker", "required", "placed-in", "from-workload", "", "      scope: {environments: [staging]}\n")
-	bindings := foundationDefaultBindings + workloadBinding("bind-worker", "payments-worker", "staging", "worker", "payments")
+	policies := typedRule(&typedRuleSpec{id: "CO-PLC-001", subject: "payments-worker", typ: "required", kind: "placed-in", direction: "from-workload", extra: "      scope: {environments: [staging]}\n"})
+	bindings := foundationDefaultBindings + workloadBinding(&workloadBindingSpec{id: "bind-worker", node: "payments-worker", env: "staging", name: "worker", namespace: "payments"})
 
 	f := foundationRun(t, &foundationSpec{index: true, environments: environments, bindings: bindings, policies: policies})
 
@@ -310,8 +326,8 @@ func TestInfraCheckPlacementPassesWhenTheWorkloadSetIsComplete(t *testing.T) {
 	t.Parallel()
 
 	environments := "environments:\n  - id: staging\n    cluster: stg-eu\n    sources: [\"k8s/staging/**\"]\n"
-	policies := typedRule("CO-PLC-001", "payments-worker", "required", "placed-in", "from-workload", "", "      scope: {environments: [staging]}\n")
-	bindings := foundationDefaultBindings + workloadBinding("bind-worker", "payments-worker", "staging", "worker", "payments")
+	policies := typedRule(&typedRuleSpec{id: "CO-PLC-001", subject: "payments-worker", typ: "required", kind: "placed-in", direction: "from-workload", extra: "      scope: {environments: [staging]}\n"})
+	bindings := foundationDefaultBindings + workloadBinding(&workloadBindingSpec{id: "bind-worker", node: "payments-worker", env: "staging", name: "worker", namespace: "payments"})
 
 	f := foundationRun(t, &foundationSpec{index: true, environments: environments, bindings: bindings, policies: policies})
 

@@ -212,6 +212,20 @@ func namesBothViews(d *diag.Diagnostic) bool {
 	return d.Code == diag.DGM002 && strings.Contains(d.Message, "first") && strings.Contains(d.Message, "second")
 }
 
+func requireDuplicatePathProblems(t *testing.T, got []diag.Diagnostic) {
+	t.Helper()
+
+	if len(got) == 0 {
+		t.Fatal("want a diagnostic")
+	}
+
+	for i := range got {
+		if !namesBothViews(&got[i]) {
+			t.Errorf("got %s: %s", got[i].Code, got[i].Message)
+		}
+	}
+}
+
 // Two generated views must not write the same path: each is a CO-DGM-002 that names both view IDs.
 func TestValidateAgainstRejectsViewsThatWriteTheSamePath(t *testing.T) {
 	t.Parallel()
@@ -237,17 +251,7 @@ func TestValidateAgainstRejectsViewsThatWriteTheSamePath(t *testing.T) {
 			b.Output.Path = "docs/b.dsl"
 			edit(&a, &b)
 
-			got := problems(t, workspaceWith(a, b), paymentsModel(), &workspace.FakeGit{})
-
-			if len(got) == 0 {
-				t.Fatal("want a diagnostic")
-			}
-
-			for i := range got {
-				if !namesBothViews(&got[i]) {
-					t.Errorf("got %s: %s", got[i].Code, got[i].Message)
-				}
-			}
+			requireDuplicatePathProblems(t, problems(t, workspaceWith(a, b), paymentsModel(), &workspace.FakeGit{}))
 		})
 	}
 }

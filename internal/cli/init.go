@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -77,21 +78,11 @@ func newInitCmd(host *Host) *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&opts.calm, "calm", "", "existing CALM architecture file")
-	addChoiceFlag(cmd, false, &opts.preset, "preset", "starter policy", presetMonolith, presetServices, presetCustom, presetCore)
-	addChoiceFlag(cmd, false, &opts.ci, "ci", "CI template", ciGithub, ciGitlab, ciGeneric)
+	addChoiceFlag(cmd, choiceFlag{target: &opts.preset, name: "preset", usage: "starter policy", choices: []string{presetMonolith, presetServices, presetCustom, presetCore}})
+	addChoiceFlag(cmd, choiceFlag{target: &opts.ci, name: "ci", usage: "CI template", choices: []string{ciGithub, ciGitlab, ciGeneric}})
 	cmd.Flags().BoolVar(&opts.force, "force", false, "overwrite existing files")
 
 	return cmd
-}
-
-// sanitizeProjectName makes a CBM project name from a directory name.
-func sanitizeProjectName(name string) string {
-	s := nameEdges.ReplaceAllString(unsafeNameChars.ReplaceAllString(name, "-"), "")
-	if s == "" {
-		return "project"
-	}
-
-	return s
 }
 
 func encodeYAML(value any) (string, error) {
@@ -146,17 +137,17 @@ type policyPack struct {
 	Rules      []policyRule `yaml:"rules"`
 }
 
-func policyContent(preset string) (string, error) {
+func policyContent(plan *initPlan) (string, error) {
 	rules := []policyRule{}
 
-	switch preset {
+	switch plan.preset {
 	case presetServices:
 		rules = append(rules, policyRule{
 			ID:           "CO-DECL-001",
 			Name:         "Services only depend on declared architecture relationships",
 			Severity:     "error",
 			Subject:      subject{NodeTypes: []string{"service", "database", "webclient"}},
-			DeclaredOnly: &edgeSet{Edges: []string{edgeKindImports, "CALLS"}},
+			DeclaredOnly: &edgeSet{Edges: []string{edgeKindImports, edgeKindCalls}},
 		})
 	case presetMonolith:
 		rules = append(rules, policyRule{
@@ -254,11 +245,23 @@ func workspaceContent(plan *initPlan) (string, error) {
 	return encodeYAML(wsp)
 }
 
+type starterFile struct {
+	rel     string
+	content string
+}
+
+type fileWriteTarget struct {
+	write func() error
+	abs   string
+}
+
 // ciTemplate gives the path (with "/") and the content of the CI template.
-func ciTemplate(ci string) (templatePath, content string) {
-	switch ci {
+func ciTemplate(plan *initPlan) starterFile {
+	switch cmp.Or(plan.opts.ci, ciGithub) {
 	case ciGitlab:
-		return ".gitlab/concordia.gitlab-ci.yml", `concordia:
+		return starterFile{
+			rel: ".gitlab/concordia.gitlab-ci.yml",
+			content: `concordia:
   image: golang:1
   script:
     - ` + goInstallCommand + `
@@ -273,18 +276,24 @@ func ciTemplate(ci string) (templatePath, content string) {
       - build/concordia/results.json
     reports:
       junit: build/concordia/results.xml
-`
+`,
+		}
 	case ciGeneric:
-		return "ci/concordia.sh", `#!/usr/bin/env sh
+		return starterFile{
+			rel: "ci/concordia.sh",
+			content: `#!/usr/bin/env sh
 set -eu
 # ` + cbmInstallComment + `
 concordia cbm install
 export PATH="$HOME/.local/bin:$PATH"
 concordia index
 concordia check --format json --output build/concordia/results.json
-`
+`,
+		}
 	default:
-		return ".github/workflows/concordia.yml", `name: concordia
+		return starterFile{
+			rel: ".github/workflows/concordia.yml",
+			content: `name: concordia
 on:
   pull_request:
   push:
@@ -316,7 +325,8 @@ jobs:
         with:
           name: concordia-results
           path: build/concordia/results.json
-`
+`,
+		}
 	}
 }
 
@@ -333,10 +343,10 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-func (w *initWriter) rel(abs string) string {
-	rel, err := fsutil.ToPosixRelative(w.root, abs)
+func (w *initWriter) rel(target *fileWriteTarget) string {
+	rel, err := fsutil.ToPosixRelative(w.root, target.abs)
 	if err != nil {
-		return fsutil.ToPosix(abs)
+		return fsutil.ToPosix(target.abs)
 	}
 
 	return rel
@@ -344,29 +354,34 @@ func (w *initWriter) rel(abs string) string {
 
 // writeWith writes a file with the given writer and reports it. An existing file
 // is kept (with a CO-WRK-005 warning) unless force is set.
-func (w *initWriter) writeWith(abs string, writer func(p string) error) error {
-	if !w.force && fileExists(abs) {
-		w.app.Logger.Diagnostics([]diag.Diagnostic{diag.New(diag.WRK005, diag.Params{keyPath: w.rel(abs)})})
+func (w *initWriter) writeWith(target *fileWriteTarget) error {
+	if !w.force && fileExists(target.abs) {
+		w.app.Logger.Diagnostics([]diag.Diagnostic{diag.New(diag.WRK005, diag.Params{keyPath: w.rel(target)})})
 
 		return nil
 	}
 
-	if err := writer(abs); err != nil {
+	if err := target.write(); err != nil {
 		return err
 	}
 
-	w.app.Out("wrote " + w.rel(abs) + "\n")
+	w.app.Out("wrote " + w.rel(target) + "\n")
 
 	return nil
 }
 
-func (w *initWriter) write(rel, content string) error {
-	return w.writeWith(filepath.Join(w.root, filepath.FromSlash(rel)), func(p string) error {
-		if strings.HasPrefix(content, "#!") {
-			return fsutil.WriteFileAtomicMode(p, []byte(content), scriptMode)
-		}
+func (w *initWriter) write(file starterFile) error {
+	abs := filepath.Join(w.root, filepath.FromSlash(file.rel))
 
-		return fsutil.WriteFileAtomic(p, []byte(content))
+	return w.writeWith(&fileWriteTarget{
+		abs: abs,
+		write: func() error {
+			if strings.HasPrefix(file.content, "#!") {
+				return fsutil.WriteFileAtomicMode(abs, []byte(file.content), scriptMode)
+			}
+
+			return fsutil.WriteFileAtomic(abs, []byte(file.content))
+		},
 	})
 }
 
@@ -379,12 +394,7 @@ func (w *initWriter) updateGitignore() error {
 		return fmt.Errorf("read .gitignore: %w", err)
 	}
 
-	present := map[string]bool{}
-	for _, line := range lineBreak.Split(string(current), -1) {
-		present[strings.TrimSpace(line)] = true
-	}
-
-	missing := slices.DeleteFunc(slices.Clone(gitignoreLines), func(l string) bool { return present[l] })
+	missing := missingGitignoreLines(current)
 	if len(missing) == 0 {
 		return nil
 	}
@@ -403,6 +413,22 @@ func (w *initWriter) updateGitignore() error {
 	return nil
 }
 
+func missingGitignoreLines(current []byte) []string {
+	present := map[string]bool{}
+	for _, line := range lineBreak.Split(string(current), -1) {
+		present[strings.TrimSpace(line)] = true
+	}
+
+	missing := make([]string, 0, len(gitignoreLines))
+	for _, line := range gitignoreLines {
+		if !present[line] {
+			missing = append(missing, line)
+		}
+	}
+
+	return missing
+}
+
 // defaultCbmBuild gives the version and the file digest of the CBM executable. Deps.Cbm.Find replaces the detection.
 func defaultCbmBuild(ctx context.Context, app *Context, executable string) CbmBuild {
 	if app.Deps.Cbm != nil && app.Deps.Cbm.Find != nil {
@@ -412,23 +438,31 @@ func defaultCbmBuild(ctx context.Context, app *Context, executable string) CbmBu
 	return detectCbmBuild(ctx, executable)
 }
 
-// initPlan is what `init` writes: the options, the architecture source, the project name and the preset.
+// initPlan is what `init` writes: the workspace root, options, architecture source, project name and preset.
 type initPlan struct {
+	root        string
 	source      string
 	projectName string
 	preset      string
 	opts        initOptions
 }
 
-func initHandler(ctx context.Context, app *Context, opts initOptions) error {
+func newInitPlan(app *Context, opts initOptions) *initPlan {
 	root := filepath.Dir(app.WorkspacePath)
-	plan := &initPlan{
+	projectName := nameEdges.ReplaceAllString(unsafeNameChars.ReplaceAllString(filepath.Base(root), "-"), "")
+
+	return &initPlan{
+		root:        root,
 		opts:        opts,
-		source:      orDefault(opts.calm, defaultArchitecture),
-		projectName: sanitizeProjectName(filepath.Base(root)),
-		preset:      orDefault(opts.preset, presetCustom),
+		source:      cmp.Or(opts.calm, defaultArchitecture),
+		projectName: cmp.Or(projectName, "project"),
+		preset:      cmp.Or(opts.preset, presetCustom),
 	}
-	out := &initWriter{app: app, root: root, force: opts.force}
+}
+
+func initHandler(ctx context.Context, app *Context, opts initOptions) error {
+	plan := newInitPlan(app, opts)
+	out := &initWriter{app: app, root: plan.root, force: opts.force}
 
 	if err := out.writeStarterFiles(ctx, plan); err != nil {
 		return err
@@ -438,7 +472,7 @@ func initHandler(ctx context.Context, app *Context, opts initOptions) error {
 		return err
 	}
 
-	return validateInit(app, plan.source)
+	return validateInit(app, plan)
 }
 
 func (w *initWriter) writeStarterFiles(ctx context.Context, plan *initPlan) error {
@@ -447,43 +481,51 @@ func (w *initWriter) writeStarterFiles(ctx context.Context, plan *initPlan) erro
 		return err
 	}
 
-	policyText, err := policyContent(plan.preset)
+	wsTarget := &fileWriteTarget{
+		abs:   w.app.WorkspacePath,
+		write: func() error { return fsutil.WriteFileAtomic(w.app.WorkspacePath, []byte(wsText)) },
+	}
+	if err := w.writeWith(wsTarget); err != nil {
+		return err
+	}
+
+	if err := w.writeFixedFiles(plan); err != nil {
+		return err
+	}
+
+	lock := newInitLock(ctx, w.app, plan)
+	lockPath := workspace.LockPathFor(w.root)
+
+	lockTarget := &fileWriteTarget{
+		abs:   lockPath,
+		write: func() error { return workspace.WriteLock(lockPath, lock) },
+	}
+	if err := w.writeWith(lockTarget); err != nil {
+		return err
+	}
+
+	return w.write(ciTemplate(plan))
+}
+
+// writeFixedFiles writes the starter architecture (unless the user brings one), the bindings, the policy and the waivers.
+func (w *initWriter) writeFixedFiles(plan *initPlan) error {
+	policyText, err := policyContent(plan)
 	if err != nil {
 		return err
 	}
 
-	if err := w.writeWith(w.app.WorkspacePath, func(p string) error { return fsutil.WriteFileAtomic(p, []byte(wsText)) }); err != nil {
-		return err
+	files := []starterFile{
+		{rel: bindingsFile, content: "apiVersion: " + apiVersion + "\nkind: BindingSet\nbindings: []\n"},
+		{rel: policyFile, content: policyText},
+		{rel: waiversFile, content: "waivers: []\n"},
 	}
 
-	if err := w.writeFixedFiles(plan.opts.calm == "", policyText); err != nil {
-		return err
+	if plan.opts.calm == "" {
+		files = slices.Insert(files, 0, starterFile{rel: defaultArchitecture, content: architectureStart})
 	}
 
-	lock := newInitLock(ctx, w.app, w.root, plan)
-	if err := w.writeWith(workspace.LockPathFor(w.root), func(p string) error { return workspace.WriteLock(p, lock) }); err != nil {
-		return err
-	}
-
-	ciPath, ciText := ciTemplate(orDefault(plan.opts.ci, ciGithub))
-
-	return w.write(ciPath, ciText)
-}
-
-// writeFixedFiles writes the starter architecture (unless the user brings one), the bindings, the policy and the waivers.
-func (w *initWriter) writeFixedFiles(withArchitecture bool, policyText string) error {
-	files := []struct{ rel, content string }{
-		{bindingsFile, "apiVersion: " + apiVersion + "\nkind: BindingSet\nbindings: []\n"},
-		{policyFile, policyText},
-		{waiversFile, "waivers: []\n"},
-	}
-
-	if withArchitecture {
-		files = slices.Insert(files, 0, struct{ rel, content string }{defaultArchitecture, architectureStart})
-	}
-
-	for _, f := range files {
-		if err := w.write(f.rel, f.content); err != nil {
+	for _, file := range files {
+		if err := w.write(file); err != nil {
 			return err
 		}
 	}
@@ -492,7 +534,7 @@ func (w *initWriter) writeFixedFiles(withArchitecture bool, policyText string) e
 }
 
 // newInitLock is the lock that records the codebase-memory version, its profile, the CALM schema and the built-in pack.
-func newInitLock(ctx context.Context, app *Context, root string, plan *initPlan) *workspace.Lockfile {
+func newInitLock(ctx context.Context, app *Context, plan *initPlan) *workspace.Lockfile {
 	build := defaultCbmBuild(ctx, app, defaultCbmExecutable)
 	lock := workspace.NewLock(build.Version, "")
 	lock.Resolved.CBM.SHA256 = build.SHA256
@@ -502,10 +544,10 @@ func newInitLock(ctx context.Context, app *Context, root string, plan *initPlan)
 		lock.Resolved.CBM.Profile = &workspace.LockProfile{ID: profile.ID, Digest: profile.Digest}
 	}
 
-	lock.Resolved.Calm.SchemaVersion = initCalmSchemaVersion(root, plan.opts.calm)
+	lock.Resolved.Calm.SchemaVersion = initCalmSchemaVersion(plan)
 
 	if plan.preset == presetCore {
-		lock.Packs = append(lock.Packs, builtinLockPack(coreName))
+		lock.Packs = append(lock.Packs, builtinCoreLockPack())
 	}
 
 	return lock
@@ -513,18 +555,19 @@ func newInitLock(ctx context.Context, app *Context, root string, plan *initPlan)
 
 // initCalmSchemaVersion is the CALM schema release of the lock: the latest for the starter architecture, else the
 // release of the given document, or the default one when it cannot be read.
-func initCalmSchemaVersion(root, calm string) string {
+func initCalmSchemaVersion(plan *initPlan) string {
+	calm := plan.opts.calm
 	if calm == "" {
 		return workspace.LatestCalmSchemaVersion
 	}
 
-	p := filepath.FromSlash(calm)
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(root, p)
+	calmPath := filepath.FromSlash(calm)
+	if !filepath.IsAbs(calmPath) {
+		calmPath = filepath.Join(plan.root, calmPath)
 	}
 
 	// On error validateInit reports the same CO-INT-001 or CO-INT-003 later.
-	if version, err := intent.ReadSchemaVersion(p, calm); err == nil {
+	if version, err := intent.ReadSchemaVersion(plan.root, calmPath, calm); err == nil {
 		return version
 	}
 
@@ -532,13 +575,13 @@ func initCalmSchemaVersion(root, calm string) string {
 }
 
 // validateInit checks what is on disk: the workspace, the architecture and the starter policy.
-func validateInit(app *Context, source string) error {
+func validateInit(app *Context, plan *initPlan) error {
 	wsp, err := app.LoadWorkspace()
 	if err != nil {
 		return err
 	}
 
-	arch, err := loadInitArchitecture(wsp, source)
+	arch, err := loadInitArchitecture(wsp, plan)
 	if err != nil {
 		return err
 	}
@@ -561,7 +604,7 @@ func validateInit(app *Context, source string) error {
 }
 
 // loadInitArchitecture loads the architecture of the workspace, or the one that init wrote when the workspace names none.
-func loadInitArchitecture(wsp *workspace.Workspace, source string) (intent.LoadResult, error) {
+func loadInitArchitecture(wsp *workspace.Workspace, plan *initPlan) (intent.LoadResult, error) {
 	urlMapping, err := intent.LoadURLMapping(wsp)
 	if err != nil {
 		return intent.LoadResult{}, fmt.Errorf("read the URL mapping: %w", err)
@@ -576,7 +619,7 @@ func loadInitArchitecture(wsp *workspace.Workspace, source string) (intent.LoadR
 		return resolved
 	}
 
-	return intent.LoadArchitecture(wsp.ResolveInRoot(orDefault(wsp.Architecture.Source, source)), intent.LoadContext{
+	return intent.LoadArchitecture(wsp.ResolveInRoot(cmp.Or(wsp.Architecture.Source, plan.source)), intent.LoadContext{
 		Root:       wsp.Root,
 		URLMapping: urlMapping,
 		Patterns:   resolveAll(wsp.Architecture.Patterns),
@@ -609,19 +652,10 @@ func compileInitPolicies(wsp *workspace.Workspace, model *intent.ArchitectureMod
 	return policy.ThrowOnErrors(compiled.Diagnostics)
 }
 
-// builtinLockPack gives the lock entry of a built-in pack.
-func builtinLockPack(name string) workspace.LockPack {
-	text, _ := packs.Source(name)
-	info, _ := policy.DescribePack(policy.PolicyFile{Path: packs.Prefix + name, Text: string(text)})
+// builtinCoreLockPack gives the lock entry of the built-in core pack.
+func builtinCoreLockPack() workspace.LockPack {
+	text, _ := packs.Source(coreName)
+	info, _ := policy.DescribePack(policy.PolicyFile{Path: packs.Prefix + coreName, Text: string(text)})
 
-	return workspace.LockPack{ID: info.ID, Version: info.Version, Source: packs.Prefix + name, SHA256: digest.OfBytes(text)}
-}
-
-// orDefault gives value, or fallback when value is empty.
-func orDefault(value, fallback string) string {
-	if value == "" {
-		return fallback
-	}
-
-	return value
+	return workspace.LockPack{ID: info.ID, Version: info.Version, Source: packs.Prefix + coreName, SHA256: digest.OfBytes(text)}
 }

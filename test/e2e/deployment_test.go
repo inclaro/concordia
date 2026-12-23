@@ -103,26 +103,31 @@ policies:
 
 var runID = regexp.MustCompile(`\d{8}T\d{6}Z-[0-9a-f]{8}`)
 
-// deploymentArchitectureOf is the CALM model with the nodes, the hosting target nodes, and a deployed-in relationship
-// for the services.
-func deploymentArchitectureOf(extraNodes string, services []string, extraClusters ...string) string {
-	quoted := make([]string, len(services))
-	for i, s := range services {
-		quoted[i] = `"` + s + `"`
+type deploymentArchSpec struct {
+	extraNodes    string
+	services      []string
+	extraClusters []string
+}
+
+// calm is the CALM model with the nodes, the hosting target nodes, and a deployed-in relationship for the services.
+func (s deploymentArchSpec) calm() string {
+	quoted := make([]string, len(s.services))
+	for i, svc := range s.services {
+		quoted[i] = `"` + svc + `"`
 	}
 
 	var clusters strings.Builder
 
 	clusters.WriteString(deploymentClusterNode)
 
-	for _, c := range extraClusters {
+	for _, c := range s.extraClusters {
 		clusters.WriteString(",\n    {\"unique-id\": \"" + c + "\", \"node-type\": \"system\", \"name\": \"" + c + "\", \"description\": \"An extra hosting target.\"}")
 	}
 
 	return `{
   "$schema": "https://calm.finos.org/release/1.2/meta/calm.json",
   "nodes": [
-` + deploymentNodes + extraNodes + clusters.String() + `
+` + deploymentNodes + s.extraNodes + clusters.String() + `
   ],
   "relationships": [
     {"unique-id": "services-in-prod", "relationship-type": {"deployed-in": {"container": "prod-cluster", "nodes": [` + strings.Join(quoted, ", ") + `]}}}
@@ -131,32 +136,37 @@ func deploymentArchitectureOf(extraNodes string, services []string, extraCluster
 `
 }
 
-// deploymentBindingTarget names a binding entry: its id, the model node it binds, and the environment it matches in.
+// deploymentBindingTarget names a binding entry: its id, the model node it binds, and the resource it matches in an environment.
 type deploymentBindingTarget struct {
-	id   string
-	node string
-	env  string
+	id        string
+	node      string
+	env       string
+	name      string
+	namespace string
 }
 
-func deploymentWorkload(target deploymentBindingTarget, name, namespace string) string {
-	return "  - id: " + target.id + "\n    architectureRef: calm:node:" + target.node + "\n    match:\n      any:\n        - {kind: workload, environment: " + target.env +
-		", resourceKind: Deployment, name: " + name + ", namespace: " + namespace + "}\n"
+func (t *deploymentBindingTarget) workload() string {
+	return "  - id: " + t.id + "\n    architectureRef: calm:node:" + t.node + "\n    match:\n      any:\n        - {kind: workload, environment: " + t.env +
+		", resourceKind: Deployment, name: " + t.name + ", namespace: " + t.namespace + "}\n"
 }
 
-func deploymentNamespace(target deploymentBindingTarget, namespace string) string {
-	return "  - id: " + target.id + "\n    architectureRef: calm:node:" + target.node + "\n    match:\n      any:\n        - {kind: infraResource, environment: " + target.env +
-		", address: core/Namespace/_/" + namespace + "}\n"
+func (t *deploymentBindingTarget) namespaceBinding() string {
+	return "  - id: " + t.id + "\n    architectureRef: calm:node:" + t.node + "\n    match:\n      any:\n        - {kind: infraResource, environment: " + t.env +
+		", address: core/Namespace/_/" + t.namespace + "}\n"
 }
 
 // deploymentDefaultBindings is the binding list of the integration tests.
 func deploymentDefaultBindings() string {
+	worker := deploymentBindingTarget{id: "bind-worker-workload", node: "worker-service", env: "staging", name: "worker", namespace: "payments"}
+	ns := deploymentBindingTarget{id: "bind-payments-namespace", node: "prod-cluster", env: "production", namespace: "payments"}
+
 	return deploymentBindingsHead +
 		"  - id: bind-api-workload\n    architectureRef: calm:node:api-service\n    match:\n      any:\n" +
 		"        - {kind: workload, environment: production, resourceKind: Deployment, name: api, namespace: payments}\n" +
 		"        - {kind: workload, environment: staging, resourceKind: Deployment, name: api, namespace: payments-staging}\n" +
 		deploymentAPIImageBinding +
-		deploymentWorkload(deploymentBindingTarget{"bind-worker-workload", "worker-service", "staging"}, "worker", "payments") +
-		deploymentNamespace(deploymentBindingTarget{"bind-payments-namespace", "prod-cluster", "production"}, "payments")
+		worker.workload() +
+		ns.namespaceBinding()
 }
 
 // deploymentCase is one scenario: the workspace files over the fixture and the services that `trace` shows.
@@ -181,18 +191,25 @@ func (c *deploymentCase) files(project string) map[string]string {
 	}
 }
 
+// deploymentRepoSpec describes a temporary infra fixture repository.
+type deploymentRepoSpec struct {
+	files   map[string]string
+	project string
+	dirName string
+}
+
 // newDeploymentRepo copies the infra fixture with the files of the case over it and makes the first commit.
-func newDeploymentRepo(t *testing.T, project, dirName string, files map[string]string) *repo {
+func newDeploymentRepo(t *testing.T, spec deploymentRepoSpec) *repo {
 	t.Helper()
 
-	dir := filepath.Join(t.TempDir(), dirName)
+	dir := filepath.Join(t.TempDir(), spec.dirName)
 	if err := os.CopyFS(dir, os.DirFS(infraFixtureDir)); err != nil {
 		t.Fatalf("copy %s: %v", infraFixtureDir, err)
 	}
 
-	r := &repo{t: t, dir: dir, project: project}
+	r := &repo{t: t, dir: dir, project: spec.project}
 
-	for rel, text := range files {
+	for rel, text := range spec.files {
 		r.write(rel, text)
 	}
 
@@ -207,71 +224,71 @@ func newDeploymentRepo(t *testing.T, project, dirName string, files map[string]s
 	return r
 }
 
-// keepStdout records the stdout of the latest step as a golden file.
-func (s *scenario) keepStdout(name string) {
-	s.t.Helper()
-
-	s.files[s.stepKey(name)] = s.last.stdout
-}
-
 func deploymentCases() []deploymentCase {
 	apiAndWorker := []string{"api-service", "worker-service"}
+	defaultArch := (deploymentArchSpec{services: apiAndWorker}).calm()
+
+	reverseWorkload := deploymentBindingTarget{id: "bind-reports-workload", node: "prod-cluster", env: "production", name: "reports", namespace: "payments"}
+	reverseNS := deploymentBindingTarget{id: "bind-ns-prod", node: "api-service", env: "production", namespace: "payments"}
+	wrongEnvWorkload := deploymentBindingTarget{id: "bind-api-staging", node: "api-service", env: "staging", name: "api", namespace: "payments-staging"}
+	wrongEnvNS := deploymentBindingTarget{id: "bind-ns-staging", node: "dev-cluster", env: "staging", namespace: "payments-staging"}
+	apiProdWorkload := deploymentBindingTarget{id: "bind-api-workload", node: "api-service", env: "production", name: "api", namespace: "payments"}
+	workerStagingWorkload := deploymentBindingTarget{id: "bind-worker-staging", node: "worker-service", env: "staging", name: "worker", namespace: "payments"}
+	stagingNS := deploymentBindingTarget{id: "bind-ns-staging", node: "prod-cluster", env: "staging", namespace: "payments"}
+	reportsProdWorkload := deploymentBindingTarget{id: "bind-reports-workload", node: "reports-service", env: "production", name: "reports", namespace: "payments"}
+	prodNS := deploymentBindingTarget{id: "bind-ns-prod", node: "prod-cluster", env: "production", namespace: "payments"}
 
 	return []deploymentCase{
 		// A10: api-service with all five steps in both environments (the image is shared by production and staging);
 		// A11: worker-service has a workload in staging only (wrong environment for the placement in prod-cluster).
 		{
-			name: "trace", environments: deploymentEnvironments, architecture: deploymentArchitectureOf("", apiAndWorker),
+			name: "trace", environments: deploymentEnvironments, architecture: defaultArch,
 			bindings: deploymentDefaultBindings(), subjects: apiAndWorker,
 		},
 		// A11 reverse constellation: the workload of the container side is bound to prod-cluster and the namespace to api-service.
 		{
-			name: "reverse", environments: deploymentEnvironments, architecture: deploymentArchitectureOf("", apiAndWorker),
-			bindings: deploymentBindingsHead + deploymentWorkload(deploymentBindingTarget{"bind-reports-workload", "prod-cluster", "production"}, "reports", "payments") +
-				deploymentNamespace(deploymentBindingTarget{"bind-ns-prod", "api-service", "production"}, "payments"),
+			name: "reverse", environments: deploymentEnvironments, architecture: defaultArch,
+			bindings: deploymentBindingsHead + reverseWorkload.workload() + reverseNS.namespaceBinding(),
 			subjects: apiAndWorker,
 		},
 		// A11 wrong environment: api-service is placed in staging only, in a node that is not its model container.
 		{
-			name: "wrong-environment", environments: deploymentEnvironments, architecture: deploymentArchitectureOf("", apiAndWorker, "dev-cluster"),
-			bindings: deploymentBindingsHead + deploymentWorkload(deploymentBindingTarget{"bind-api-staging", "api-service", "staging"}, "api", "payments-staging") +
-				deploymentNamespace(deploymentBindingTarget{"bind-ns-staging", "dev-cluster", "staging"}, "payments-staging"),
-			subjects: apiAndWorker,
+			name: "wrong-environment", environments: deploymentEnvironments,
+			architecture: (deploymentArchSpec{services: apiAndWorker, extraClusters: []string{"dev-cluster"}}).calm(),
+			bindings:     deploymentBindingsHead + wrongEnvWorkload.workload() + wrongEnvNS.namespaceBinding(),
+			subjects:     apiAndWorker,
 		},
 		// Namespace payments exists in both environments; only the staging one is bound.
 		{
-			name: "same-names", environments: deploymentEnvironments, architecture: deploymentArchitectureOf("", apiAndWorker),
-			bindings: deploymentBindingsHead + deploymentWorkload(deploymentBindingTarget{"bind-api-workload", "api-service", "production"}, "api", "payments") +
-				deploymentWorkload(deploymentBindingTarget{"bind-worker-staging", "worker-service", "staging"}, "worker", "payments") +
-				deploymentNamespace(deploymentBindingTarget{"bind-ns-staging", "prod-cluster", "staging"}, "payments"),
+			name: "same-names", environments: deploymentEnvironments, architecture: defaultArch,
+			bindings: deploymentBindingsHead + apiProdWorkload.workload() + workerStagingWorkload.workload() + stagingNS.namespaceBinding(),
 			subjects: apiAndWorker,
 		},
 		// k8s/prod/reports.yaml and k8s/overrides/reports.yaml declare Deployment payments/reports in production.
 		{
-			name: "competing", environments: deploymentOverridesEnvironments, architecture: deploymentArchitectureOf(deploymentReportsNode, []string{"api-service", "worker-service", "reports-service"}),
-			bindings: deploymentBindingsHead + deploymentWorkload(deploymentBindingTarget{"bind-reports-workload", "reports-service", "production"}, "reports", "payments") +
-				deploymentNamespace(deploymentBindingTarget{"bind-ns-prod", "prod-cluster", "production"}, "payments"),
-			subjects: []string{"reports-service"},
+			name: "competing", environments: deploymentOverridesEnvironments,
+			architecture: (deploymentArchSpec{extraNodes: deploymentReportsNode, services: []string{"api-service", "worker-service", "reports-service"}}).calm(),
+			bindings:     deploymentBindingsHead + reportsProdWorkload.workload() + prodNS.namespaceBinding(),
+			subjects:     []string{"reports-service"},
 		},
 		// The Helm chart of the fixture has a templated name and image: the extraction of production is partial.
 		{
 			name: "templated", environments: deploymentChartEnvironments,
-			architecture: deploymentArchitectureOf(deploymentChartNode+deploymentReportsNode, []string{"api-service", "worker-service", "reports-service", "chart-service"}),
-			bindings: deploymentDefaultBindings() + deploymentWorkload(deploymentBindingTarget{"bind-reports-workload", "reports-service", "production"}, "reports", "payments") +
+			architecture: (deploymentArchSpec{extraNodes: deploymentChartNode + deploymentReportsNode, services: []string{"api-service", "worker-service", "reports-service", "chart-service"}}).calm(),
+			bindings: deploymentDefaultBindings() + reportsProdWorkload.workload() +
 				"  - id: bind-reports-image\n    architectureRef: calm:node:reports-service\n    match:\n      any:\n        - {kind: image, repository: registry.example.com/payments/reports}\n" +
 				"  - id: bind-chart-workload\n    architectureRef: calm:node:chart-service\n    match:\n      any:\n        - {kind: workload, environment: production, resourceKind: Deployment, name: \"<.Release.Name>-api\"}\n",
 			subjects: []string{"chart-service", "reports-service", "worker-service"},
 		},
 		// Unrendered: the same chart is in the sources but no binding names its workload, and the worker has none.
 		{
-			name: "unrendered", environments: deploymentChartEnvironments, architecture: deploymentArchitectureOf("", apiAndWorker),
-			bindings: deploymentBindingsHead + deploymentWorkload(deploymentBindingTarget{"bind-api-workload", "api-service", "production"}, "api", "payments") +
-				deploymentNamespace(deploymentBindingTarget{"bind-ns-prod", "prod-cluster", "production"}, "payments"),
+			name: "unrendered", environments: deploymentChartEnvironments, architecture: defaultArch,
+			bindings: deploymentBindingsHead + apiProdWorkload.workload() + prodNS.namespaceBinding(),
 			subjects: apiAndWorker,
 		},
 		// A mandatory entry for a family of advisory maturity is refused: exit 2.
 		{
-			name: "mandatory", environments: deploymentEnvironments, architecture: deploymentArchitectureOf("", apiAndWorker),
+			name: "mandatory", environments: deploymentEnvironments, architecture: defaultArch,
 			bindings: deploymentDefaultBindings(), enforcement: deploymentMandatory, subjects: nil, checkCode: 2,
 		},
 	}
@@ -283,7 +300,7 @@ func TestGoldenDeployment(t *testing.T) {
 	for _, c := range deploymentCases() {
 		t.Run(c.name, func(t *testing.T) {
 			project := "golden-deployment-" + c.name
-			r := newDeploymentRepo(t, project, c.name, c.files(project))
+			r := newDeploymentRepo(t, deploymentRepoSpec{project: project, dirName: c.name, files: c.files(project)})
 			s := newScenario(t, c.name, r)
 			s.root = deploymentRoot
 
@@ -337,11 +354,11 @@ func (d *deploymentRun) execute(t *testing.T) {
 func (d *deploymentRun) traceSubjects() {
 	for _, subject := range d.c.subjects {
 		d.s.step(nil, "trace-"+subject, "trace", subject)
-		d.s.keepStdout("trace-" + subject + ".txt")
+		d.s.files[d.s.stepKey("trace-"+subject+".txt")] = d.s.last.stdout
 		d.stdout[subject] = d.s.last.stdout
 
 		d.s.step(nil, "trace-"+subject+"-json", "--format", "json", "trace", subject)
-		d.s.keepStdout("trace-" + subject + ".json")
+		d.s.files[d.s.stepKey("trace-"+subject+".json")] = d.s.last.stdout
 		d.stdout[subject+"-json"] = d.s.last.stdout
 	}
 }

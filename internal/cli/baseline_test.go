@@ -71,7 +71,7 @@ func baselineActiveFingerprints(b *exceptions.Baseline, fingerprints ...int) []s
 		findings[i] = exceptions.Key{Fingerprint: baselineFP(n), RuleID: "R-1"}
 	}
 
-	res := exceptions.ApplyDispositions(findings, b, nil, testNow(), nil)
+	res := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: findings, Baseline: b, Now: testNow()})
 
 	var active []string
 
@@ -84,6 +84,34 @@ func baselineActiveFingerprints(b *exceptions.Baseline, fingerprints ...int) []s
 	return active
 }
 
+func mustReadBaselineFile(t *testing.T, path string) ([]byte, exceptions.Baseline) {
+	t.Helper()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var parsed exceptions.Baseline
+	if err = json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatal(err)
+	}
+
+	return raw, parsed
+}
+
+func assertBaselineCreateOverwriteRules(t *testing.T, dir string) {
+	t.Helper()
+
+	if again := runIn(t, dir, "baseline", "create", "--from", "r1.json"); again.Code != 2 {
+		t.Errorf("second create: exit code = %d, want 2", again.Code)
+	}
+
+	if forced := runIn(t, dir, "baseline", "create", "--from", "r1.json", "--force"); forced.Code != 0 {
+		t.Errorf("forced create: exit code = %d, stderr = %q", forced.Code, forced.Stderr)
+	}
+}
+
 func TestBaselineBrownfieldFileBytesAreUnchangedAndOnlyTheNewFindingIsActive(t *testing.T) {
 	t.Parallel()
 
@@ -94,42 +122,23 @@ func TestBaselineBrownfieldFileBytesAreUnchangedAndOnlyTheNewFindingIsActive(t *
 	}
 
 	path := filepath.Join(dir, "exceptions", "concordia.baseline.json")
+	before, parsed := mustReadBaselineFile(t, path)
 
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	if len(parsed.Findings) != 3 || parsed.Findings[0].Owner != "unassigned" {
+		t.Errorf("baseline = %+v", parsed)
 	}
 
-	var b exceptions.Baseline
-	if err = json.Unmarshal(before, &b); err != nil {
-		t.Fatal(err)
-	}
-
-	if len(b.Findings) != 3 || b.Findings[0].Owner != "unassigned" {
-		t.Errorf("baseline = %+v", b)
-	}
-
-	if active := baselineActiveFingerprints(&b, 1, 2, 3, 4); !slices.Equal(active, []string{baselineFP(4)}) {
+	if active := baselineActiveFingerprints(&parsed, 1, 2, 3, 4); !slices.Equal(active, []string{baselineFP(4)}) {
 		t.Errorf("active = %v, want only finding 4", active)
 	}
 
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	after, _ := mustReadBaselineFile(t, path)
 	if sha256.Sum256(before) != sha256.Sum256(after) {
 		t.Errorf("the baseline file changed")
 	}
 
 	// A second create is refused without --force.
-	if again := runIn(t, dir, "baseline", "create", "--from", "r1.json"); again.Code != 2 {
-		t.Errorf("second create: exit code = %d, want 2", again.Code)
-	}
-
-	if forced := runIn(t, dir, "baseline", "create", "--from", "r1.json", "--force"); forced.Code != 0 {
-		t.Errorf("forced create: exit code = %d, stderr = %q", forced.Code, forced.Stderr)
-	}
+	assertBaselineCreateOverwriteRules(t, dir)
 }
 
 func TestBaselineAcceptIsRefusedInCI(t *testing.T) {
@@ -181,6 +190,23 @@ func TestBaselineCreateRejectsBadOptions(t *testing.T) {
 		if res := runIn(t, dir, args...); res.Code != 2 || !strings.Contains(res.Stderr, "CO-WRK-010") {
 			t.Errorf("%v: exit code = %d, stderr = %q", args, res.Code, res.Stderr)
 		}
+	}
+}
+
+func TestBaselineCreateRejectsInvalidExpiry(t *testing.T) {
+	t.Parallel()
+
+	for _, expires := range []string{"2026-13-45", "2026-07-01extra", "2026-07-01T12:00:00Z"} {
+		t.Run(expires, func(t *testing.T) {
+			t.Parallel()
+
+			dir := baselineDir(t, map[string]string{"r1.json": baselineResults(1)})
+
+			res := runIn(t, dir, "baseline", "create", "--from", "r1.json", "--expires", expires)
+			if res.Code != 2 || !strings.Contains(res.Stderr, "CO-WRK-010") {
+				t.Errorf("exit code = %d, stderr = %q", res.Code, res.Stderr)
+			}
+		})
 	}
 }
 

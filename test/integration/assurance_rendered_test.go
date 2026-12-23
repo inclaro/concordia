@@ -75,13 +75,21 @@ func TestRenderedOccurrencesKeepTwoTagsOfOneRepository(t *testing.T) {
 	}
 }
 
+func isUnrenderedProviderRecord(got renderedRecordShape) bool {
+	if got.status != observation.CoveragePartial || !got.mergedLoss {
+		return false
+	}
+
+	return got.resolved == 0 && got.levels == 0
+}
+
 func TestAnEnvironmentWithoutRenderingStaysAsTheProviderGaveIt(t *testing.T) {
 	t.Parallel()
 
 	run := (&provWorld{noRendering: true}).run(t).run
 
 	rec := occurrenceRecord(t, run, observation.FamilyContainerOccurrenceVersions, "production")
-	if got := renderedRecordShapeOf(rec); got.status != observation.CoveragePartial || !got.mergedLoss || got.resolved != 0 || got.levels != 0 {
+	if !isUnrenderedProviderRecord(renderedRecordShapeOf(rec)) {
 		t.Errorf("record = %+v, want partial with merged-occurrences, no resolved gap and no levels", rec)
 	}
 

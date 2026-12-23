@@ -37,16 +37,15 @@ const (
 
 // The differences of a presence and a freshness finding, as they appear in the fingerprint.
 const (
-	differenceAbsent      = "absent"
-	differenceMismatch    = "mismatch"
-	differenceInvalid     = "manifest-invalid"
-	differenceUnknown     = "unknown"
-	differenceContract    = "contract"
-	differenceInputs      = "inputs"
-	differenceManifest    = "manifest"
-	differenceArtifact    = "artifact"
-	differenceUnavailable = "unavailable"
-	differenceStale       = "stale"
+	differenceAbsent   = "absent"
+	differenceMismatch = "mismatch"
+	differenceInvalid  = "manifest-invalid"
+	differenceUnknown  = "unknown"
+	differenceContract = "contract"
+	differenceInputs   = "inputs"
+	differenceManifest = "manifest"
+	differenceArtifact = "artifact"
+	differenceStale    = "stale"
 
 	// relatedView is the kind of the related reference of a finding to its view.
 	relatedView = "view"
@@ -271,32 +270,41 @@ func (b *findingBuilder) finding(spec *viewFinding) conformance.Finding {
 	owner := b.view.Owner
 
 	return conformance.Finding{
-		Owner:            &owner,
-		Fingerprint:      b.fingerprint(spec),
-		RuleID:           b.rule.id,
-		Severity:         policy.RuleSeverity(b.view.EffectiveSeverity()),
-		Kind:             b.rule.kind,
-		Message:          "view " + b.view.ID + ": " + spec.observed,
-		Source:           conformance.Endpoint{ArchitectureID: b.view.ID},
-		Target:           conformance.Endpoint{ArchitectureID: spec.subject},
-		EvidencePath:     []conformance.EvidenceStep{},
-		RelatedLocations: []conformance.Location{},
-		Location:         &conformance.Location{Path: spec.path},
-		NextAction:       spec.action,
-		Result:           spec.result,
-		Expected:         spec.expected,
-		Observed:         spec.observed,
-		Area:             conformance.AreaDiagramCurrency,
-		Related:          []conformance.RelatedRef{{Kind: relatedView, ID: b.view.ID}},
+		Owner:              &owner,
+		Fingerprint:        b.fingerprint(spec),
+		LegacyFingerprints: []string{b.legacyFingerprint(spec)},
+		RuleID:             b.rule.id,
+		Severity:           policy.RuleSeverity(b.view.EffectiveSeverity()),
+		Kind:               b.rule.kind,
+		Message:            "view " + b.view.ID + ": " + spec.observed,
+		Source:             conformance.Endpoint{ArchitectureID: b.view.ID},
+		Target:             conformance.Endpoint{ArchitectureID: spec.subject},
+		EvidencePath:       []conformance.EvidenceStep{},
+		RelatedLocations:   []conformance.Location{},
+		Location:           &conformance.Location{Path: spec.path},
+		NextAction:         spec.action,
+		Result:             spec.result,
+		Expected:           spec.expected,
+		Observed:           spec.observed,
+		Area:               conformance.AreaDiagramCurrency,
+		Related:            []conformance.RelatedRef{{Kind: relatedView, ID: b.view.ID}},
+	}
+}
+
+func (b *findingBuilder) fingerprintParts(spec *viewFinding) conformance.Parts {
+	return conformance.Parts{
+		RuleID: b.rule.id, SourceArchitectureID: b.view.ID, TargetArchitectureID: spec.subject,
+		CanonicalEdgeKind: "view:" + b.rule.check + ":" + spec.difference, NormalizedRepositoryPath: spec.path,
 	}
 }
 
 // fingerprint is the identity of a finding.
 func (b *findingBuilder) fingerprint(spec *viewFinding) string {
-	return conformance.Fingerprint(conformance.Parts{
-		RuleID: b.rule.id, SourceArchitectureID: b.view.ID, TargetArchitectureID: spec.subject,
-		CanonicalEdgeKind: "view:" + b.rule.check + ":" + spec.difference, NormalizedRepositoryPath: spec.path,
-	})
+	return conformance.Fingerprint(b.fingerprintParts(spec))
+}
+
+func (b *findingBuilder) legacyFingerprint(spec *viewFinding) string {
+	return conformance.LegacyFingerprint(b.fingerprintParts(spec))
 }
 
 // findingsOf gives the findings of one check of one view. A pass and a not-applicable check have none; an `error`
@@ -424,32 +432,22 @@ func reportsFinding(status Status) bool {
 
 func (b *findingBuilder) freshness(res *outcome) []conformance.Finding {
 	fresh := &res.Freshness
-	if !reportsFinding(fresh.Status) {
+	if fresh.Status != StatusViolation {
 		return nil
 	}
 
 	base := &viewFinding{
-		result:   resultOfStatus(fresh.Status),
+		result:   conformance.VerdictViolation,
 		path:     res.View.ManifestPath(),
 		action:   freshnessAction(fresh),
 		expected: "the committed artifacts equal what Concordia regenerates from the inputs of this run",
 	}
 
-	var out []conformance.Finding
-
-	if fresh.Status == StatusViolation {
-		out = b.freshnessViolations(fresh, base)
-	}
-
+	out := b.freshnessViolations(fresh, base)
 	out = append(out, b.artifactFindings(fresh, base)...)
 
 	if len(out) == 0 {
-		difference := differenceStale
-		if fresh.Status == StatusUnknown {
-			difference = differenceUnavailable
-		}
-
-		spec := base.about(res.View.ID, difference, "freshness: "+strings.Join(fresh.Reasons, "; "))
+		spec := base.about(res.View.ID, differenceStale, "freshness: "+strings.Join(fresh.Reasons, "; "))
 		spec.path = primaryPath(res.View)
 
 		out = append(out, b.finding(spec))
@@ -490,12 +488,7 @@ func (b *findingBuilder) artifactFindings(fresh *FreshnessResult, base *viewFind
 			continue
 		}
 
-		difference := differenceArtifact
-		if art.Status == StatusUnknown {
-			difference = differenceUnavailable
-		}
-
-		spec := base.about(art.Path, difference, artifactObserved(art))
+		spec := base.about(art.Path, differenceArtifact, artifactObserved(art))
 		spec.path = art.Path
 
 		out = append(out, b.finding(spec))
@@ -546,7 +539,14 @@ func (b *findingBuilder) differenceFindings(corr *CorrespondenceResult, base *vi
 
 		spec := *base
 		spec.result, spec.action = conformance.VerdictViolation, NextActionCorrectIntent
-		spec.subject, spec.difference, spec.observed = diff.Key(), diff.Kind, observed
+
+		spec.subject, spec.difference = diff.Key(), diff.Kind+":"+diff.Subject
+		if diff.Basis != "" {
+			spec.difference += ":" + diff.Basis
+			observed += " against " + diff.Basis
+		}
+
+		spec.observed = observed
 
 		finding := b.finding(&spec)
 		placeAt(&finding, diff.Locations)

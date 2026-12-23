@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -55,6 +56,27 @@ func anchors(t *testing.T, file string) map[string]bool {
 	return out
 }
 
+func checkMarkdownLink(t *testing.T, page, target string) {
+	t.Helper()
+
+	file, anchor, _ := strings.Cut(target, "#")
+	resolved := filepath.Join(filepath.Dir(page), file)
+
+	if file == "" {
+		resolved = page
+	}
+
+	if _, err := os.Stat(resolved); err != nil {
+		t.Errorf("link %s: %v", target, err)
+
+		return
+	}
+
+	if anchor != "" && !anchors(t, resolved)[anchor] {
+		t.Errorf("link %s: %s has no heading with the anchor #%s", target, resolved, anchor)
+	}
+}
+
 // The page "keep diagrams current" is linked from "render diagrams", and every link of the page resolves to a file
 // and, when it has one, to a heading of that file.
 func TestKeepDiagramsCurrentIsLinkedAndItsLinksResolve(t *testing.T) {
@@ -62,34 +84,11 @@ func TestKeepDiagramsCurrentIsLinkedAndItsLinksResolve(t *testing.T) {
 
 	const page = "../../docs/how-to/keep-diagrams-current.md"
 
-	linked := false
-
-	for _, target := range linksOf(t, "../../docs/how-to/render-diagrams.md") {
-		if target == "keep-diagrams-current.md" {
-			linked = true
-		}
-	}
-
-	if !linked {
+	if !slices.Contains(linksOf(t, "../../docs/how-to/render-diagrams.md"), "keep-diagrams-current.md") {
 		t.Error("docs/how-to/render-diagrams.md does not link to keep-diagrams-current.md")
 	}
 
 	for _, target := range linksOf(t, page) {
-		file, anchor, _ := strings.Cut(target, "#")
-		resolved := filepath.Join(filepath.Dir(page), file)
-
-		if file == "" {
-			resolved = page
-		}
-
-		if _, err := os.Stat(resolved); err != nil {
-			t.Errorf("link %s: %v", target, err)
-
-			continue
-		}
-
-		if anchor != "" && !anchors(t, resolved)[anchor] {
-			t.Errorf("link %s: %s has no heading with the anchor #%s", target, resolved, anchor)
-		}
+		checkMarkdownLink(t, page, target)
 	}
 }

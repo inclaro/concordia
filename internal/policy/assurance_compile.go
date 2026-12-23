@@ -68,17 +68,18 @@ func (c *compiler) effectiveAccessShape(rule *rawRule, base string) (shape, *dia
 		return shape{}, problem
 	}
 
-	to, problem := c.selectorAt(clause.To, pointer+"/to")
+	targets, problem := c.selectorAt(clause.To, pointer+"/to")
 	if problem != nil {
 		return shape{}, problem
 	}
 
 	ports := slices.Clone(clause.Ports)
 	slices.Sort(ports)
+	ports = slices.Compact(ports)
 
 	return shape{
 		subjects: from,
-		targets:  to,
+		targets:  targets,
 		predicate: Predicate{
 			Family: FamilyEffectiveAccess, Maturity: MaturityAdvisory,
 			EffectiveAccess: &EffectiveAccess{Dimension: clause.Dimension, Expect: clause.Expect, Ports: ports},

@@ -66,35 +66,56 @@ func checkReferences(set *Set, known Known) []*diag.Error {
 	return errs
 }
 
+type referenceCheck struct {
+	known    map[string]struct{}
+	detail   func(ref string) string
+	item     Location
+	refs     []string
+	refLines []int
+}
+
 // scenarioReferenceErrors names the scope elements the model lacks and the rules no policy defines.
 func scenarioReferenceErrors(scenario *Scenario, known Known) []*diag.Error {
-	var errs []*diag.Error
+	errs := unresolvedItems(&referenceCheck{
+		item:     scenario.Location,
+		refs:     scenario.Scope,
+		refLines: scenario.scopeLines,
+		known:    known.Elements,
+		detail: func(element string) string {
+			return fmt.Sprintf("scenario %s: the scope names %s, which the architecture model does not contain", scenario.ID, element)
+		},
+	})
 
-	for i, element := range scenario.Scope {
-		if _, ok := known.Elements[element]; !ok {
-			errs = append(errs, unresolvedReference(scenario.Location, scenario.scopeLines, i, fmt.Sprintf(
-				"scenario %s: the scope names %s, which the architecture model does not contain", scenario.ID, element)))
-		}
-	}
-
-	for i, rule := range scenario.Criterion.Rules {
-		if _, ok := known.Rules[rule]; !ok {
-			errs = append(errs, unresolvedReference(scenario.Location, scenario.ruleLines, i, fmt.Sprintf(
-				"scenario %s: the rule %s is not defined by any loaded policy", scenario.ID, rule)))
-		}
-	}
-
-	return errs
+	return append(errs, unresolvedItems(&referenceCheck{
+		item:     scenario.Location,
+		refs:     scenario.Criterion.Rules,
+		refLines: scenario.ruleLines,
+		known:    known.Rules,
+		detail: func(rule string) string {
+			return fmt.Sprintf("scenario %s: the rule %s is not defined by any loaded policy", scenario.ID, rule)
+		},
+	})...)
 }
 
 // findingReferenceErrors names the scenarios of the finding that are not declared.
 func findingReferenceErrors(f *Finding, scenarioIDs map[string]struct{}) []*diag.Error {
+	return unresolvedItems(&referenceCheck{
+		item:     f.Location,
+		refs:     f.Scenarios,
+		refLines: f.scenarioLines,
+		known:    scenarioIDs,
+		detail: func(id string) string {
+			return fmt.Sprintf("finding %s: the scenario %s is not declared", f.ID, id)
+		},
+	})
+}
+
+func unresolvedItems(check *referenceCheck) []*diag.Error {
 	var errs []*diag.Error
 
-	for i, id := range f.Scenarios {
-		if _, ok := scenarioIDs[id]; !ok {
-			errs = append(errs, unresolvedReference(f.Location, f.scenarioLines, i, fmt.Sprintf(
-				"finding %s: the scenario %s is not declared", f.ID, id)))
+	for i, ref := range check.refs {
+		if _, ok := check.known[ref]; !ok {
+			errs = append(errs, unresolvedReference(check.item, check.refLines, i, check.detail(ref)))
 		}
 	}
 

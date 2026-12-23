@@ -51,6 +51,48 @@ func TestInterruptedRunKeepsManifestIncomplete(t *testing.T) {
 	}
 }
 
+func TestRequireCompleteRunRejectsInvalidManifestPaths(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name      string
+		runID     string
+		directory bool
+	}{
+		{name: "traversal", runID: "../../etc"},
+		{name: "directory manifest", runID: "directory", directory: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			if tt.directory {
+				path := filepath.Join(root, filepath.FromSlash(conformance.RunManifestPath(tt.runID)))
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			err := conformance.RequireCompleteRun(root, tt.runID)
+			if err == nil {
+				t.Fatal("invalid manifest path was accepted")
+			}
+
+			if !strings.Contains(err.Error(), "CO-REP-004") {
+				t.Fatalf("error = %v, want CO-REP-004", err)
+			}
+		})
+	}
+}
+
+func TestRequireCompleteRunAcceptsMissingManifest(t *testing.T) {
+	t.Parallel()
+
+	if err := conformance.RequireCompleteRun(t.TempDir(), "missing"); err != nil {
+		t.Fatalf("missing manifest: %v", err)
+	}
+}
+
 func TestCompleteRunManifestStatus(t *testing.T) {
 	t.Parallel()
 

@@ -173,10 +173,7 @@ func requireInfraO3ImageIdentity(t *testing.T, snap *infraSnapshot) {
 	}
 }
 
-// requireInfraO3APINode checks the one Image node of the api repository and gives it.
-func requireInfraO3APINode(t *testing.T, snap *infraSnapshot) *cbmprobe.Node {
-	t.Helper()
-
+func infraAPIImageNodes(snap *infraSnapshot) []*cbmprobe.Node {
 	var apiNodes []*cbmprobe.Node
 
 	for _, n := range snap.graph.NodesOf(infraLabelImage) {
@@ -185,6 +182,14 @@ func requireInfraO3APINode(t *testing.T, snap *infraSnapshot) *cbmprobe.Node {
 		}
 	}
 
+	return apiNodes
+}
+
+// requireInfraO3APINode checks the one Image node of the api repository and gives it.
+func requireInfraO3APINode(t *testing.T, snap *infraSnapshot) *cbmprobe.Node {
+	t.Helper()
+
+	apiNodes := infraAPIImageNodes(snap)
 	requireCount(t, "Image nodes of one repository", len(apiNodes), 1)
 
 	node := apiNodes[0]
@@ -200,12 +205,7 @@ func requireInfraO3APINode(t *testing.T, snap *infraSnapshot) *cbmprobe.Node {
 	return node
 }
 
-// requireInfraO4MergedImageUsage checks that two containers with one image repository give one USAGE edge.
-func requireInfraO4MergedImageUsage(t *testing.T, snap *infraSnapshot) {
-	t.Helper()
-
-	deployment := snap.resource(t, infraProdDeploy, "apps/Deployment/payments/api")
-
+func infraImageUsageEdges(snap *infraSnapshot, deployment *cbmprobe.Node) []*cbmprobe.Edge {
 	var images []*cbmprobe.Edge
 
 	for _, e := range snap.edgesFrom(infraEdgeUsage, deployment) {
@@ -213,6 +213,16 @@ func requireInfraO4MergedImageUsage(t *testing.T, snap *infraSnapshot) {
 			images = append(images, e)
 		}
 	}
+
+	return images
+}
+
+// requireInfraO4MergedImageUsage checks that two containers with one image repository give one USAGE edge.
+func requireInfraO4MergedImageUsage(t *testing.T, snap *infraSnapshot) {
+	t.Helper()
+
+	deployment := snap.resource(t, infraProdDeploy, "apps/Deployment/payments/api")
+	images := infraImageUsageEdges(snap, deployment)
 
 	requireCount(t, "image USAGE edges of the Deployment", len(images), 1)
 	requireProp(t, "container", images[0].Prop("container"), "sidecar")

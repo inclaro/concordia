@@ -218,7 +218,7 @@ func (c *commerce) run(t *testing.T, args ...string) cliResult {
 		NewGit:    func(string) workspace.GitPort { return c.git() },
 	}
 
-	code := cli.Run(t.Context(), args, &stdio, deps, cli.BuildInfo{Version: "test"})
+	code := cli.Run(t.Context(), args, &cli.RunOptions{IO: &stdio, Deps: deps, Build: cli.BuildInfo{Version: "test"}})
 
 	return cliResult{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }

@@ -19,55 +19,69 @@ const (
 // The digest check is not authentication: the caller says "producer authenticated" only after it
 // verified the signature.
 func Verify(archivePath string) (*Manifest, error) {
-	// An empty directory: check sizes and digests only, write nothing.
-	manifest, text, err := open(archivePath, "")
-	if err != nil {
-		return nil, err
-	}
+	// An empty directory checks integrity without extracting files.
+	return Open(archivePath, "")
+}
 
+// checkManifest checks the integrity metadata and the digest of the manifest itself.
+func checkManifest(manifest *Manifest, text []byte) error {
 	if manifest.Kind != Kind {
-		return nil, invalid(fmt.Sprintf("manifest kind is '%s', want '%s'", manifest.Kind, Kind))
+		return invalid(fmt.Sprintf("manifest kind is '%s', want '%s'", manifest.Kind, Kind))
 	}
 
-	integrity := manifest.Integrity
-	if integrity.Algorithm != AlgorithmSHA256 {
-		return nil, invalid(fmt.Sprintf("integrity algorithm is '%s', want '%s'", integrity.Algorithm, AlgorithmSHA256))
+	if manifest.Integrity.Algorithm != AlgorithmSHA256 {
+		return invalid(fmt.Sprintf("integrity algorithm is '%s', want '%s'", manifest.Integrity.Algorithm, AlgorithmSHA256))
 	}
 
-	for _, f := range manifest.Files {
-		if got, ok := integrity.Files[f.Path]; !ok || got != f.SHA256 {
-			return nil, invalid(fmt.Sprintf("file %s: integrity.files does not match the file list of the manifest", f.Path))
-		}
-	}
-
-	if len(integrity.Files) != len(manifest.Files) {
-		extra := []string{}
-
-		for p := range integrity.Files {
-			if !slices.ContainsFunc(manifest.Files, func(f ManifestFile) bool { return f.Path == p }) {
-				extra = append(extra, p)
-			}
-		}
-
-		slices.Sort(extra)
-
-		return nil, invalid(fmt.Sprintf("integrity.files lists files that are not in the file list: %v", extra))
+	if err := checkIntegrityFiles(manifest); err != nil {
+		return err
 	}
 
 	if err := checkViews(manifest); err != nil {
-		return nil, err
+		return err
 	}
 
 	want, err := manifestDigestOf(text)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	if integrity.ManifestDigest != want {
-		return nil, invalid("manifest.json does not match integrity.manifestDigest")
+	if manifest.Integrity.ManifestDigest != want {
+		return invalid("manifest.json does not match integrity.manifestDigest")
 	}
 
-	return manifest, nil
+	return nil
+}
+
+// checkIntegrityFiles checks that integrity.files matches manifest.Files with no missing or extra paths.
+func checkIntegrityFiles(manifest *Manifest) error {
+	integrityFiles := manifest.Integrity.Files
+
+	for _, f := range manifest.Files {
+		if got, ok := integrityFiles[f.Path]; !ok || got != f.SHA256 {
+			return invalid(fmt.Sprintf("file %s: integrity.files does not match the file list of the manifest", f.Path))
+		}
+	}
+
+	if len(integrityFiles) != len(manifest.Files) {
+		return invalid(fmt.Sprintf("integrity.files lists files that are not in the file list: %v", extraIntegrityFiles(manifest)))
+	}
+
+	return nil
+}
+
+func extraIntegrityFiles(manifest *Manifest) []string {
+	extra := []string{}
+
+	for p := range manifest.Integrity.Files {
+		if !slices.ContainsFunc(manifest.Files, func(f ManifestFile) bool { return f.Path == p }) {
+			extra = append(extra, p)
+		}
+	}
+
+	slices.Sort(extra)
+
+	return extra
 }
 
 // checkViews checks the view entries against the file list: a present file names a listed bundle file under
@@ -101,22 +115,13 @@ func checkViews(manifest *Manifest) error {
 func checkView(view *View, listed map[string]string) error {
 	absent := false
 
-	for _, file := range view.Files {
-		switch file.State {
-		case StatePresent:
-			sum, ok := listed[file.File]
-			if !ok || !strings.HasPrefix(file.File, ViewsDir) || sum != file.SHA256 {
-				return invalid(fmt.Sprintf("view %s: %s file %s does not match the file list of the manifest", view.ID, file.Role, file.File))
-			}
-		case StateAbsent:
-			if file.File != "" || file.SHA256 != "" {
-				return invalid(fmt.Sprintf("view %s: absent %s file %s has content", view.ID, file.Role, file.Path))
-			}
-
-			absent = true
-		default:
-			return invalid(fmt.Sprintf("view %s: %s file %s has the unknown state '%s'", view.ID, file.Role, file.Path, file.State))
+	for i := range view.Files {
+		fileAbsent, err := checkViewFile(view, &view.Files[i], listed)
+		if err != nil {
+			return err
 		}
+
+		absent = absent || fileAbsent
 	}
 
 	want := StatePresent
@@ -129,4 +134,33 @@ func checkView(view *View, listed map[string]string) error {
 	}
 
 	return nil
+}
+
+func checkViewFile(view *View, file *ViewFile, listed map[string]string) (bool, error) {
+	switch file.State {
+	case StatePresent:
+		if !validPresentViewFile(file, listed) {
+			return false, invalid(fmt.Sprintf("view %s: %s file %s does not match the file list of the manifest", view.ID, file.Role, file.File))
+		}
+
+		return false, nil
+	case StateAbsent:
+		if file.File != "" || file.SHA256 != "" {
+			return false, invalid(fmt.Sprintf("view %s: absent %s file %s has content", view.ID, file.Role, file.Path))
+		}
+
+		return true, nil
+	default:
+		return false, invalid(fmt.Sprintf("view %s: %s file %s has the unknown state '%s'", view.ID, file.Role, file.Path, file.State))
+	}
+}
+
+func validPresentViewFile(file *ViewFile, listed map[string]string) bool {
+	if !strings.HasPrefix(file.File, ViewsDir) {
+		return false
+	}
+
+	sum, ok := listed[file.File]
+
+	return ok && sum == file.SHA256
 }

@@ -116,12 +116,15 @@ func contextDetails(input *Input) []assurance.Detail {
 
 	facts, ctx := input.Facts, input.Context
 
-	if facts.Environment != "" && ctx.Environment != "" && facts.Environment != ctx.Environment {
+	if differentEnvironment(facts.Environment, ctx.Environment) {
 		details = append(details, assurance.DetailDifferentEnvironment)
 	}
 
 	if facts.Revision != "" {
-		if ctx.Revision != "" && facts.Revision != ctx.Revision {
+		switch {
+		case ctx.Revision == "":
+			details = append(details, assurance.MissingField("revision"))
+		case facts.Revision != ctx.Revision:
 			details = append(details, assurance.DetailDifferentRevision)
 		}
 
@@ -130,13 +133,32 @@ func contextDetails(input *Input) []assurance.Detail {
 		}
 	}
 
-	if input.MaxAge > 0 {
-		switch {
-		case facts.Time.IsZero():
-			details = append(details, assurance.MissingField("time"))
-		case !ctx.Now.IsZero() && ctx.Now.Sub(facts.Time) > input.MaxAge:
-			details = append(details, assurance.DetailStale)
-		}
+	return ageDetails(input, details)
+}
+
+func differentEnvironment(statementEnv, contextEnv string) bool {
+	if statementEnv == "" || contextEnv == "" {
+		return false
+	}
+
+	return statementEnv != contextEnv
+}
+
+func ageDetails(input *Input, details []assurance.Detail) []assurance.Detail {
+	if input.MaxAge <= 0 {
+		return details
+	}
+
+	now, recorded := input.Context.Now, input.Facts.Time
+	if now.IsZero() {
+		details = append(details, assurance.MissingField("now"))
+	}
+
+	switch {
+	case recorded.IsZero():
+		details = append(details, assurance.MissingField("time"))
+	case !now.IsZero() && (now.Before(recorded) || now.Sub(recorded) > input.MaxAge):
+		details = append(details, assurance.DetailStale)
 	}
 
 	return details

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/inclaro/concordia/internal/diag"
@@ -221,6 +222,142 @@ func TestListFiles(t *testing.T) {
 	t.Run("a total that is only a lower bound is not compared", listFilesCaseLowerBoundTotal)
 }
 
+type filePaginationCase struct {
+	name     string
+	pages    int
+	cycle    bool
+	complete bool
+	calls    int
+}
+
+func (tc *filePaginationCase) handle(_ string, _ map[string]any) (any, error) {
+	tc.calls++
+	if tc.calls > tc.pages {
+		return nil, fmt.Errorf("unexpected page %d", tc.calls)
+	}
+
+	cursor := strconv.Itoa(tc.calls)
+	if tc.cycle {
+		cursor = []string{"A", "B", "A"}[tc.calls-1]
+	}
+
+	more := !tc.complete || tc.calls < tc.pages
+
+	return map[string]any{
+		"rows": [][]any{{"a.go"}}, "has_more": more, "next_cursor": cursor, "total": tc.pages,
+	}, nil
+}
+
+func TestListFilesPaginationBounds(t *testing.T) {
+	for _, tc := range []filePaginationCase{
+		{name: "cursor cycle", pages: 3, cycle: true},
+		{name: "page limit", pages: 10_000},
+		{name: "complete at page limit", pages: 10_000, complete: true},
+	} {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+func (tc *filePaginationCase) run(t *testing.T) {
+	t.Helper()
+
+	client := observation.NewFakeClient(tc.handle, "")
+	provider := observation.NewCbmProvider(observation.CbmProviderOptions{Client: client})
+
+	files, err := provider.ListFiles(t.Context(), &observation.GraphSnapshotRef{Project: "p"})
+	if tc.calls != tc.pages {
+		t.Fatalf("query calls = %d, want %d", tc.calls, tc.pages)
+	}
+
+	if tc.complete {
+		if err != nil || len(files) != tc.pages {
+			t.Fatalf("complete result = %v, %v", files, err)
+		}
+
+		return
+	}
+
+	wantDiag(t, err, "CO-OBS-010", diag.AdapterFailure)
+
+	if !strings.Contains(err.Error(), "cursor does not advance") {
+		t.Fatalf("pagination error = %v", err)
+	}
+}
+
+func TestListFilesCachePerGeneration(t *testing.T) {
+	client := observation.NewFakeClient(func(_ string, args map[string]any) (any, error) {
+		project, _ := args["project"].(string)
+
+		return map[string]any{
+			"rows":  [][]any{{project + "/z.go"}, {project + "/a.go"}},
+			"total": 2, "total_relation": "eq",
+		}, nil
+	}, "")
+	provider := observation.NewCbmProvider(observation.CbmProviderOptions{Client: client})
+
+	for _, project := range []string{"a", "b", "a", "a"} {
+		ref := &observation.GraphSnapshotRef{Project: project, GraphGeneration: project + ":1"}
+
+		files, err := provider.ListFiles(t.Context(), ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := []string{project + "/a.go", project + "/z.go"}
+		if !slices.Equal(files, want) {
+			t.Fatalf("files for %s = %v, want %v", project, files, want)
+		}
+
+		// Neither a fresh result nor a cache hit may expose the cached slice.
+		files[0] = "changed"
+	}
+
+	if calls := len(queryCalls(client)); calls != 2 {
+		t.Fatalf("file queries = %d, want 2", calls)
+	}
+}
+
+func TestListFilesConcurrent(t *testing.T) {
+	const callers = 8
+
+	var queries sync.WaitGroup
+	queries.Add(callers)
+
+	client := observation.NewFakeClient(func(_ string, _ map[string]any) (any, error) {
+		// Keep all queries in flight so the calls exercise concurrent cache misses.
+		queries.Done()
+		queries.Wait()
+
+		return map[string]any{
+			"rows":  [][]any{{"z.go"}, {"a.go"}},
+			"total": 2, "total_relation": "eq",
+		}, nil
+	}, "")
+	provider := observation.NewCbmProvider(observation.CbmProviderOptions{Client: client})
+	ref := &observation.GraphSnapshotRef{Project: "a", GraphGeneration: "a:1"}
+	results := make([][]string, callers)
+	errs := make([]error, callers)
+
+	var workers sync.WaitGroup
+	for i := range callers {
+		workers.Go(func() {
+			results[i], errs[i] = provider.ListFiles(t.Context(), ref)
+		})
+	}
+
+	workers.Wait()
+
+	for i := range callers {
+		if errs[i] != nil {
+			t.Errorf("caller %d: %v", i, errs[i])
+		}
+
+		if !slices.Equal(results[i], []string{"a.go", "z.go"}) {
+			t.Errorf("caller %d files = %v", i, results[i])
+		}
+	}
+}
+
 func listFilesCaseOneQuery(t *testing.T) {
 	client, p := setup(testutil.NewFakeGraph("p", fileNodes(2500), nil), 0)
 	ref := freeze(t, p)
@@ -410,6 +547,42 @@ func TestFetchEdges(t *testing.T) {
 	t.Run("only fetches the requested native types", fetchEdgesCaseRequestedTypes)
 	t.Run("is deterministic: the same query plan digest each time", fetchEdgesCaseDeterministic)
 	t.Run("a row count that does not agree with count(r) gives CO-OBS-010", fetchEdgesCaseRowCountDisagrees)
+}
+
+func TestFetchEdgesArrowlessDiagram(t *testing.T) {
+	nodes := []testutil.FakeNode{
+		{ID: "diagram", Label: observation.LabelDiagram, QN: "architecture", Path: "architecture.mmd"},
+		{ID: "element", Label: observation.LabelDiagramElement, QN: "architecture.api", Path: "architecture.mmd", Line: 2},
+	}
+
+	cases := []struct {
+		name string
+		kind string
+		want []string
+	}{
+		{name: "diagram requested", kind: "DIAGRAM_ARROW", want: []string{
+			"Diagram:architecture:architecture.mmd",
+			"DiagramElement:architecture.api:architecture.mmd",
+		}},
+		{name: "diagram not requested", kind: "CALLS"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, provider := setup(testutil.NewFakeGraph("p", nodes, nil), 0)
+			result := mustFetchEdges(t, provider, freeze(t, provider), tc.kind)
+
+			var got []string
+			for _, node := range result.Nodes {
+				got = append(got, node.Label+":"+node.QualifiedName+":"+node.FilePath)
+			}
+
+			slices.Sort(got)
+
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("diagram nodes = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
 
 func fetchEdgesCaseNormalizes(t *testing.T) {

@@ -54,13 +54,13 @@ func TestDeriveTrustGivesNothingWithoutTrustValues(t *testing.T) {
 		model.Nodes[i].Trust = nil
 	}
 
-	if res := deriveTrust(&trustInput{Model: model, Vocab: trust.NewVocabulary(nil, nil)}); res != nil {
+	if res := deriveTrust(&trustInput{Model: model, Vocab: trust.NewVocabulary(nil, nil)}).trust; res != nil {
 		t.Fatalf("trust = %+v, want nil", res)
 	}
 }
 
 func trustDefaultResult() *TrustResult {
-	return deriveTrust(&trustInput{Model: trustModel(), Vocab: trust.NewVocabulary(nil, nil)})
+	return deriveTrust(&trustInput{Model: trustModel(), Vocab: trust.NewVocabulary(nil, nil)}).trust
 }
 
 // Scenario: SEC-01 one flow with many boundaries.
@@ -111,6 +111,60 @@ func TestDeriveTrustKeepsFlowStepDirection(t *testing.T) {
 	}
 }
 
+func TestDeriveTrustDisambiguatesParallelFlowTransitions(t *testing.T) {
+	model := trustModel()
+	model.Flows = []intent.FlowDeclaration{{ID: "checkout", Transitions: []intent.FlowTransition{
+		{RelationshipID: "web-to-api", Sequence: 1, Direction: "source-to-destination"},
+		{RelationshipID: "a-to-b", Sequence: 1, Direction: "source-to-destination"},
+		{RelationshipID: "web-to-api", Sequence: 2, Direction: "source-to-destination"},
+		{RelationshipID: "web-to-api", Sequence: 2, Direction: "destination-to-source"},
+	}}}
+
+	res := deriveTrust(&trustInput{Model: model, Vocab: trust.NewVocabulary(nil, nil)}).trust
+
+	want := map[string]string{
+		"checkout/1/web-to-api":   "web-to-api",
+		"checkout/1/a-to-b":       "a-to-b",
+		"checkout/2/web-to-api:1": "web-to-api",
+		"checkout/2/web-to-api:2": "web-to-api",
+	}
+
+	for id, rel := range want {
+		c := crossingsOf(t, res, id)["zone"]
+		if c.Relationship != rel {
+			t.Errorf("%s relationship = %q, want %q", id, c.Relationship, rel)
+		}
+	}
+}
+
+func TestDeriveTrustEscapesColonInParallelRelationshipID(t *testing.T) {
+	model := trustModel()
+	model.Relationships = append(model.Relationships,
+		intent.RelationshipDeclaration{ID: "r", Kind: intent.RelConnects, Source: "web", Targets: []string{"api"}},
+		intent.RelationshipDeclaration{ID: "r:1", Kind: intent.RelConnects, Source: "ns-a", Targets: []string{"ns-b"}},
+	)
+	model.Flows = []intent.FlowDeclaration{{ID: "checkout", Transitions: []intent.FlowTransition{
+		{RelationshipID: "r", Sequence: 1, Direction: "source-to-destination"},
+		{RelationshipID: "r", Sequence: 1, Direction: "destination-to-source"},
+		{RelationshipID: "r:1", Sequence: 1, Direction: "source-to-destination"},
+	}}}
+
+	res := deriveTrust(&trustInput{Model: model, Vocab: trust.NewVocabulary(nil, nil)}).trust
+
+	want := map[string]string{
+		"checkout/1/r:1":   "r",
+		"checkout/1/r:2":   "r",
+		"checkout/1/r%3A1": "r:1",
+	}
+
+	for id, rel := range want {
+		c := crossingsOf(t, res, id)["zone"]
+		if c.Relationship != rel {
+			t.Errorf("%s relationship = %q, want %q", id, c.Relationship, rel)
+		}
+	}
+}
+
 // Sorted by flow, then dimension.
 func TestDeriveTrustSortsCrossingsByFlowThenDimension(t *testing.T) {
 	res := trustDefaultResult()
@@ -130,7 +184,7 @@ func TestDeriveTrustTakesRelationshipClassificationAndKeepsMissingUnknown(t *tes
 	model := trustModel()
 	model.Relationships[0].Trust = &trust.Declaration{Classification: "restricted"}
 
-	res := deriveTrust(&trustInput{Model: model, Vocab: trust.NewVocabulary(nil, []string{"restricted"})})
+	res := deriveTrust(&trustInput{Model: model, Vocab: trust.NewVocabulary(nil, []string{"restricted"})}).trust
 
 	if got := crossingsOf(t, res, "web-to-api")["zone"].Classification; got != "restricted" {
 		t.Errorf("classification = %q", got)
@@ -154,7 +208,7 @@ func TestDeriveTrustMergesBindingEntryValues(t *testing.T) {
 			// Two entries for one node that disagree leave the dimension undeclared.
 			{ID: "b3", ArchitectureRef: "web", Trust: &trust.Declaration{Dimensions: map[string]string{"zone": "dmz"}}},
 		},
-	})
+	}).trust
 
 	if got := crossingsOf(t, res, "a-to-b")["zone"]; got.State != trust.StateSame {
 		t.Errorf("a-to-b zone = %+v, want same", got)
@@ -187,7 +241,29 @@ func observedFlowsResult() *TrustResult {
 				},
 			},
 		},
-	})
+	}).trust
+}
+
+func assertExternalCrossing(t *testing.T, c *trust.Crossing) {
+	t.Helper()
+
+	if c.State != trust.StateUnknown || !c.ExternalDestination {
+		t.Fatalf("external crossing = %+v", c)
+	}
+
+	if c.Kind != trust.FlowObserved || c.Destination != "payments.example.com" {
+		t.Fatalf("external crossing = %+v", c)
+	}
+}
+
+func assertFlowCrossingsKind(t *testing.T, crossings []trust.Crossing, flow string, kind trust.FlowKind) {
+	t.Helper()
+
+	for i := range crossings {
+		if crossings[i].Flow == flow && crossings[i].Kind != kind {
+			t.Fatal("kind")
+		}
+	}
 }
 
 // Scenario: SEC-02 observed flow without trust context.
@@ -200,24 +276,14 @@ func TestDeriveTrustObservedFlowToExternalDestinationIsUnknown(t *testing.T) {
 	}
 
 	for _, c := range external {
-		if c.State != trust.StateUnknown || !c.ExternalDestination {
-			t.Fatalf("external crossing = %+v", c)
-		}
-
-		if c.Kind != trust.FlowObserved || c.Destination != "payments.example.com" {
-			t.Fatalf("external crossing = %+v", c)
-		}
+		assertExternalCrossing(t, &c)
 	}
 
 	if z := external["zone"]; z.From != "internet" || z.To != "unknown" {
 		t.Fatalf("zone = %+v", z)
 	}
 
-	for _, c := range res.Crossings {
-		if c.Flow == "observed:web->payments.example.com" && c.Kind != trust.FlowObserved {
-			t.Fatal("kind")
-		}
-	}
+	assertFlowCrossingsKind(t, res.Crossings, "observed:web->payments.example.com", trust.FlowObserved)
 }
 
 // Scenario: SEC-02 direction is kept: the undeclared reverse call is a separate crossing.

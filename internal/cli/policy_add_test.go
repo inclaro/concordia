@@ -1,6 +1,8 @@
 package cli_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -73,6 +75,25 @@ func TestPolicyAddVendorsAFileAndPinsIt(t *testing.T) {
 
 	pkExpectOK(t, runIn(t, dir, "policy", "verify"))
 	pkExpectStderr(t, runIn(t, dir, "policy", "add", "downloads/pack.yaml"), 2, "--force")
+}
+
+func TestPolicyAddVendorsUnderTheExplicitWorkspace(t *testing.T) {
+	t.Parallel()
+
+	dir := pkDir(t, pkWorkspaceBase, map[string]string{"downloads/pack.yaml": pkPackText})
+	cwd := t.TempDir()
+	res := runIn(t, cwd, "--workspace", filepath.Join(dir, "concordia.yaml"), "policy", "add", filepath.Join(dir, "downloads", "pack.yaml"))
+	pkExpectAdded(t, res, pkVendorRel)
+
+	if got := readFile(t, dir, pkVendorRel); got != pkPackText {
+		t.Errorf("the vendored file differs:\n%s", got)
+	}
+
+	if _, err := os.Stat(filepath.Join(cwd, pkVendorRel)); !os.IsNotExist(err) {
+		t.Errorf("vendored file in current directory: %v", err)
+	}
+
+	pkExpectOK(t, runIn(t, cwd, "--workspace", filepath.Join(dir, "concordia.yaml"), "policy", "verify"))
 }
 
 func TestPolicyAddIDOptionNamesTheVendoredFile(t *testing.T) {

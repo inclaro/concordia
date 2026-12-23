@@ -113,7 +113,7 @@ func checkVerdicts(ctl *policy.ControlPlan, external *ExternalEvaluation, result
 	checks := controlChecks{coverage: 1}
 
 	for _, checkID := range ctl.CheckIDs {
-		check := external.checkVerdict(checkID)
+		check := externalCheckVerdict(external, checkID)
 		checks.verdicts = append(checks.verdicts, check.Verdict)
 
 		switch check.Verdict {
@@ -135,14 +135,24 @@ func checkVerdicts(ctl *policy.ControlPlan, external *ExternalEvaluation, result
 	return checks
 }
 
+type controlsSummaryIn struct {
+	external        *ExternalEvaluation
+	enforcement     *EnforcementConfig
+	failOn          diag.Severity
+	unknownPolicy   policy.UnknownDisposition
+	unknownOverride policy.UnknownDisposition
+	controls        []policy.ControlPlan
+	rules           []RuleResult
+	findings        []Finding
+}
+
 // controlsAndSummary gives the control results and the summary of the run. A control that sets
 // `unknown-disposition: fail` fails the run for a check that has no definite result, as a rule does. Violations and
 // errors keep their exit codes: only a clean run becomes an unknown run.
-func (c *checker) controlsAndSummary(
-	controls []policy.ControlPlan, rules []RuleResult, findings []Finding, failOn diag.Severity, unknownPolicy policy.UnknownDisposition,
-) ([]ControlResult, RunSummary) {
-	results, failsOnUnknownCheck := controlResults(controls, rules, c.external, c.opts.Unknown)
-	summary := c.summarize(rules, findings, failOn, unknownPolicy)
+func controlsAndSummary(input *controlsSummaryIn) (resultControls []ControlResult, resultSummary RunSummary) {
+	results, failsOnUnknownCheck := controlResults(input.controls, input.rules, input.external, input.unknownOverride)
+	summary := Summarize(input.rules, input.findings, input.failOn, input.unknownPolicy)
+	summary.Rollback = input.enforcement.Rollback
 
 	if failsOnUnknownCheck && summary.ExitCode == diag.OK {
 		summary.ExitCode = diag.Unknown

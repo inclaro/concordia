@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 )
 
@@ -32,10 +33,17 @@ func OfBytes(data []byte) string {
 
 // OfFile gives the digest of a file as "sha256:<hex>". path is an OS path.
 func OfFile(path string) (string, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // the caller chooses the path: reading it is the function.
+	file, err := os.Open(path) //nolint:gosec // the caller chooses the path: reading it is the function.
 	if err != nil {
 		return "", fmt.Errorf("digest %s: %w", path, err)
 	}
 
-	return OfBytes(data), nil
+	defer func() { _ = file.Close() }()
+
+	sum := sha256.New()
+	if _, err := io.Copy(sum, file); err != nil {
+		return "", fmt.Errorf("digest %s: %w", path, err)
+	}
+
+	return Prefix + hex.EncodeToString(sum.Sum(nil)), nil
 }

@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"path/filepath"
 
 	"github.com/inclaro/concordia/internal/assessment"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/digest"
+	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/impact"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -67,6 +67,7 @@ type Verification struct {
 // that stops the run (a missing cosign), not a failed waiver.
 func VerifyApprovers(ctx context.Context, verifier assessment.Verifier, register string, waivers []Waiver) ([]Verification, error) {
 	out := make([]Verification, 0, len(waivers))
+	run := approverRun{verifier: verifier, register: register, parsed: make(map[string]parsedWaivers)}
 
 	for i := range waivers {
 		entry := &waivers[i]
@@ -74,7 +75,7 @@ func VerifyApprovers(ctx context.Context, verifier assessment.Verifier, register
 			continue
 		}
 
-		one, err := verifyApprover(ctx, verifier, register, entry)
+		one, err := run.verifyApprover(ctx, entry)
 		if err != nil {
 			return nil, err
 		}
@@ -85,34 +86,78 @@ func VerifyApprovers(ctx context.Context, verifier assessment.Verifier, register
 	return out, nil
 }
 
+type parsedWaivers struct {
+	err  error
+	list []Waiver
+}
+
+type approverRun struct {
+	verifier assessment.Verifier
+	parsed   map[string]parsedWaivers
+	register string
+}
+
+func (r *approverRun) parse(content []byte) ([]Waiver, error) {
+	key := digest.OfBytes(content)
+	if cached, ok := r.parsed[key]; ok {
+		return cached.list, cached.err
+	}
+
+	list, err := ParseWaivers(string(content), r.register)
+	r.parsed[key] = parsedWaivers{list: list, err: err}
+
+	return list, err
+}
+
+func (r *approverRun) anchored(content []byte, waiverID string, missing *bool) (assessment.Anchored, error) {
+	list, err := r.parse(content)
+	if err != nil {
+		return assessment.Anchored{}, err
+	}
+
+	return anchoredWaiver(list, waiverID, missing)
+}
+
 // verifyApprover verifies one scoped waiver.
-func verifyApprover(ctx context.Context, verifier assessment.Verifier, register string, entry *Waiver) (Verification, error) {
-	canonical, err := entry.CanonicalJSON()
-	if err != nil {
-		return Verification{}, err
-	}
-
-	sum, err := entry.Digest()
-	if err != nil {
-		return Verification{}, err
-	}
-
+func (r *approverRun) verifyApprover(ctx context.Context, entry *Waiver) (Verification, error) {
 	missing := false
-	rec := assessment.Record{
-		Kind: RecordKind, ID: entry.ID, Path: register, Digest: sum, Canonical: canonical,
-		Reviewer: assessment.Reviewer{Identity: entry.Approver.Identity, Authority: entry.Approver.Authority},
-		Role:     RoleOf(entry),
-		Bundle:   path.Join(path.Dir(register), signaturesDir, entry.ID+signatureSuffix),
-		ParseAt: func(content []byte) (assessment.Anchored, error) {
-			return anchoredWaiver(content, register, entry.ID, &missing)
-		},
+
+	rec, err := r.buildRecord(entry, &missing)
+	if err != nil {
+		return Verification{}, err
 	}
 
-	res, err := verifier.Verify(ctx, rec)
+	res, err := r.verifier.Verify(ctx, rec)
 	if err != nil {
 		return Verification{}, fmt.Errorf("verify the approver of waiver %s: %w", entry.ID, err)
 	}
 
+	return r.buildVerification(entry, &res, missing), nil
+}
+
+func (r *approverRun) buildRecord(entry *Waiver, missing *bool) (assessment.Record, error) {
+	canonical, err := entry.CanonicalJSON()
+	if err != nil {
+		return assessment.Record{}, err
+	}
+
+	sum, err := entry.Digest()
+	if err != nil {
+		return assessment.Record{}, err
+	}
+
+	return assessment.Record{
+		Kind: RecordKind, ID: entry.ID, Path: r.register, Digest: sum, Canonical: canonical,
+		Reviewer: assessment.Reviewer{Identity: entry.Approver.Identity, Authority: entry.Approver.Authority},
+		Role:     RoleOf(entry),
+		Bundle:   path.Join(path.Dir(r.register), signaturesDir, entry.ID+signatureSuffix),
+		ParseAt: func(content []byte) (assessment.Anchored, error) {
+			return r.anchored(content, entry.ID, missing)
+		},
+	}, nil
+}
+
+func (r *approverRun) buildVerification(entry *Waiver, res *assessment.VerifyResult, missing bool) Verification {
 	one := Verification{
 		WaiverID: entry.ID, Verified: res.Applied, Mechanism: res.Mechanism, Authority: res.Authority,
 		Signer: res.Signer, Reason: res.Reason, Detail: res.Detail,
@@ -120,12 +165,12 @@ func verifyApprover(ctx context.Context, verifier assessment.Verifier, register 
 
 	switch {
 	case res.Applied:
-		return one, nil
+		return one
 	case res.Unknown != nil:
 		one.Reason, one.Detail = res.Unknown.Reason, res.Unknown.Detail
 	case missing && res.Reason == assessment.DigestMismatch:
 		one.Reason = assessment.NotOnAnchor
-		one.Detail = fmt.Sprintf("waiver '%s' is not in %s at the trust anchor; merge it into the anchor first", entry.ID, register)
+		one.Detail = fmt.Sprintf("waiver '%s' is not in %s at the trust anchor; merge it into the anchor first", entry.ID, r.register)
 	}
 
 	if one.Authority == "" {
@@ -134,10 +179,10 @@ func verifyApprover(ctx context.Context, verifier assessment.Verifier, register 
 
 	d := diag.New(diag.EXC009, diag.Detail(fmt.Sprintf("%s: approver '%s' (authority '%s') is not verified: %s: %s",
 		entry.ID, entry.Approver.Identity, entry.Approver.Authority, one.Reason, one.Detail)),
-		diag.WithSource(diag.Source{URI: register}))
+		diag.WithSource(diag.Source{URI: r.register}))
 	one.Diagnostic = &d
 
-	return one, nil
+	return one
 }
 
 // RoleOf gives the authority role that the approver of the waiver needs: `governance` for a waiver of the
@@ -150,14 +195,9 @@ func RoleOf(w *Waiver) string {
 	return workspace.RoleException
 }
 
-// anchoredWaiver reads the copy of waiver waiverID from the register as it is at the trust anchor. missing is set when
-// the register there does not hold a scoped waiver with the waiverID.
-func anchoredWaiver(content []byte, register, waiverID string, missing *bool) (assessment.Anchored, error) {
-	list, err := ParseWaivers(string(content), register)
-	if err != nil {
-		return assessment.Anchored{}, err
-	}
-
+// anchoredWaiver finds waiverID in the parsed anchor register. missing is set when
+// the register does not hold a scoped waiver with waiverID.
+func anchoredWaiver(list []Waiver, waiverID string, missing *bool) (assessment.Anchored, error) {
 	for i := range list {
 		found := &list[i]
 		if found.ID != waiverID {
@@ -203,7 +243,15 @@ func ResolveEvidence(root string, entry *Waiver) ([]EvidenceResult, []diag.Diagn
 		state := EvidenceResolved
 		detail := ""
 
-		switch actual, err := digest.OfFile(filepath.Join(root, filepath.FromSlash(ref.Path))); {
+		abs, err := fsutil.Confine(root, ref.Path)
+
+		var actual string
+
+		if err == nil {
+			actual, err = digest.OfFile(abs)
+		}
+
+		switch {
 		case err != nil:
 			state, detail = EvidenceUnresolved, "the file cannot be read"
 		case actual != ref.SHA256:

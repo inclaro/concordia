@@ -17,6 +17,7 @@ import (
 	"github.com/inclaro/concordia/internal/impact"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/policy/packs"
 	"github.com/inclaro/concordia/internal/testutil"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -544,6 +545,99 @@ func TestACandidateEqualToTheAnchorHasNoRelaxation(t *testing.T) {
 
 	if !isAnchoredReviewInputs(&run.Inputs) {
 		t.Errorf("inputs = %+v", run.Inputs)
+	}
+}
+
+func TestGovernanceVendoredReviewPackOverrides(t *testing.T) {
+	t.Parallel()
+
+	text, ok := packs.Source("review-currency")
+	if !ok {
+		t.Fatal("review-currency pack is unavailable")
+	}
+
+	for _, tt := range []struct {
+		name string
+		use  string
+		want conformance.RuleVerdict
+	}{
+		{name: "vendor pack", use: "policies/vendor/review-currency@1.0.0.policy.yaml", want: conformance.VerdictViolation},
+		{name: "other directory", use: "policies/other/review-currency@1.0.0.policy.yaml", want: conformance.VerdictPass},
+		{name: "nested directory", use: "policies/vendor/nested/review-currency@1.0.0.policy.yaml", want: conformance.VerdictPass},
+		{name: "other prefix", use: "policies/vendor/other-review-currency@1.0.0.policy.yaml", want: conformance.VerdictPass},
+		{name: "other suffix", use: "policies/vendor/review-currency@1.0.0.yaml", want: conformance.VerdictPass},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			anchor := strings.Replace(reviewWorkspace(reviewKeys(true)), "builtin:review-currency",
+				tt.use+"\n      sha256: "+packSum(string(text)), 1)
+			candidate := strings.Replace(anchor, "    - use: "+tt.use+"\n",
+				"    - use: "+tt.use+"\n      rules:\n        REV-APR-001: {severity: warning}\n", 1)
+			s := newSetup(t, map[string]string{
+				"assessments/ASM-BILL/v1.yaml": reviewAssessment,
+				tt.use:                         string(text),
+			}, &setupOpts{ws: candidate, graph: buildGraph(graphOpts{noEdges: true})})
+			s.gitWithAnchor(anchor)
+
+			run := s.mustCheck(t, onlyReview)
+			if gov := reviewRuleOf(t, run, "REV-GOV-001"); gov.Verdict != tt.want {
+				t.Fatalf("REV-GOV-001 = %s, want %s; governance = %+v", gov.Verdict, tt.want, run.Governance)
+			}
+
+			if tt.want == conformance.VerdictViolation {
+				found := false
+				for _, finding := range run.Findings {
+					found = found || finding.RuleID == "REV-GOV-001"
+				}
+
+				if !found {
+					t.Error("vendored severity relaxation has no REV-GOV-001 finding")
+				}
+			}
+		})
+	}
+}
+
+func TestGovernanceEvidenceCoverageOverrides(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name     string
+		floor    string
+		evidence string
+		want     conformance.RuleVerdict
+	}{
+		{name: "files relaxes coverage", floor: "0.8", evidence: "coverage: {files: 0.0}", want: conformance.VerdictViolation},
+		{name: "minimum coverage takes precedence", floor: "0.85", evidence: "minimumCoverage: 0.9, coverage: {files: 0.8}", want: conformance.VerdictPass},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			check := "check: {minimumCoverage: " + tt.floor + ", unknown: fail, failOn: error}\n"
+			anchor := reviewWorkspace(reviewKeys(true) + check)
+			candidate := strings.Replace(anchor, reviewPolicyKey,
+				reviewPolicyKey+"      rules:\n        REV-APR-001:\n          evidence: {"+tt.evidence+"}\n", 1)
+			s := newSetup(t, map[string]string{"assessments/ASM-BILL/v1.yaml": reviewAssessment},
+				&setupOpts{ws: candidate, graph: buildGraph(graphOpts{noEdges: true})})
+			s.gitWithAnchor(anchor)
+
+			run := s.mustCheck(t, onlyReview)
+			if gov := reviewRuleOf(t, run, "REV-GOV-001"); gov.Verdict != tt.want {
+				t.Fatalf("REV-GOV-001 = %s, want %s; governance = %+v", gov.Verdict, tt.want, run.Governance)
+			}
+
+			if tt.want == conformance.VerdictViolation {
+				found := false
+				for _, finding := range run.Findings {
+					found = found || finding.RuleID == "REV-GOV-001"
+				}
+
+				if !found {
+					t.Error("coverage relaxation has no REV-GOV-001 finding")
+				}
+			}
+		})
 	}
 }
 

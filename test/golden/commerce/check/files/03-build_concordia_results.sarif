@@ -520,7 +520,7 @@
           },
           "relatedLocations": [
             {
-              "id": 0,
+              "id": 1,
               "physicalLocation": {
                 "artifactLocation": {
                   "uri": "services/fulfillment/src/notify.ts",

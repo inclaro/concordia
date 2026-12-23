@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"time"
 
 	"github.com/inclaro/concordia/internal/logger"
@@ -24,17 +23,23 @@ const (
 // more than once (`watch`) uses one CBM process. The command handler closes
 // the clients when it ends (see CloseClients).
 func DefaultClient(wsp *workspace.Workspace, app *Context) *observation.ProcessClient {
-	opts := observation.ProcessOptions{Executable: defaultCbmExecutable, Timeout: fallbackTimeout, IndexTimeout: fallbackTimeout}
-	if wsp != nil {
-		opts = observation.ProcessOptionsFrom(&wsp.Observation)
+	return defaultClientWithDiscover(wsp, app, observation.DiscoverRunningExecutable)
+}
+
+func defaultClientWithDiscover(wsp *workspace.Workspace, app *Context, discover func() (string, bool)) *observation.ProcessClient {
+	opts := defaultProcessOptions(wsp)
+	preferredExec := discoverPreferredExecutable(wsp, app, discover)
+
+	settings := clientSettings{
+		executable:   opts.Executable,
+		preferred:    preferredExec,
+		timeout:      opts.Timeout,
+		indexTimeout: opts.IndexTimeout,
+		retries:      opts.Retries,
 	}
 
-	settings := clientSettings{executable: opts.Executable, timeout: opts.Timeout, indexTimeout: opts.IndexTimeout, retries: opts.Retries}
-
-	for _, open := range app.clients {
-		if open.settings == settings {
-			return open.client
-		}
+	if existing := app.findOpenClient(settings); existing != nil {
+		return existing
 	}
 
 	opts.OnCall = func(tool string) {
@@ -42,14 +47,74 @@ func DefaultClient(wsp *workspace.Workspace, app *Context) *observation.ProcessC
 	}
 
 	client := observation.NewProcessClient(opts)
+	if preferredExec != "" {
+		client.SetPreferredExecutable(preferredExec)
+	}
+
 	app.clients = append(app.clients, openClient{settings: settings, client: client})
 
 	return client
 }
 
+func defaultProcessOptions(wsp *workspace.Workspace) observation.ProcessOptions {
+	if wsp != nil {
+		return observation.ProcessOptionsFrom(&wsp.Observation)
+	}
+
+	return observation.ProcessOptions{Executable: defaultCbmExecutable, Timeout: fallbackTimeout, IndexTimeout: fallbackTimeout}
+}
+
+func canDiscoverDaemon(wsp *workspace.Workspace, app *Context) bool {
+	if app.strictPin {
+		return false
+	}
+
+	if app.IO.Getenv("CI") != "" {
+		return false
+	}
+
+	if wsp == nil {
+		return true
+	}
+
+	if wsp.Observation.ExecutableExplicit {
+		return false
+	}
+
+	return !wsp.Observation.StrictPin
+}
+
+func discoverPreferredExecutable(wsp *workspace.Workspace, app *Context, discover func() (string, bool)) string {
+	if discover == nil {
+		return ""
+	}
+
+	if !canDiscoverDaemon(wsp, app) {
+		return ""
+	}
+
+	running, ok := discover()
+	if !ok {
+		return ""
+	}
+
+	return running
+}
+
+func (c *Context) findOpenClient(settings clientSettings) *observation.ProcessClient {
+	for _, open := range c.clients {
+		if open.settings == settings {
+			return open.client
+		}
+	}
+
+	return nil
+}
+
 // clientSettings are the settings that tell two CBM clients apart.
 type clientSettings struct {
 	executable   string
+	preferred    string
 	timeout      time.Duration
 	indexTimeout time.Duration
 	retries      int
@@ -59,31 +124,4 @@ type clientSettings struct {
 type openClient struct {
 	client   *observation.ProcessClient
 	settings clientSettings
-}
-
-// CloseClients ends the CBM process of each client that DefaultClient made
-// in this run. The command handler runs it when it ends.
-func (c *Context) CloseClients() {
-	for _, open := range c.clients {
-		_ = open.client.Close()
-	}
-
-	c.clients = nil
-}
-
-// NewClient makes the CBM client of this run: Deps.NewClient when a test sets
-// it, else DefaultClient. wsp may be nil only for `doctor`.
-func (c *Context) NewClient(wsp *workspace.Workspace) observation.Client { //nolint:ireturn // the Client port is the point: tests replace it.
-	if c.Deps.NewClient != nil {
-		return c.Deps.NewClient(wsp, c)
-	}
-
-	return DefaultClient(wsp, c)
-}
-
-// Connect makes the client and the provider of the workspace and checks the
-// CBM version. It gives CO-OBS-003 (executable missing) or CO-OBS-004 (version
-// not compatible) as an error. Version warnings go to the logger.
-func (c *Context) Connect(ctx context.Context, wsp *workspace.Workspace) (*observation.Connection, error) {
-	return observation.Connect(ctx, c.NewClient(wsp), c.Logger)
 }

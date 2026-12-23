@@ -8,37 +8,59 @@ import (
 // The `infrastructure` pack on the workspace of the deployment tests: `policy list` names it, and `policy verify` shows the
 // declaration of each rule, with `deployedIn`, `from-image`, and `passCompleteness` where the rule declares them.
 
-func TestPolicyListAndVerifyShowTheInfrastructurePack(t *testing.T) {
-	t.Parallel()
+var infraPackRuleIDs = []string{
+	"INFRA-PLC-001", "INFRA-PLC-002", "INFRA-TRC-001", "INFRA-TRC-002", "INFRA-TRC-003", "INFRA-TRC-004",
+}
 
-	d := &deployment{w: newDeploymentWorkspace(t, &deploymentSpec{})}
-	d.rec = d.w.rec
+func requireInfraPackList(t *testing.T, d *deployment) {
+	t.Helper()
 
 	list := d.cli(t, "policy", "list", "--rules")
 	if list.code != 0 {
 		t.Fatalf("policy list: exit %d, stderr %q", list.code, list.stderr)
 	}
 
-	for _, want := range []string{"builtin:infrastructure", "6 rules", "INFRA-PLC-001", "INFRA-PLC-002", "INFRA-TRC-001", "INFRA-TRC-002", "INFRA-TRC-003", "INFRA-TRC-004"} {
+	wants := append([]string{"builtin:infrastructure", "6 rules"}, infraPackRuleIDs...)
+	for _, want := range wants {
 		if !strings.Contains(list.stdout, want) {
 			t.Errorf("policy list lacks %q:\n%s", want, list.stdout)
 		}
 	}
+}
+
+func infraPackVerifyLines(stdout string) map[string]string {
+	lines := map[string]string{}
+
+	for line := range strings.SplitSeq(stdout, "\n") {
+		for _, id := range infraPackRuleIDs {
+			if strings.Contains(line, id) {
+				lines[id] = line
+			}
+		}
+	}
+
+	return lines
+}
+
+func requireInfraPackRuleParts(t *testing.T, id, line string, wants []string) {
+	t.Helper()
+
+	for _, want := range wants {
+		if !strings.Contains(line, want) {
+			t.Errorf("%s declaration %q lacks %q", id, line, want)
+		}
+	}
+}
+
+func requireInfraPackVerify(t *testing.T, d *deployment) {
+	t.Helper()
 
 	verify := d.cli(t, "policy", "verify")
 	if verify.code != 0 {
 		t.Fatalf("policy verify: exit %d, stdout %q, stderr %q", verify.code, verify.stdout, verify.stderr)
 	}
 
-	lines := map[string]string{}
-
-	for line := range strings.SplitSeq(verify.stdout, "\n") {
-		for _, id := range []string{"INFRA-PLC-001", "INFRA-PLC-002", "INFRA-TRC-001", "INFRA-TRC-002", "INFRA-TRC-003", "INFRA-TRC-004"} {
-			if strings.Contains(line, id) {
-				lines[id] = line
-			}
-		}
-	}
+	lines := infraPackVerifyLines(verify.stdout)
 
 	for id, wants := range map[string][]string{
 		"INFRA-PLC-001": {"required forAll", "placed-in", "deployedIn=true", "passCompleteness=any"},
@@ -55,14 +77,20 @@ func TestPolicyListAndVerifyShowTheInfrastructurePack(t *testing.T) {
 			continue
 		}
 
-		for _, want := range wants {
-			if !strings.Contains(line, want) {
-				t.Errorf("%s declaration %q lacks %q", id, line, want)
-			}
-		}
+		requireInfraPackRuleParts(t, id, line, wants)
 	}
 
 	if strings.Contains(lines["INFRA-TRC-004"], "passCompleteness") || strings.Contains(lines["INFRA-PLC-002"], "passCompleteness") {
 		t.Errorf("a rule without passCompleteness shows it: %q, %q", lines["INFRA-TRC-004"], lines["INFRA-PLC-002"])
 	}
+}
+
+func TestPolicyListAndVerifyShowTheInfrastructurePack(t *testing.T) {
+	t.Parallel()
+
+	d := &deployment{w: newDeploymentWorkspace(t, &deploymentSpec{})}
+	d.rec = d.w.rec
+
+	requireInfraPackList(t, d)
+	requireInfraPackVerify(t, d)
 }

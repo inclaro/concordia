@@ -996,7 +996,7 @@
       "enforcement": "mandatory",
       "evidencePath": [],
       "expected": "the diagram shows the elements and relationships of the declared and observed architecture",
-      "fingerprint": "sha256:ced38bfe0389bd5c031baa3cdf8fd28ebc5a752c4f56efff58ae71b8ea8233da",
+      "fingerprint": "sha256:1ef0b1533b1acffd711a1c25e979473f8a4cc74819b50672837b44c2ea6f7bcd",
       "kind": "view-drift",
       "location": {
         "path": "docs/context.png"
@@ -1038,7 +1038,7 @@
       "enforcement": "mandatory",
       "evidencePath": [],
       "expected": "the source docs/drafts/context.md is in revision 073fb910369f4b4822b7ebbd65ae2448e01105b4 and names the view",
-      "fingerprint": "sha256:e8dd617896fe45a779aa634e359044dca6c8602d2588804a840b3f9c1a36f349",
+      "fingerprint": "sha256:0da7338d45d216c15d0a7becec754171f666df788aa69b685e767660f871857e",
       "kind": "view-absent",
       "location": {
         "path": "docs/drafts/context.md"
@@ -1340,7 +1340,7 @@
     "exitCode": 1,
     "expiredWaiver": 0,
     "failOn": "error",
-    "resultDigest": "sha256:c9f3225bd49d995fb2f03409fe8a56fb8c079afb08f3595052edab5039c1849f",
+    "resultDigest": "sha256:9076bf3a559954b106901e6fdbe44bd2ab1d4339ec4e8a673106f00c6ffbf776",
     "rules": {
       "error": 0,
       "notApplicable": 0,

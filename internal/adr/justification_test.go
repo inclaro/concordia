@@ -148,7 +148,8 @@ func TestJustificationResultsAreSortedByRuleRef(t *testing.T) {
 	t.Parallel()
 
 	class := adr.Classifier{Plans: []policy.RulePlan{
-		plan("CORE-DB-001", "core", policy.SeverityError, policy.UnknownFail), plan("CORE-API-002", "core", policy.SeverityError, policy.UnknownFail),
+		plan(planSpec{rule: "CORE-DB-001", pack: "core", severity: policy.SeverityError, onUnknown: policy.UnknownFail}),
+		plan(planSpec{rule: "CORE-API-002", pack: "core", severity: policy.SeverityError, onUnknown: policy.UnknownFail}),
 	}, FailOn: "error"}
 
 	res := justify([]*adr.Decision{newDecision("ADR-1", enforcedBy(coreRule, "CORE-API-002@core/1.0.0"))}, class)

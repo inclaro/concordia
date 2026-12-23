@@ -423,34 +423,47 @@ func TestADRPipelineA13HistoryFindings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			live := (&adrScenario{Register: tc.register}).run(t)
-
-			history := findingsOf(live, "GOV-ADR-005")
-			if len(history) == 0 {
-				t.Fatalf("no history finding: verdicts %v findings %+v", verdictsOf(live), live.Findings)
-			}
-
-			if live.Summary.ExitCode != 1 {
-				t.Errorf("live finding: exit code = %d, want 1", live.Summary.ExitCode)
-			}
-
-			for i := range history {
-				adrRequireHistoryFinding(t, &tc, &history[i])
-			}
-
-			if v := verdictsOf(live)["GOV-ADR-002"]; v != conformance.VerdictUnknown {
-				t.Errorf("GOV-ADR-002 = %q, want unknown", v)
-			}
-
-			for _, id := range tc.ambiguous {
-				entry := decisionOf(t, live, id)
-				if entry.Applicability.State != string(adr.ApplicabilityAmbiguous) {
-					t.Errorf("%s applicability = %+v, want ambiguous", id, entry.Applicability)
-				}
-			}
-
-			adrRequireWaivedHistoryExit(t, &tc, live)
+			adrCheckHistoryCase(t, &tc)
 		})
+	}
+}
+
+// adrCheckHistoryCase verifies live findings, ambiguous applicability, and waived exit code for one history case.
+func adrCheckHistoryCase(t *testing.T, tc *adrHistoryCase) {
+	t.Helper()
+
+	live := (&adrScenario{Register: tc.register}).run(t)
+
+	history := findingsOf(live, "GOV-ADR-005")
+	if len(history) == 0 {
+		t.Fatalf("no history finding: verdicts %v findings %+v", verdictsOf(live), live.Findings)
+	}
+
+	if live.Summary.ExitCode != 1 {
+		t.Errorf("live finding: exit code = %d, want 1", live.Summary.ExitCode)
+	}
+
+	for i := range history {
+		adrRequireHistoryFinding(t, tc, &history[i])
+	}
+
+	if v := verdictsOf(live)["GOV-ADR-002"]; v != conformance.VerdictUnknown {
+		t.Errorf("GOV-ADR-002 = %q, want unknown", v)
+	}
+
+	adrRequireAmbiguousDecisions(t, live, tc.ambiguous)
+	adrRequireWaivedHistoryExit(t, tc, live)
+}
+
+// adrRequireAmbiguousDecisions checks that each named decision has ambiguous applicability.
+func adrRequireAmbiguousDecisions(t *testing.T, run *conformance.Run, ids []string) {
+	t.Helper()
+
+	for _, id := range ids {
+		entry := decisionOf(t, run, id)
+		if entry.Applicability.State != string(adr.ApplicabilityAmbiguous) {
+			t.Errorf("%s applicability = %+v, want ambiguous", id, entry.Applicability)
+		}
 	}
 }
 
@@ -551,13 +564,9 @@ func adrIsIndexOnlyFinding(f *conformance.Finding) bool {
 	return f.Kind == conformance.FindingKind("adr-index-only") && f.NextAction == adr.NextActionSupplyEvidence
 }
 
-// coreResultsOf is the canonical text of every result and finding of the `core` pack, without the governance rules.
-func coreResultsOf(t *testing.T, run *conformance.Run) string {
-	t.Helper()
-
-	core := map[string]bool{}
-
-	var results []any
+// adrCoreRuleResults collects the rule IDs and results belonging to the core pack.
+func adrCoreRuleResults(run *conformance.Run) (core map[string]bool, results []any) {
+	core = map[string]bool{}
 
 	for i := range run.Rules {
 		if run.Rules[i].Policy.ID == "core" {
@@ -567,6 +576,14 @@ func coreResultsOf(t *testing.T, run *conformance.Run) string {
 		}
 	}
 
+	return core, results
+}
+
+// coreResultsOf is the canonical text of every result and finding of the `core` pack, without the governance rules.
+func coreResultsOf(t *testing.T, run *conformance.Run) string {
+	t.Helper()
+
+	core, results := adrCoreRuleResults(run)
 	if len(results) == 0 {
 		t.Fatal("the run has no core rule result")
 	}

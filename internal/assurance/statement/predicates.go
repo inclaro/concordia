@@ -46,7 +46,7 @@ type Time struct{ time.Time }
 func (t *Time) UnmarshalJSON(data []byte) error {
 	var text *string
 	if err := json.Unmarshal(data, &text); err != nil {
-		return err //nolint:wrapcheck // the decoder gives the position.
+		return err
 	}
 
 	if text == nil || strings.TrimSpace(*text) == "" {
@@ -57,7 +57,7 @@ func (t *Time) UnmarshalJSON(data []byte) error {
 
 	parsed, err := time.Parse(time.RFC3339Nano, *text)
 	if err != nil {
-		return err //nolint:wrapcheck // the message names the text.
+		return err
 	}
 
 	t.Time = parsed
@@ -237,11 +237,19 @@ func placementMissing(fields Fields, required []string, digest string) []string 
 		out = append(out, "cluster")
 	}
 
-	if fields.Has(fieldDigest) && !ValidDigest(digest) && !slices.Contains(out, fieldDigest) {
+	if hasInvalidDigest(fields, out, digest) {
 		out = append(out, fieldDigest)
 	}
 
 	return out
+}
+
+func hasInvalidDigest(fields Fields, missing []string, digest string) bool {
+	if !fields.Has(fieldDigest) || ValidDigest(digest) {
+		return false
+	}
+
+	return !slices.Contains(missing, fieldDigest)
 }
 
 // Measurement is a `measurement/v1` predicate (spec quality-evaluation, "Measurements have a validated contract").

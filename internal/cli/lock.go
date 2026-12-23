@@ -13,6 +13,7 @@ import (
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/fetch"
 	"github.com/inclaro/concordia/internal/intent"
+	"github.com/inclaro/concordia/internal/lockimpact"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/remote"
 	"github.com/inclaro/concordia/internal/workspace"
@@ -58,7 +59,7 @@ type lockTarget struct {
 func (t lockTarget) readLock() (*workspace.Lockfile, error) {
 	lock, _, err := workspace.ReadLock(t.path)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	return lock, nil
@@ -81,15 +82,13 @@ func selectLockResources(lock *workspace.Lockfile, uris []string) ([]*workspace.
 
 	for i := range lock.Resources {
 		res := &lock.Resources[i]
-		if strings.HasPrefix(res.Path, remote.CacheDir) && (len(uris) == 0 || slices.Contains(uris, res.URI)) {
+		if matchesLockResource(res, uris) {
 			selected = append(selected, res)
 		}
 	}
 
-	for _, u := range uris {
-		if !slices.ContainsFunc(selected, func(res *workspace.LockResource) bool { return res.URI == u }) {
-			return nil, diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("--uri %s is not a remote resource of the lockfile", workspace.SanitizeURI(u))))
-		}
+	if err := ensureSelectedURIs(selected, uris); err != nil {
+		return nil, err
 	}
 
 	slices.SortFunc(selected, func(a, b *workspace.LockResource) int { return canonjson.CompareUTF16(a.URI, b.URI) })
@@ -97,39 +96,70 @@ func selectLockResources(lock *workspace.Lockfile, uris []string) ([]*workspace.
 	return selected, nil
 }
 
-func lockUpdate(ctx context.Context, app *Context, uris []string) error {
+func matchesLockResource(res *workspace.LockResource, uris []string) bool {
+	if !strings.HasPrefix(res.Path, remote.CacheDir) {
+		return false
+	}
+
+	return len(uris) == 0 || slices.Contains(uris, res.URI)
+}
+
+func ensureSelectedURIs(selected []*workspace.LockResource, uris []string) error {
+	for _, uri := range uris {
+		if !slices.ContainsFunc(selected, func(res *workspace.LockResource) bool { return res.URI == uri }) {
+			return diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("--uri %s is not a remote resource of the lockfile", workspace.SanitizeURI(uri))))
+		}
+	}
+
+	return nil
+}
+
+func loadLockForUpdate(app *Context) (lockTarget, *workspace.Lockfile, error) {
 	if app.Opts.Offline {
-		return diag.Fail(diag.WRK010, diag.Detail("lock update needs network access; --offline is set"))
+		return lockTarget{}, nil, diag.Fail(diag.WRK010, diag.Detail("lock update needs network access; --offline is set"))
 	}
 
 	wsp, err := app.LoadWorkspace()
 	if err != nil {
-		return err
+		return lockTarget{}, nil, err
 	}
 
 	target := lockTarget{wsp: wsp, path: workspace.LockPathFor(wsp.Root)}
 
 	lock, found, err := workspace.ReadLock(target.path)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return lockTarget{}, nil, err
 	}
 
 	if !found {
-		return diag.Fail(diag.WRK010, diag.Detail("no lockfile; run concordia check first"))
+		return lockTarget{}, nil, diag.Fail(diag.WRK010, diag.Detail("no lockfile; run concordia check first"))
+	}
+
+	return target, lock, nil
+}
+
+func sanitizeURIs(uris []string) {
+	for i, uri := range uris {
+		uris[i] = workspace.SanitizeURI(uri)
+	}
+}
+
+func lockUpdate(ctx context.Context, app *Context, uris []string) error {
+	target, lock, err := loadLockForUpdate(app)
+	if err != nil {
+		return err
 	}
 
 	before := cloneLockResolved(lock)
 
-	for i, u := range uris {
-		uris[i] = workspace.SanitizeURI(u)
-	}
+	sanitizeURIs(uris)
 
 	selected, err := selectLockResources(lock, uris)
 	if err != nil {
 		return err
 	}
 
-	if err := refreshResources(ctx, app, wsp.Root, selected); err != nil {
+	if err := refreshResources(ctx, app, target.wsp.Root, selected); err != nil {
 		return err
 	}
 
@@ -211,7 +241,7 @@ func repinToolchain(ctx context.Context, app *Context, target lockTarget, before
 		}
 	}
 
-	if len(toolchainChanges(before, &lock.Resolved)) == 0 {
+	if len(lockimpact.ToolchainChanges(before, &lock.Resolved)) == 0 {
 		return nil
 	}
 
@@ -219,7 +249,7 @@ func repinToolchain(ctx context.Context, app *Context, target lockTarget, before
 		return err
 	}
 
-	return writeUpgradeImpact(ctx, app, target.wsp, before, &lock.Resolved)
+	return writeUpgradeImpact(ctx, app, target.wsp, lockimpact.New(before, &lock.Resolved))
 }
 
 // repinRenderers pins the renderers (helm, kustomize) that a declared rendering source uses: version and digest of the
@@ -273,7 +303,7 @@ func pinRenderer(ctx context.Context, app *Context, lock *workspace.Lockfile, to
 
 	found, err := renderer.Probe(ctx, tool, app.IO.Getenv)
 	if err != nil {
-		return false, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return false, err
 	}
 
 	pin := found.Pin.Pin()
@@ -281,7 +311,7 @@ func pinRenderer(ctx context.Context, app *Context, lock *workspace.Lockfile, to
 	switch {
 	case before == nil:
 		app.Out(fmt.Sprintf("pinned %s %s %s\n", tool, pin.Version, firstHex(pin.SHA256)))
-	case *before == pin:
+	case before.SameBuild(pin):
 		app.Out(fmt.Sprintf("unchanged %s %s\n", tool, pin.Version))
 
 		return false, nil
@@ -303,7 +333,7 @@ func repinCalmSchema(ctx context.Context, app *Context, target lockTarget) error
 
 	local, _, err := remote.ResolvePath(ctx, app.remoteResolver(wsp), wsp.Architecture.Source)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	archPath := local
@@ -311,9 +341,9 @@ func repinCalmSchema(ctx context.Context, app *Context, target lockTarget) error
 		archPath = wsp.ResolveInRoot(local)
 	}
 
-	version, err := intent.ReadSchemaVersion(archPath, wsp.Architecture.Source)
+	version, err := intent.ReadSchemaVersion(wsp.Root, archPath, wsp.Architecture.Source)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	// ResolvePath can add a remote architecture to the lock file: read it again.

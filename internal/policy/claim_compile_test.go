@@ -11,13 +11,27 @@ func claimRule(body string) string {
 	return rule("    require:\n      claim:\n" + body)
 }
 
+type claimCase struct {
+	name, body, id, environment string
+}
+
+func assertClaimPlan(t *testing.T, plan *policy.RulePlan, want claimCase) {
+	t.Helper()
+
+	assertAdvisoryFamily(t, plan, policy.FamilyAssuranceClaim)
+	assertNoEdgeFindings(t, plan)
+	assertEmptyScope(t, plan)
+
+	if got := plan.Predicate.AssuranceClaim; got.ID != want.id || got.Environment != want.environment {
+		t.Errorf("claim = %+v", got)
+	}
+}
+
 func TestCompilesAClaimRequirement(t *testing.T) {
 	t.Parallel()
 
 	// The registry is read at evaluation time, so a claim that is not registered compiles like one that is.
-	for _, tc := range []struct {
-		name, body, id, environment string
-	}{
+	for _, tc := range []claimCase{
 		{"registered claim", "        id: exact-lineage\n", "exact-lineage", ""},
 		{"claim with an environment", "        id: complete-resource-set\n        environment: production\n", "complete-resource-set", "production"},
 		{"claim that no registry lists", "        id: slsa-build-level-3\n", "slsa-build-level-3", ""},
@@ -28,22 +42,8 @@ func TestCompilesAClaimRequirement(t *testing.T) {
 			res := compileOne(t, pack(claimRule(tc.body)))
 			wantCodes(t, &res)
 
-			p := res.Plans[0]
-			if p.Predicate.Family != policy.FamilyAssuranceClaim || p.Predicate.Maturity != policy.MaturityAdvisory {
-				t.Fatalf("predicate = %+v", p.Predicate)
-			}
-
-			if got := p.Predicate.AssuranceClaim; got.ID != tc.id || got.Environment != tc.environment {
-				t.Errorf("claim = %+v", got)
-			}
-
-			if len(p.Subjects) != 0 || len(p.Targets) != 0 {
-				t.Errorf("subjects %v targets %v", p.Subjects, p.Targets)
-			}
-
-			if p.Predicate.Family.EdgeFindings() {
-				t.Error("an assurance-claim rule must not be reducible to changed code")
-			}
+			plan := requireSinglePlan(t, &res)
+			assertClaimPlan(t, &plan, tc)
 		})
 	}
 }

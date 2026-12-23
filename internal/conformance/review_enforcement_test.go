@@ -10,19 +10,20 @@ import (
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
 // reviewRule is a rule of the review-currency pack with no mode of its own.
 func reviewRule(id string) policy.RulePlan {
-	return plan(policy.Predicate{Family: policy.FamilyAssessmentCurrency, AssessmentCurrency: "approval"}, func(p *policy.RulePlan) {
+	return testutil.PolicyRulePlan(policy.Predicate{Family: policy.FamilyAssessmentCurrency, AssessmentCurrency: "approval"}, func(p *policy.RulePlan) {
 		p.RuleID, p.Family, p.Pack = id, string(policy.FamilyAssessmentCurrency), policy.PackRef{ID: "review-currency", Version: "1.0.0"}
 		p.Traversal.EdgeKinds = nil
 	})
 }
 
 func reviewGuarantees(declared []string, authorities int, anchor bool) *conformance.EnforcementGuarantees {
-	g := guarantees(nil, declared, nil)
+	g := testutil.EnforcementGuarantees(nil, declared, nil)
 	g.Authorities, g.TrustAnchor = authorities, anchor
 
 	return g
@@ -76,7 +77,7 @@ func TestReviewRulesAreReportedInTheAssessmentCurrencyArea(t *testing.T) {
 func TestRollbackCoversReviewRules(t *testing.T) {
 	t.Parallel()
 
-	wsp := rollbackWorkspace()
+	wsp := testutil.RollbackWorkspace()
 	wsp.Check.Enforcement = mandatoryReviewEntries()
 
 	cfg, err := conformance.NewEnforcementConfig(wsp, time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC))
@@ -120,11 +121,20 @@ func TestMandatoryReviewRuleWithoutAuthorityOrAnchorGivesASM004(t *testing.T) {
 			t.Parallel()
 
 			failure := asDiagError(t, cfg.ValidateEnforcement(rules, reviewGuarantees(declared, tc.authorities, tc.anchor)), diag.ASM004)
-			if !strings.Contains(failure.Diagnostic.Message, "REV-APR-001") || !strings.Contains(failure.Diagnostic.Message, "production") ||
-				!strings.Contains(strings.Join(messagesOf(failure), "\n"), tc.want) {
-				t.Errorf("messages = %v", messagesOf(failure))
-			}
+			assertASM004Message(t, failure, tc.want)
 		})
+	}
+}
+
+func assertASM004Message(t *testing.T, failure *diag.Error, want string) {
+	t.Helper()
+
+	if !strings.Contains(failure.Diagnostic.Message, "REV-APR-001") || !strings.Contains(failure.Diagnostic.Message, "production") {
+		t.Errorf("messages = %v", messagesOf(failure))
+	}
+
+	if !strings.Contains(strings.Join(messagesOf(failure), "\n"), want) {
+		t.Errorf("messages = %v", messagesOf(failure))
 	}
 }
 
@@ -148,12 +158,12 @@ func TestMandatoryReviewRuleWithAnAbsentGuaranteeGivesPOL018(t *testing.T) {
 
 	// The workspace declares no environment: environment attribution is absent.
 	failure := asDiagError(t, cfg.ValidateEnforcement(rules, reviewGuarantees(nil, 1, true)), diag.POL018)
-	mentions(t, failure, "REV-APR-001", "environment attribution missing")
+	testutil.RequireDiagnosticMentions(t, failure, "REV-APR-001", "environment attribution missing")
 
 	// An entry for an environment that the workspace does not declare gives the same refusal.
 	cfg = conformance.EnforcementConfig{Entries: []workspace.EnforcementEntry{{Pack: "review-currency", Environment: "production", Mode: workspace.ModeMandatory}}}
 	failure = asDiagError(t, cfg.ValidateEnforcement(rules, reviewGuarantees([]string{"staging"}, 1, true)), diag.POL018)
-	mentions(t, failure, "REV-APR-001", "production", "environment attribution missing")
+	testutil.RequireDiagnosticMentions(t, failure, "REV-APR-001", "production", "environment attribution missing")
 }
 
 func TestMandatoryReviewRuleWithItsGuaranteesRuns(t *testing.T) {

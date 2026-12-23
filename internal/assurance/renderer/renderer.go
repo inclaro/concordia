@@ -8,21 +8,14 @@ package renderer
 
 import (
 	"context"
-	"errors"
 	"os/exec"
 	"regexp"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/inclaro/concordia/internal/diag"
-	"github.com/inclaro/concordia/internal/digest"
 	"github.com/inclaro/concordia/internal/procexec"
 	"github.com/inclaro/concordia/internal/workspace"
 )
-
-// versionTimeout bounds one `version` call.
-const versionTimeout = 30 * time.Second
 
 // versionPattern finds the semantic version in the output of `helm version --short` (`v4.3.1+gc0d08d0`) and of
 // `kustomize version` (`v5.8.3`, or `{Version:kustomize/v5.0.0 ...}` from older builds).
@@ -80,39 +73,25 @@ func Path(tool string, getenv func(string) string) (string, error) {
 // `sha256:<hex>` of the executable file. A tool that is missing, cannot run, or reports no version is a CO-PRV-003
 // error (exit 5).
 func Probe(ctx context.Context, tool string, getenv func(string) string) (Found, error) {
+	if err := ctx.Err(); err != nil {
+		return Found{}, err
+	}
+
 	path, err := Path(tool, getenv)
 	if err != nil {
 		return Found{}, err
 	}
 
-	args, _ := versionArgs(tool)
-
-	res, err := procexec.Run(ctx, path, args, procexec.Options{Timeout: versionTimeout})
-
-	var spawn *procexec.SpawnError
-
-	switch {
-	case errors.As(err, &spawn):
-		return Found{}, diag.Fail(diag.PRV003, diag.Detail(spawn.Error()))
-	case err != nil:
-		return Found{}, diag.Fail(diag.PRV003, diag.Detail(tool+" version failed: "+err.Error()))
-	case res.TimedOut:
-		return Found{}, diag.Fail(diag.PRV003, diag.Detail(tool+" version timed out after "+versionTimeout.String()))
-	case res.Code != 0:
-		return Found{}, diag.Fail(diag.PRV003, diag.Detail(tool+" version exited with code "+strconv.Itoa(res.Code)))
+	id, err := Identify(ctx, procexec.Run, tool, path)
+	if ctx.Err() != nil {
+		return Found{}, ctx.Err()
 	}
 
-	version, ok := ParseVersion(res.Stdout)
-	if !ok {
-		return Found{}, diag.Fail(diag.PRV003, diag.Detail("cannot read the version of "+tool+" from: "+strings.TrimSpace(res.Stdout)))
-	}
-
-	sum, err := digest.OfFile(path)
 	if err != nil {
-		return Found{}, diag.Fail(diag.PRV003, diag.Detail("cannot read "+path+": "+err.Error()))
+		return Found{}, diag.Fail(diag.PRV003, diag.Detail(tool+" version failed: "+err.Error()))
 	}
 
-	return Found{Path: path, Pin: workspace.RendererPin{Tool: tool, Version: version, SHA256: sum}}, nil
+	return Found{Path: path, Pin: workspace.RendererPin{Tool: tool, Version: id.Version, SHA256: id.SHA256}}, nil
 }
 
 // ParseVersion reads the version of the output of `helm version --short` or `kustomize version`, with a "v"

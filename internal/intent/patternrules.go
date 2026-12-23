@@ -67,12 +67,14 @@ func patternRules(pattern any) *findings {
 	doc := stripRefs(pattern)
 	results := newFindings(doc)
 	root := match{path: []string{}, value: doc}
+	ids := newValueSet(patternDeclaredIDs(root, keyNodes))
+	firstDecl := patternNodeDeclarations(root)
 
 	patternCheckTopLevel(results, root)
 	patternCheckValues(results, root)
-	patternCheckNodeReferences(results, root)
+	patternCheckNodeReferences(results, root, ids)
 	patternCheckBoolean(results, root)
-	patternCheckInterfaces(results, root)
+	patternCheckInterfaces(results, root, firstDecl)
 	patternCheckNodesReferenced(results, root)
 	patternCheckUniqueIDs(results, root)
 	patternCheckDecisionReferences(results, root)
@@ -195,34 +197,34 @@ func patternDeclaredID(declaration any) (any, bool) {
 }
 
 // patternNodeIDExists ports node-id-exists.ts.
-func patternNodeIDExists(results *findings, rule string, root, target match) {
+func patternNodeIDExists(results *findings, rule string, ids valueSet, target match) {
 	id, ok := target.value.(string)
 	if !ok || id == "" {
 		return
 	}
 
-	if newValueSet(patternDeclaredIDs(root, keyNodes)).has(id) {
+	if ids.has(id) {
 		return
 	}
 
 	results.add(rule, diag.INT014, target.path, fmt.Sprintf("'%s' does not refer to the unique-id of an existing node.", id))
 }
 
-func patternCheckNodeReferences(results *findings, root match) {
+func patternCheckNodeReferences(results *findings, root match, ids valueSet) {
 	types := patternRelationshipTypes(root)
 
-	patternCheckConnectsNodes(results, root)
-	patternCheckGroupNodes(results, root, types)
-	patternCheckRelationshipEnds(results, root, types)
+	patternCheckConnectsNodes(results, root, ids)
+	patternCheckGroupNodes(results, ids, types)
+	patternCheckRelationshipEnds(results, ids, types)
 }
 
 // patternCheckConnectsNodes ports connects-relationship-references-existing-nodes-in-pattern:
 // $..connects.source.node.
-func patternCheckConnectsNodes(results *findings, root match) {
+func patternCheckConnectsNodes(results *findings, root match, ids valueSet) {
 	for _, connects := range patternRecursive(root, "connects") {
 		for _, source := range props([]match{connects}, "source") {
 			for _, node := range props([]match{source}, "node") {
-				patternNodeIDExists(results, rulePatternConnectsNodes, root, node)
+				patternNodeIDExists(results, rulePatternConnectsNodes, ids, node)
 			}
 		}
 	}
@@ -231,7 +233,7 @@ func patternCheckConnectsNodes(results *findings, root match) {
 // patternCheckGroupNodes ports the two group rules:
 // group-relationship-references-existing-nodes-in-pattern: $..relationship-type..nodes[*]
 // group-relationship-with-const-nodes-...: $..relationship-type..nodes.const[*].
-func patternCheckGroupNodes(results *findings, root match, types []match) {
+func patternCheckGroupNodes(results *findings, ids valueSet, types []match) {
 	for _, relType := range types {
 		for _, candidate := range patternDescendantsOrSelf(relType) {
 			nodes, ok := prop(candidate, keyNodes)
@@ -240,12 +242,12 @@ func patternCheckGroupNodes(results *findings, root match, types []match) {
 			}
 
 			for _, node := range children(nodes) {
-				patternNodeIDExists(results, rulePatternGroupNodes, root, node)
+				patternNodeIDExists(results, rulePatternGroupNodes, ids, node)
 			}
 
 			for _, consts := range props([]match{nodes}, "const") {
 				for _, node := range children(consts) {
-					patternNodeIDExists(results, rulePatternGroupConstNodes, root, node)
+					patternNodeIDExists(results, rulePatternGroupConstNodes, ids, node)
 				}
 			}
 		}
@@ -254,12 +256,12 @@ func patternCheckGroupNodes(results *findings, root match, types []match) {
 
 // patternCheckRelationshipEnds ports relationship-references-existing-nodes-in-pattern:
 // $..relationship-type.*.*.
-func patternCheckRelationshipEnds(results *findings, root match, types []match) {
+func patternCheckRelationshipEnds(results *findings, ids valueSet, types []match) {
 	for _, relType := range types {
 		for _, item := range childrenOf(children(relType)) {
 			for _, field := range []string{"actor", "container"} {
 				target := lintTarget(item, field)
-				patternNodeIDExists(results, rulePatternRelationshipNodes, root, target)
+				patternNodeIDExists(results, rulePatternRelationshipNodes, ids, target)
 			}
 		}
 	}
@@ -275,7 +277,7 @@ func patternCheckBoolean(f *findings, root match) {
 	}
 }
 
-func patternCheckInterfaces(results *findings, root match) {
+func patternCheckInterfaces(results *findings, root match, firstDecl map[string]match) {
 	interfaceIDs := patternDefinedInterfaceIDs(root)
 
 	for _, relType := range patternRelationshipTypes(root) {
@@ -284,7 +286,7 @@ func patternCheckInterfaces(results *findings, root match) {
 		patternCheckInterfaceRefs(results, interfaceIDs, ends)
 
 		for _, end := range ends {
-			patternInterfaceOnNode(results, root, end)
+			patternInterfaceOnNode(results, firstDecl, end)
 		}
 	}
 }
@@ -311,13 +313,9 @@ func patternCheckInterfaceRefs(results *findings, interfaceIDs valueSet, ends []
 	}
 }
 
-// patternFindNodeDeclaration gives the first node declaration of the pattern
-// whose unique-id const is the same value as nodeID.
-func patternFindNodeDeclaration(root match, nodeID any) (match, bool) {
-	wanted, wantedOK := valueKey(nodeID)
-	if !wantedOK {
-		return match{}, false
-	}
+// patternNodeDeclarations indexes declarations in JSONPath order; the first wins.
+func patternNodeDeclarations(root match) map[string]match {
+	first := map[string]match{}
 
 	for _, site := range patternSites(keyNodes) {
 		for _, declaration := range selectPath(root, site...) {
@@ -326,17 +324,29 @@ func patternFindNodeDeclaration(root match, nodeID any) (match, bool) {
 				continue
 			}
 
-			if declared, declaredOK := valueKey(id); declaredOK && declared == wanted {
-				return declaration, true
+			key, ok := valueKey(id)
+			if _, exists := first[key]; ok && !exists {
+				first[key] = declaration
 			}
 		}
 	}
 
-	return match{}, false
+	return first
+}
+
+func patternFindNodeDeclaration(first map[string]match, nodeID any) (match, bool) {
+	key, ok := valueKey(nodeID)
+	if !ok {
+		return match{}, false
+	}
+
+	node, found := first[key]
+
+	return node, found
 }
 
 // patternInterfaceOnNode ports interface-id-exists-on-node.ts.
-func patternInterfaceOnNode(results *findings, root, end match) {
+func patternInterfaceOnNode(results *findings, firstDecl map[string]match, end match) {
 	input, ok := end.value.(obj)
 	if !ok || !truthy(input["interfaces"]) {
 		return
@@ -348,7 +358,7 @@ func patternInterfaceOnNode(results *findings, root, end match) {
 		return
 	}
 
-	if node, found := patternFindNodeDeclaration(root, input["node"]); found {
+	if node, found := patternFindNodeDeclaration(firstDecl, input["node"]); found {
 		patternCheckNodeInterfaces(results, end, input, node)
 	}
 }
@@ -514,8 +524,10 @@ func patternCheckUniqueIDs(results *findings, root match) {
 
 	seen := valueSet{}
 
-	detectDuplicates(results, rulePatternUniqueIDs, diag.INT014, nodeIDs, seen)
-	detectDuplicates(results, rulePatternUniqueIDs, diag.INT014, relationshipIDs, seen)
+	patternDup := duplicateRule{rule: rulePatternUniqueIDs, code: diag.INT014}
+
+	results.detectDuplicates(patternDup, nodeIDs, seen)
+	results.detectDuplicates(patternDup, relationshipIDs, seen)
 
 	for _, group := range patternGroupMatches(interfaceIDs, patternExclusiveGroup) {
 		patternCheckExclusiveGroup(results, group, seen)
@@ -540,10 +552,12 @@ func patternInterfaceIDMatches(root match) []match {
 func patternCheckExclusiveGroup(results *findings, group []match, seen valueSet) {
 	choices, fixed := patternSplitAlternatives(group)
 
-	detectDuplicates(results, rulePatternUniqueIDs, diag.INT014, fixed, seen)
+	patternDup := duplicateRule{rule: rulePatternUniqueIDs, code: diag.INT014}
+
+	results.detectDuplicates(patternDup, fixed, seen)
 
 	for _, choice := range patternGroupMatches(choices, patternContainingDeclaration) {
-		detectDuplicates(results, rulePatternUniqueIDs, diag.INT014, choice, maps.Clone(seen))
+		results.detectDuplicates(patternDup, choice, maps.Clone(seen))
 	}
 
 	for _, m := range choices {

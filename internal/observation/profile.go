@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -282,7 +283,7 @@ func (p *CapabilityProfile) validate() error {
 
 		seen[family.Family] = true
 
-		if err := family.validate(p.ID); err != nil {
+		if err := family.validate(p); err != nil {
 			return err
 		}
 	}
@@ -290,38 +291,74 @@ func (p *CapabilityProfile) validate() error {
 	return nil
 }
 
-func (f *FamilySupport) validate(profileID string) error {
+func (f *FamilySupport) validate(profile *CapabilityProfile) error {
+	if err := f.validateLevel(profile); err != nil {
+		return err
+	}
+
+	if err := f.validateMaturity(profile); err != nil {
+		return err
+	}
+
+	if err := f.validateNativeEdges(profile); err != nil {
+		return err
+	}
+
+	return f.validateLists(profile)
+}
+
+func (f *FamilySupport) validateLevel(profile *CapabilityProfile) error {
 	switch f.Level {
 	case SupportSupported, SupportPartial, SupportUnsupported:
+		return nil
 	default:
-		return fmt.Errorf("profile %s: family %s: level %q is not supported, partial, or unsupported", profileID, f.Family, f.Level)
+		return fmt.Errorf("profile %s: family %s: level %q is not supported, partial, or unsupported", profile.ID, f.Family, f.Level)
 	}
+}
 
+func (f *FamilySupport) validateMaturity(profile *CapabilityProfile) error {
 	switch f.Maturity {
-	case MaturityAdvisory, MaturityStable:
+	case MaturityAdvisory:
+		return nil
+	case MaturityStable:
+		if len(f.Fixtures) == 0 {
+			return fmt.Errorf("profile %s: family %s is stable and names no fixture", profile.ID, f.Family)
+		}
+
+		return nil
 	default:
-		return fmt.Errorf("profile %s: family %s: maturity %q is not advisory or stable", profileID, f.Family, f.Maturity)
+		return fmt.Errorf("profile %s: family %s: maturity %q is not advisory or stable", profile.ID, f.Family, f.Maturity)
 	}
+}
 
-	if f.Maturity == MaturityStable && len(f.Fixtures) == 0 {
-		return fmt.Errorf("profile %s: family %s is stable and names no fixture", profileID, f.Family)
-	}
-
+func (f *FamilySupport) validateNativeEdges(profile *CapabilityProfile) error {
 	for _, edge := range f.NativeEdges {
 		if strings.TrimSpace(edge.Type) == "" {
-			return fmt.Errorf("profile %s: family %s: a native edge has no type", profileID, f.Family)
-		}
-	}
-
-	for _, list := range [][]string{f.LossModes, f.RequiredProperties, f.Fixtures} {
-		for _, item := range list {
-			if strings.TrimSpace(item) == "" {
-				return fmt.Errorf("profile %s: family %s: an empty list item", profileID, f.Family)
-			}
+			return fmt.Errorf("profile %s: family %s: a native edge has no type", profile.ID, f.Family)
 		}
 	}
 
 	return nil
+}
+
+func (f *FamilySupport) validateLists(profile *CapabilityProfile) error {
+	for _, list := range [][]string{f.LossModes, f.RequiredProperties, f.Fixtures} {
+		if hasBlankEntry(list) {
+			return fmt.Errorf("profile %s: family %s: an empty list item", profile.ID, f.Family)
+		}
+	}
+
+	return nil
+}
+
+func hasBlankEntry(items []string) bool {
+	for _, item := range items {
+		if strings.TrimSpace(item) == "" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // CheckFixtures checks that every fixture of every `stable` family exists in
@@ -329,19 +366,10 @@ func (f *FamilySupport) validate(profileID string) error {
 // families may name fixtures that do not exist yet. The error names each
 // missing fixture.
 func (p *CapabilityProfile) CheckFixtures(recordings fs.FS) error {
-	var missing []string
+	missing := make([]string, 0, len(p.Families))
 
 	for i := range p.Families {
-		family := &p.Families[i]
-		if family.Maturity != MaturityStable {
-			continue
-		}
-
-		for _, name := range family.Fixtures {
-			if info, err := fs.Stat(recordings, name); err != nil || info.IsDir() {
-				missing = append(missing, fmt.Sprintf("%s (family %s)", name, family.Family))
-			}
-		}
+		missing = append(missing, p.Families[i].missingFixtures(recordings)...)
 	}
 
 	if len(missing) > 0 {
@@ -349,6 +377,32 @@ func (p *CapabilityProfile) CheckFixtures(recordings fs.FS) error {
 	}
 
 	return nil
+}
+
+func (f *FamilySupport) missingFixtures(recordings fs.FS) []string {
+	if f.Maturity != MaturityStable {
+		return nil
+	}
+
+	missing := make([]string, 0, len(f.Fixtures))
+
+	for _, name := range f.Fixtures {
+		if info, err := fs.Stat(recordings, name); err != nil || info.IsDir() {
+			missing = append(missing, fmt.Sprintf("%s (family %s)", name, f.Family))
+		}
+	}
+
+	return missing
+}
+
+type profileLoader struct {
+	fsys fs.FS
+	dir  string
+}
+
+type loadedProfile struct {
+	profile *CapabilityProfile
+	path    string
 }
 
 // LoadProfiles reads every `*.profile.yaml` file of dir in fsys, in file name
@@ -360,39 +414,64 @@ func LoadProfiles(fsys fs.FS, dir string) ([]*CapabilityProfile, error) {
 		return nil, fmt.Errorf("read profiles: %w", err)
 	}
 
+	loader := &profileLoader{fsys: fsys, dir: dir}
+
 	var out []*CapabilityProfile
 
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), profileSuffix) {
+		loaded, ok, err := loader.loadEntry(entry)
+		if err != nil {
+			return nil, err
+		}
+
+		if !ok {
 			continue
 		}
 
-		name := path.Join(dir, entry.Name())
-
-		data, err := fs.ReadFile(fsys, name)
-		if err != nil {
-			return nil, fmt.Errorf("read profile %s: %w", name, err)
+		if err := checkProfileConflict(out, loaded); err != nil {
+			return nil, err
 		}
 
-		profile, err := ParseProfile(data)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-
-		for _, other := range out {
-			if other.ID == profile.ID {
-				return nil, fmt.Errorf("%s: profile id %s is already used by another file", name, profile.ID)
-			}
-
-			if other.Provider == profile.Provider && other.Build == profile.Build {
-				return nil, fmt.Errorf("%s: another profile pins %s %s with adapter schema %s", name, profile.Provider, profile.Build.Version, profile.Build.AdapterSchema)
-			}
-		}
-
-		out = append(out, profile)
+		out = append(out, loaded.profile)
 	}
 
 	return out, nil
+}
+
+func (l *profileLoader) loadEntry(entry fs.DirEntry) (*loadedProfile, bool, error) {
+	if entry.IsDir() || !strings.HasSuffix(entry.Name(), profileSuffix) {
+		return nil, false, nil
+	}
+
+	fullPath := path.Join(l.dir, entry.Name())
+
+	data, err := fs.ReadFile(l.fsys, fullPath)
+	if err != nil {
+		return nil, false, fmt.Errorf("read profile %s: %w", fullPath, err)
+	}
+
+	profile, err := ParseProfile(data)
+	if err != nil {
+		return nil, false, fmt.Errorf("%s: %w", fullPath, err)
+	}
+
+	return &loadedProfile{profile: profile, path: fullPath}, true, nil
+}
+
+func checkProfileConflict(existing []*CapabilityProfile, loaded *loadedProfile) error {
+	profile := loaded.profile
+
+	for _, other := range existing {
+		if other.ID == profile.ID {
+			return fmt.Errorf("%s: profile id %s is already used by another file", loaded.path, profile.ID)
+		}
+
+		if other.Provider == profile.Provider && other.Build == profile.Build {
+			return fmt.Errorf("%s: another profile pins %s %s with adapter schema %s", loaded.path, profile.Provider, profile.Build.Version, profile.Build.AdapterSchema)
+		}
+	}
+
+	return nil
 }
 
 // FindProfile gives the profile of profiles that is pinned to exactly this
@@ -429,4 +508,142 @@ func ProfileFor(version, adapterSchema string) (*CapabilityProfile, bool) {
 	}
 
 	return FindProfile(profiles, version, adapterSchema)
+}
+
+// CompatibleProfileFor gives the highest shipped floor profile compatible with
+// a newer 0.12.x provider build (patch >= 1) for adapterSchema. Exact matches
+// are preferred; 0.12.0 and other minor versions return false so their existing
+// no-profile / degraded semantics stay intact.
+func CompatibleProfileFor(version, adapterSchema string) (*CapabilityProfile, bool) {
+	profiles, err := embeddedProfiles()
+	if err != nil {
+		panic(fmt.Sprintf("observation: embedded capability profiles: %v", err))
+	}
+
+	return FindCompatibleProfile(profiles, version, adapterSchema)
+}
+
+type semverTriple struct {
+	raw        string
+	major      int
+	minor      int
+	patch      int
+	prerelease bool
+}
+
+type floorMatch struct {
+	profile *CapabilityProfile
+	semver  semverTriple
+}
+
+// FindCompatibleProfile returns an exact match when present, or the highest
+// floor profile in the same supported minor series (0.12.x with patch >= 1, or
+// 0.13.x) whose patch version is at most the target patch version (requiring
+// patch >= 1 on 0.12.x so 0.12.0 remains unprofiled).
+func FindCompatibleProfile(profiles []*CapabilityProfile, version, adapterSchema string) (*CapabilityProfile, bool) {
+	if exact, ok := FindProfile(profiles, version, adapterSchema); ok {
+		return exact, true
+	}
+
+	target, ok := parseSemverTriple(&buildVersion{text: version})
+	if !ok || !target.supportsFloorFallback() {
+		return nil, false
+	}
+
+	var best *floorMatch
+
+	for _, candidate := range profiles {
+		best = pickBetterFloor(candidate, &target, &ProfileBuild{AdapterSchema: adapterSchema}, best)
+	}
+
+	if best == nil {
+		return nil, false
+	}
+
+	return best.profile, true
+}
+
+func pickBetterFloor(candidate *CapabilityProfile, target *semverTriple, want *ProfileBuild, best *floorMatch) *floorMatch {
+	if candidate.Build.AdapterSchema != want.AdapterSchema {
+		return best
+	}
+
+	candSemver, valid := parseSemverTriple(&buildVersion{text: candidate.Build.Version})
+	if !valid || !target.acceptsFloor(&candSemver) {
+		return best
+	}
+
+	if best == nil || candSemver.outranks(&best.semver) {
+		return &floorMatch{profile: candidate, semver: candSemver}
+	}
+
+	return best
+}
+
+func (s *semverTriple) supportsFloorFallback() bool {
+	if s.major != supportedMajor {
+		return false
+	}
+
+	if s.minor < minSupportedMinor || s.minor > maxSupportedMinor {
+		return false
+	}
+
+	return s.minor != minSupportedMinor || s.patch >= 1
+}
+
+func (s *semverTriple) acceptsFloor(candidate *semverTriple) bool {
+	if candidate.major != s.major || candidate.minor != s.minor {
+		return false
+	}
+
+	if candidate.patch > s.patch {
+		return false
+	}
+
+	return !s.prerelease || candidate.patch != s.patch
+}
+
+// outranks reports whether s should be preferred over other, preferring higher
+// patch versions and final releases over prereleases at the same patch.
+func (s *semverTriple) outranks(other *semverTriple) bool {
+	if s.patch != other.patch {
+		return s.patch > other.patch
+	}
+
+	if s.prerelease != other.prerelease {
+		return !s.prerelease
+	}
+
+	return s.raw > other.raw
+}
+
+func parseSemverTriple(ver *buildVersion) (semverTriple, bool) {
+	match := semverPrefix.FindStringSubmatch(ver.text)
+	if match == nil {
+		return semverTriple{}, false
+	}
+
+	major, err := strconv.Atoi(match[1])
+	if err != nil {
+		return semverTriple{}, false
+	}
+
+	minor, err := strconv.Atoi(match[2])
+	if err != nil {
+		return semverTriple{}, false
+	}
+
+	patch, err := strconv.Atoi(match[3])
+	if err != nil {
+		return semverTriple{}, false
+	}
+
+	return semverTriple{
+		raw:        ver.text,
+		major:      major,
+		minor:      minor,
+		patch:      patch,
+		prerelease: strings.Contains(ver.text, "-"),
+	}, true
 }

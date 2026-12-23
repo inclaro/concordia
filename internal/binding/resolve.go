@@ -44,7 +44,18 @@ const (
 	AgreementAny    = "any"
 	StatusActive    = "active"
 	StatusProposed  = "proposed"
+
+	// ProvenanceOrigin values record whether a binding was inferred by an agent or ratified by a human.
+	ProvenanceAgentInferred = "agent-inferred"
+	ProvenanceHumanRatified = "human-ratified"
 )
+
+// Provenance records the origin and optional ratification metadata of a binding.
+type Provenance struct {
+	Origin         string `json:"origin" yaml:"origin"`
+	RatifiedBy     string `json:"ratifiedBy,omitempty" yaml:"ratifiedBy,omitempty"`
+	AttestationRef string `json:"attestationRef,omitempty" yaml:"attestationRef,omitempty"`
+}
 
 // Match is one selector of a binding. The five as-built kinds use Value; the
 // deployed-resource kinds use the identity fields.
@@ -76,17 +87,20 @@ type Binding struct {
 	Projection *Projection `json:"projection,omitempty"`
 	// Trust is the trust context (authority dimensions and data classification) that the
 	// entry declares for the entities it binds; nil when none.
-	Trust           *trust.Declaration `json:"trust,omitempty"`
-	ID              string             `json:"id"`
-	ArchitectureRef string             `json:"architectureRef"`
-	Source          string             `json:"source"`
-	Cardinality     string             `json:"cardinality,omitempty"`
-	Agreement       string             `json:"agreement,omitempty"`
-	Status          string             `json:"status,omitempty"`
-	Authority       string             `json:"authority,omitempty"`
-	Match           []Match            `json:"match"`
-	Exclusive       bool               `json:"exclusive"`
-	Required        bool               `json:"required"`
+	Trust *trust.Declaration `json:"trust,omitempty"`
+	// Provenance records whether the binding was agent-inferred or human-ratified; nil when omitted.
+	Provenance      *Provenance `json:"provenance,omitempty"`
+	ID              string      `json:"id"`
+	ArchitectureRef string      `json:"architectureRef"`
+	Source          string      `json:"source"`
+	Cardinality     string      `json:"cardinality,omitempty"`
+	Agreement       string      `json:"agreement,omitempty"`
+	Status          string      `json:"status,omitempty"`
+	Authority       string      `json:"authority,omitempty"`
+	Match           []Match     `json:"match"`
+	Exclusive       bool        `json:"exclusive"`
+	Required        bool        `json:"required"`
+	rejected        bool
 }
 
 // Conflict is an observed node that two or more CALM nodes claim with an exclusive binding.
@@ -100,6 +114,8 @@ type Conflict struct {
 type Set struct {
 	// ByObserved maps an observed ID to its CALM IDs (sorted). Conflicted nodes are absent.
 	ByObserved map[string][]string
+	// ObservedEnvs records the declared environment of each bound observed entity ("" if unscoped).
+	ObservedEnvs map[string]string
 	// MatchCounts maps a binding ID to the number of observed nodes that the
 	// binding matched (before the specificity filter).
 	MatchCounts map[string]int
@@ -172,7 +188,7 @@ func Resolve(bindings []Binding, nodes []observation.ObservedNode, buildFiles []
 	matchers := newMatchers(bindings, buildPackages(buildFiles), cfg)
 	matchCounts := zeroCounts(bindings)
 	set := Set{
-		ByObserved: map[string][]string{}, MatchCounts: matchCounts, Conflicts: []Conflict{},
+		ByObserved: map[string][]string{}, ObservedEnvs: map[string]string{}, MatchCounts: matchCounts, Conflicts: []Conflict{},
 		Ambiguous: map[string][]string{}, UsedBy: map[string][]string{}, CardinalityBreaches: []CardinalityBreach{},
 	}
 	agree := agreementTracker{any: map[string]bool{}}
@@ -189,6 +205,7 @@ func Resolve(bindings []Binding, nodes []observation.ObservedNode, buildFiles []
 			continue
 		}
 
+		set.ObservedEnvs[node.ObservedID] = node.Environment
 		resolveNode(&set, node.ObservedID, hits, &agree)
 	}
 
@@ -290,7 +307,7 @@ func bestMatch(matchers []matcher, node *observation.ObservedNode, segments []st
 }
 
 // topClaim is what the hits at the top specificity of a node claim: their
-// CALM IDs (sorted, with no duplicate), their binding IDs (sorted), and
+// CALM IDs and binding IDs (sorted, with no duplicates), and
 // whether one of the bindings is exclusive.
 type topClaim struct {
 	calmIDs    []string
@@ -328,6 +345,7 @@ func claimOf(hits []hit, top specificity) topClaim {
 	claim.calmIDs = slices.Compact(claim.calmIDs)
 
 	slices.SortFunc(claim.bindingIDs, canonjson.CompareUTF16)
+	claim.bindingIDs = slices.Compact(claim.bindingIDs)
 
 	return claim
 }

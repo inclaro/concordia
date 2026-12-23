@@ -134,47 +134,60 @@ func (e *evaluator) graphDigest() string {
 // fingerprint covers every input of an itemComparison that the cache key does not: the entries of both sides, the
 // dispositions, the limits, the graph, and whether the scope was widened (an unresolved selector), which the stored
 // comparison reports even when the widened scope resolves to the same items.
-func (e *evaluator) fingerprint(doc *Assessment, subj *subject, baseline, current []impact.Entry, dispositions []impact.Disposition) string {
+func (e *evaluator) fingerprint(cmpIn *comparisonInput) string {
 	limits := e.in.Limits.WithDefaults()
 
-	return impact.NewHasher().Add(doc.Key(), e.graphDigest(), strconv.FormatBool(subj.widened)).
+	return impact.NewHasher().Add(cmpIn.doc.Key(), e.graphDigest(), strconv.FormatBool(cmpIn.subj.widened)).
 		AddInts(limits.MaxDepth, limits.MaxVisited, limits.MaxSeconds).
-		AddEntries(baseline).AddEntries(current).AddDispositions(dispositions).Sum()
+		AddEntries(cmpIn.baseline).AddEntries(cmpIn.current).AddDispositions(cmpIn.dispositions).Sum()
 }
 
 // compareWithCache is compareItems' comparison with the cache: a stored result with an equal fingerprint is reused,
 // else the comparison is evaluated and stored. A traversal that a limit stopped is never stored: its result depends on
 // the time that the limit measured. The stored result does not depend on the judging of the caller, so the comparison
 // of a revoked or expired approval shares it.
-func (e *evaluator) compareWithCache(doc *Assessment, subj *subject, pick *choice) itemComparison {
-	baseline := entriesOf(pick.baseline(), subj.excluded)
-	current := subj.entries()
-	dispositions := dispositionsOf(doc, pick)
-
+func (e *evaluator) compareWithCache(cmpIn *comparisonInput) itemComparison {
 	if e.cache == nil {
-		return e.evaluateComparison(doc, subj, baseline, current, dispositions)
+		return e.evaluateComparison(cmpIn)
 	}
 
-	sum := e.fingerprint(doc, subj, baseline, current, dispositions)
+	sum := e.fingerprint(cmpIn)
+	key := cmpIn.doc.Key()
 
-	if raw, ok := e.cache.Lookup(doc.Key(), sum); ok {
-		var stored itemComparison
-		if json.Unmarshal(raw, &stored) == nil {
-			return stored
-		}
-
-		e.cache.Reject(doc.Key())
+	if stored, ok := e.lookupCachedComparison(key, sum); ok {
+		return stored
 	}
 
-	out := e.evaluateComparison(doc, subj, baseline, current, dispositions)
-
-	if out.Analysis.Incomplete == nil {
-		if raw, err := json.Marshal(out); err == nil {
-			e.cache.Put(doc.Key(), sum, raw)
-		}
-	}
+	out := e.evaluateComparison(cmpIn)
+	e.storeCachedComparison(key, sum, &out)
 
 	return out
+}
+
+func (e *evaluator) lookupCachedComparison(key, sum string) (itemComparison, bool) {
+	raw, ok := e.cache.Lookup(key, sum)
+	if !ok {
+		return itemComparison{}, false
+	}
+
+	var stored itemComparison
+	if json.Unmarshal(raw, &stored) == nil {
+		return stored, true
+	}
+
+	e.cache.Reject(key)
+
+	return itemComparison{}, false
+}
+
+func (e *evaluator) storeCachedComparison(key, sum string, out *itemComparison) {
+	if out.Analysis.Incomplete != nil {
+		return
+	}
+
+	if raw, err := json.Marshal(out); err == nil {
+		e.cache.Put(key, sum, raw)
+	}
 }
 
 // countOutcomes sets the counters of the evaluation that the analysis object reports: the approvals that an

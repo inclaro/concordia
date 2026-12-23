@@ -86,10 +86,13 @@ func (r *obligationRun) reversePlacement(host string, bound *BoundEdge) bool {
 		return true
 	}
 
-	r.add(r.occurrenceOf(host, bound, OccurrenceWrongDirection, VerdictViolation, "",
-		fmt.Sprintf("unexpected placement: %s runs from %s to %s, but the workload is bound to the container %s of the subject and the hosting target is bound to the subject, "+
+	r.add(r.occurrenceOf(host, bound, occurrenceOutcome{
+		class:  OccurrenceWrongDirection,
+		result: VerdictViolation,
+		detail: fmt.Sprintf("unexpected placement: %s runs from %s to %s, but the workload is bound to the container %s of the subject and the hosting target is bound to the subject, "+
 			"while the CALM deployed-in relationship %s places the subject in %s",
-			bound.Edge.Kind, bound.From.QualifiedName, bound.To.QualifiedName, strings.Join(r.ob.Relation.Target, ", "), r.ob.Placement.RelationshipID, r.ob.Placement.Container)))
+			bound.Edge.Kind, bound.From.QualifiedName, bound.To.QualifiedName, strings.Join(r.ob.Relation.Target, ", "), r.ob.Placement.RelationshipID, r.ob.Placement.Container),
+	}))
 
 	return true
 }

@@ -141,5 +141,5 @@ func asrEvRequireMeasurementProvenance(t *testing.T, run *asrEvQualityRun) {
 	}
 
 	dir, paths := run.r.bundleFiles()
-	requireStatementInBundle(t, dir, paths, summary.at("digest").str(), "sha256:"+strings.Repeat("d", 64))
+	requireStatementInBundle(t, dir, paths, bundleStatementWant{digest: summary.at("digest").str(), subject: "sha256:" + strings.Repeat("d", 64)})
 }

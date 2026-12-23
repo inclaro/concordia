@@ -30,7 +30,13 @@ const (
 	nativeDependsOn          = "DEPENDS_ON"
 	nativeConfigures         = "CONFIGURES"
 	// propKind is the native property `kind` of an `INFRA_MAPS` edge, and the node property `kind`.
-	propKind = "kind"
+	propKind           = "kind"
+	propRef            = "ref"
+	propVia            = "via"
+	propSelector       = "selector"
+	propPodSelector    = "podSelector"
+	facetFamily        = "family"
+	facetReferenceMode = "referenceMode"
 	// facetAmbiguity is the facet of an ambiguous fact that says why it is ambiguous.
 	facetAmbiguity = "ambiguity"
 )
@@ -79,7 +85,7 @@ func FileTypeOf(filePath string) string {
 		base = filePath[slash+1:]
 	}
 
-	lower := strings.ToLower(base)
+	lower := sourceFile(strings.ToLower(base))
 
 	switch {
 	case isDockerfileName(lower):
@@ -95,8 +101,10 @@ func FileTypeOf(filePath string) string {
 	return base
 }
 
-func isDockerfileName(lower string) bool {
-	return lower == "dockerfile" || strings.HasPrefix(lower, "dockerfile.") || strings.HasSuffix(lower, ".dockerfile")
+func isDockerfileName(lower sourceFile) bool {
+	text := string(lower)
+
+	return text == "dockerfile" || strings.HasPrefix(text, "dockerfile.") || strings.HasSuffix(text, ".dockerfile")
 }
 
 // LabelClassOf gives the class of a node from its label and file path.
@@ -192,11 +200,34 @@ func candidateFact(kind CanonicalEdgeKind) RuleResult {
 	}
 }
 
-// withFacets gives a copy of r with fixed facets (name, value, ...).
-func (r RuleResult) withFacets(pairs ...string) RuleResult { //nolint:gocritic // a builder of the rule table: it copies a small literal.
-	facets := make(map[string]string, len(pairs)/2)
-	for i := 0; i+1 < len(pairs); i += 2 {
-		facets[pairs[i]] = pairs[i+1]
+type (
+	propName     string
+	propValue    string
+	sourceFile   string
+	resourceKind string
+)
+
+type facetPair struct {
+	key   string
+	value string
+}
+
+type propMatch struct {
+	property propName
+	values   []string
+}
+
+type k8sRefRule struct {
+	name   string
+	ref    string
+	result RuleResult
+}
+
+// withFacets gives a copy of r with fixed facets.
+func (r RuleResult) withFacets(pairs ...facetPair) RuleResult { //nolint:gocritic // a builder of the rule table: it copies a small literal.
+	facets := make(map[string]string, len(pairs))
+	for _, pair := range pairs {
+		facets[pair.key] = pair.value
 	}
 
 	r.Facets = facets
@@ -204,11 +235,11 @@ func (r RuleResult) withFacets(pairs ...string) RuleResult { //nolint:gocritic /
 	return r
 }
 
-// withFacetProperty gives a copy of r that copies native properties to facets (facet, property, ...).
-func (r RuleResult) withFacetProperty(pairs ...string) RuleResult { //nolint:gocritic // a builder of the rule table: it copies a small literal.
-	props := make(map[string]string, len(pairs)/2)
-	for i := 0; i+1 < len(pairs); i += 2 {
-		props[pairs[i]] = pairs[i+1]
+// withFacetProperty gives a copy of r that copies native properties to facets.
+func (r RuleResult) withFacetProperty(pairs ...facetPair) RuleResult { //nolint:gocritic // a builder of the rule table: it copies a small literal.
+	props := make(map[string]string, len(pairs))
+	for _, pair := range pairs {
+		props[pair.key] = pair.value
 	}
 
 	r.FacetProperties = props
@@ -217,8 +248,8 @@ func (r RuleResult) withFacetProperty(pairs ...string) RuleResult { //nolint:goc
 }
 
 // withOccurrence gives a copy of r whose occurrence discriminator is a native property.
-func (r RuleResult) withOccurrence(property string) RuleResult { //nolint:gocritic // a builder of the rule table: it copies a small literal.
-	r.OccurrenceProperty = property
+func (r RuleResult) withOccurrence(property propName) RuleResult { //nolint:gocritic // a builder of the rule table: it copies a small literal.
+	r.OccurrenceProperty = string(property)
 
 	return r
 }
@@ -231,16 +262,22 @@ func (r RuleResult) withTargetKind() RuleResult { //nolint:gocritic // a builder
 }
 
 // on makes the discriminators for one native property and its values.
-func on(property string, values ...string) Discriminators {
-	return Discriminators{Properties: map[string][]string{property: values}}
+func on(property propName, vals ...propValue) Discriminators {
+	raw := make([]string, len(vals))
+	for i, v := range vals {
+		raw[i] = string(v)
+	}
+
+	return Discriminators{Properties: map[string][]string{string(property): raw}}
 }
 
 // onBoth makes the discriminators for two native properties.
-func onBoth(first string, firstValues []string, second string, secondValues []string) Discriminators {
-	return Discriminators{Properties: map[string][]string{first: firstValues, second: secondValues}}
+func onBoth(first, second propMatch) Discriminators {
+	return Discriminators{Properties: map[string][]string{
+		string(first.property):  first.values,
+		string(second.property): second.values,
+	}}
 }
-
-func values(v ...string) []string { return v }
 
 func (d Discriminators) from(classes ...LabelClass) Discriminators { //nolint:gocritic // a builder of the rule table: it copies a small literal.
 	d.SourceClasses = classes
@@ -248,36 +285,56 @@ func (d Discriminators) from(classes ...LabelClass) Discriminators { //nolint:go
 	return d
 }
 
-func (d Discriminators) files(types ...string) Discriminators { //nolint:gocritic // a builder of the rule table: it copies a small literal.
-	d.SourceFiles = types
+func (d Discriminators) files(types ...sourceFile) Discriminators { //nolint:gocritic // a builder of the rule table: it copies a small literal.
+	raw := make([]string, len(types))
+	for i, t := range types {
+		raw[i] = string(t)
+	}
+
+	d.SourceFiles = raw
 
 	return d
 }
 
-func (d Discriminators) targets(kinds ...string) Discriminators { //nolint:gocritic // a builder of the rule table: it copies a small literal.
-	d.TargetKinds = kinds
+func (d Discriminators) targets(kinds ...resourceKind) Discriminators { //nolint:gocritic // a builder of the rule table: it copies a small literal.
+	raw := make([]string, len(kinds))
+	for i, k := range kinds {
+		raw[i] = string(k)
+	}
+
+	d.TargetKinds = raw
 
 	return d
 }
 
-func (d Discriminators) absent(names ...string) Discriminators { //nolint:gocritic // a builder of the rule table: it copies a small literal.
-	d.Absent = names
+func (d Discriminators) absent(names ...propName) Discriminators { //nolint:gocritic // a builder of the rule table: it copies a small literal.
+	raw := make([]string, len(names))
+	for i, n := range names {
+		raw[i] = string(n)
+	}
+
+	d.Absent = raw
 
 	return d
 }
 
-func (d Discriminators) present(names ...string) Discriminators { //nolint:gocritic // a builder of the rule table: it copies a small literal.
-	d.Present = names
+func (d Discriminators) present(names ...propName) Discriminators { //nolint:gocritic // a builder of the rule table: it copies a small literal.
+	raw := make([]string, len(names))
+	for i, n := range names {
+		raw[i] = string(n)
+	}
+
+	d.Present = raw
 
 	return d
 }
 
 // kubernetesReference is a rule of a USAGE edge with a `ref` property.
-func kubernetesReference(name, ref string, result RuleResult) NormalizationRule { //nolint:gocritic // a builder of the rule table: it copies a small literal.
+func kubernetesReference(spec *k8sRefRule) NormalizationRule {
 	return NormalizationRule{
-		Name: name, Native: nativeUsage,
-		Discriminators: on("ref", ref),
-		Result:         result.withFacetProperty("referenceMode", "ref"),
+		Name: spec.name, Native: nativeUsage,
+		Discriminators: on(propRef, propValue(spec.ref)),
+		Result:         spec.result.withFacetProperty(facetPair{key: facetReferenceMode, value: propRef}),
 	}
 }
 
@@ -359,17 +416,17 @@ var normalizationRules = []NormalizationRule{
 	},
 	{
 		Name: "depends-on-compose", Native: nativeDependsOn,
-		Discriminators: on("via", "depends_on"),
-		Result:         parsedFact(KindInfrastructureDependency, ConfidenceSyntactic).withFacets("family", "compose"),
+		Discriminators: on(propVia, "depends_on"),
+		Result:         parsedFact(KindInfrastructureDependency, ConfidenceSyntactic).withFacets(facetPair{key: facetFamily, value: "compose"}),
 	},
 	{
 		Name: "depends-on-chart", Native: nativeDependsOn,
-		Discriminators: Discriminators{}.absent("via").present("repository").from(ClassInfrastructure),
-		Result:         parsedFact(KindInfrastructureDependency, ConfidenceSyntactic).withFacets("family", "chart"),
+		Discriminators: Discriminators{}.absent(propVia).present("repository").from(ClassInfrastructure),
+		Result:         parsedFact(KindInfrastructureDependency, ConfidenceSyntactic).withFacets(facetPair{key: facetFamily, value: "chart"}),
 	},
 	{
 		Name: "infra-maps-selector", Native: "INFRA_MAPS",
-		Discriminators: on(propKind, "selector"),
+		Discriminators: on(propKind, propSelector),
 		Result:         parsedFact(KindSelectsWorkload, ConfidenceSyntactic),
 	},
 	{
@@ -394,38 +451,42 @@ var normalizationRules = []NormalizationRule{
 	},
 
 	// References of workloads and Kubernetes objects (§6.4), told apart by `ref` and the target `kind`.
-	kubernetesReference("usage-image", "image", parsedFact(KindUsesImage, ConfidenceSyntactic).withOccurrence("container")),
-	kubernetesReference("usage-service-account", "serviceAccountName", parsedFact(KindUsesRuntimeIdentity, ConfidenceSyntactic)),
+	kubernetesReference(&k8sRefRule{name: "usage-image", ref: "image", result: parsedFact(KindUsesImage, ConfidenceSyntactic).withOccurrence("container")}),
+	kubernetesReference(&k8sRefRule{name: "usage-service-account", ref: "serviceAccountName", result: parsedFact(KindUsesRuntimeIdentity, ConfidenceSyntactic)}),
 	{
 		Name: "usage-env-secret", Native: nativeUsage,
-		Discriminators: on("ref", "env", "envFrom", "volume").targets("Secret"),
+		Discriminators: on(propRef, "env", "envFrom", "volume").targets("Secret"),
 		Result: parsedFact(KindReferencesSecret, ConfidenceSyntactic).
-			withFacetProperty("referenceMode", "ref").withTargetKind(),
+			withFacetProperty(facetPair{key: facetReferenceMode, value: propRef}).withTargetKind(),
 	},
 	{
 		Name: "usage-env-configmap", Native: nativeUsage,
-		Discriminators: on("ref", "env", "envFrom", "volume").targets("ConfigMap"),
+		Discriminators: on(propRef, "env", "envFrom", "volume").targets("ConfigMap"),
 		Result: parsedFact(KindReferencesConfiguration, ConfidenceSyntactic).
-			withFacetProperty("referenceMode", "ref").withTargetKind(),
+			withFacetProperty(facetPair{key: facetReferenceMode, value: propRef}).withTargetKind(),
 	},
 	{
 		Name: "usage-volume-claim", Native: nativeUsage,
-		Discriminators: on("ref", "volume").targets("PersistentVolumeClaim"),
+		Discriminators: on(propRef, "volume").targets("PersistentVolumeClaim"),
 		Result: parsedFact(KindReferencesStorage, ConfidenceSyntactic).
-			withFacetProperty("referenceMode", "ref").withTargetKind(),
+			withFacetProperty(facetPair{key: facetReferenceMode, value: propRef}).withTargetKind(),
 	},
-	kubernetesReference("usage-tls", "tls", parsedFact(KindReferencesCertificateSecret, ConfidenceSyntactic)),
-	kubernetesReference("usage-parent-ref", "parentRef", parsedFact(KindRouteAttachesToGateway, ConfidenceSyntactic)),
-	kubernetesReference("usage-role-ref", "roleRef", parsedFact(KindBindingRefersToRole, ConfidenceSyntactic)),
-	kubernetesReference("usage-subject", "subject", parsedFact(KindBindingAppliesToPrincipal, ConfidenceSyntactic)),
-	kubernetesReference("usage-pod-selector", "podSelector", parsedFact(KindPolicySelectsWorkload, ConfidenceSyntactic)),
-	kubernetesReference("usage-selector", "selector", parsedFact(KindDisruptionPolicyTarget, ConfidenceSyntactic)),
-	kubernetesReference("usage-scale-target", "scaleTarget", parsedFact(KindScalingTarget, ConfidenceSyntactic)),
+	kubernetesReference(&k8sRefRule{name: "usage-tls", ref: "tls", result: parsedFact(KindReferencesCertificateSecret, ConfidenceSyntactic)}),
+	kubernetesReference(&k8sRefRule{name: "usage-parent-ref", ref: "parentRef", result: parsedFact(KindRouteAttachesToGateway, ConfidenceSyntactic)}),
+	kubernetesReference(&k8sRefRule{name: "usage-role-ref", ref: "roleRef", result: parsedFact(KindBindingRefersToRole, ConfidenceSyntactic)}),
+	kubernetesReference(&k8sRefRule{name: "usage-subject", ref: "subject", result: parsedFact(KindBindingAppliesToPrincipal, ConfidenceSyntactic)}),
+	kubernetesReference(&k8sRefRule{name: "usage-pod-selector", ref: propPodSelector, result: parsedFact(KindPolicySelectsWorkload, ConfidenceSyntactic)}),
+	kubernetesReference(&k8sRefRule{name: "usage-selector", ref: propSelector, result: parsedFact(KindDisruptionPolicyTarget, ConfidenceSyntactic)}),
+	kubernetesReference(&k8sRefRule{name: "usage-scale-target", ref: "scaleTarget", result: parsedFact(KindScalingTarget, ConfidenceSyntactic)}),
 	{
 		Name: "usage-terraform", Native: nativeUsage,
-		Discriminators: onBoth("via", values("terraform"), "ref", values("var", "module", "output", "resource")),
+		Discriminators: onBoth(
+			propMatch{property: propVia, values: []string{"terraform"}},
+			propMatch{property: propRef, values: []string{"var", "module", "output", "resource"}},
+		),
 		Result: parsedFact(KindInfrastructureDependency, ConfidenceSyntactic).
-			withFacets("family", "terraform").withFacetProperty("terraformRef", "ref"),
+			withFacets(facetPair{key: facetFamily, value: "terraform"}).
+			withFacetProperty(facetPair{key: "terraformRef", value: propRef}),
 	},
 
 	// Configuration evidence (§6.3). The provider stores no values.
@@ -458,8 +519,11 @@ var normalizationRules = []NormalizationRule{
 	// Documentation, diagram, test, and advisory evidence (§6.5).
 	{
 		Name: "supersedes", Native: "SUPERSEDES",
-		Discriminators: onBoth("via", values("markdown"), "syntax", values("supersedes")),
-		Result:         parsedFact(KindSupersedes, ConfidenceSyntactic),
+		Discriminators: onBoth(
+			propMatch{property: propVia, values: []string{"markdown"}},
+			propMatch{property: "syntax", values: []string{"supersedes"}},
+		),
+		Result: parsedFact(KindSupersedes, ConfidenceSyntactic),
 	},
 	{
 		Name: "mentions", Native: "MENTIONS",
@@ -553,7 +617,7 @@ func CallsConfidence(strategy, numeric string) Confidence {
 		return ConfidenceResolved
 	}
 
-	if isSyntacticConfidence(numeric) {
+	if isSyntacticConfidence(cellText(numeric)) {
 		return ConfidenceSyntactic
 	}
 
@@ -561,16 +625,14 @@ func CallsConfidence(strategy, numeric string) Confidence {
 }
 
 // isSyntacticConfidence says whether a numeric confidence is a finite number of 0.5 or more.
-func isSyntacticConfidence(numeric string) bool {
-	n, err := strconv.ParseFloat(strings.TrimSpace(numeric), 64)
+func isSyntacticConfidence(numeric cellText) bool {
+	n, err := strconv.ParseFloat(strings.TrimSpace(string(numeric)), 64)
 	if err != nil {
 		return false
 	}
 
-	return isFinite(n) && n >= callsConfidenceThreshold
+	return !math.IsInf(n, 0) && !math.IsNaN(n) && n >= callsConfidenceThreshold
 }
-
-func isFinite(n float64) bool { return !math.IsInf(n, 0) && !math.IsNaN(n) }
 
 func edgeConfidence(r *RuleResult, props map[string]string) Confidence {
 	if r.UsesCallsRule {
@@ -580,14 +642,14 @@ func edgeConfidence(r *RuleResult, props map[string]string) Confidence {
 	return r.Confidence
 }
 
-func resolutionMethodOf(nativeKind string, props map[string]string) string {
-	if nativeKind == callsKind {
+func resolutionMethodOf(input *NormalizeInput, props map[string]string) string {
+	if input.NativeKind == callsKind {
 		if s := props["strategy"]; s != "" {
 			return "cbm:CALLS:" + s
 		}
 	}
 
-	return "cbm:" + nativeKind
+	return "cbm:" + input.NativeKind
 }
 
 // NormalizeInput is the input of NormalizeEdge.
@@ -639,7 +701,7 @@ func NormalizeEdge(input *NormalizeInput) (*EvidenceEdge, bool) {
 	edge.Role = result.Role
 	edge.Resolution = result.Resolution
 	edge.Confidence = edgeConfidence(result, props)
-	edge.Facets = facetsOf(result, props, input.To.Kind)
+	edge.Facets = facetsOf(result, props, &input.To)
 
 	if result.OccurrenceProperty != "" {
 		edge.Occurrence = props[result.OccurrenceProperty]
@@ -677,17 +739,17 @@ func nonEmptyProperties(raw map[string]string) map[string]string {
 
 // newEdge makes the parts of a fact that do not depend on the rule.
 func newEdge(input *NormalizeInput, props map[string]string) *EvidenceEdge {
-	line, _ := parseIntPrefix(props["line"])
+	line, _ := parseIntPrefix(cellText(props["line"]))
 	if line == 0 {
 		line = input.From.StartLine
 	}
 
 	edge := &EvidenceEdge{
-		ID:                   edgeID(input.NativeKind, input.From.ObservedID, input.To.ObservedID, props),
+		ID:                   edgeID(input, props),
 		From:                 input.From.ObservedID,
 		To:                   input.To.ObservedID,
 		NativeKind:           input.NativeKind,
-		ResolutionMethod:     resolutionMethodOf(input.NativeKind, props),
+		ResolutionMethod:     resolutionMethodOf(input, props),
 		Analyzer:             input.Analyzer,
 		GraphGeneration:      input.GraphGeneration,
 		Properties:           props,
@@ -705,7 +767,7 @@ func newEdge(input *NormalizeInput, props map[string]string) *EvidenceEdge {
 
 // facetsOf gives the facets of a fact: the fixed facets of the rule, the
 // native properties that it copies, and the target node kind.
-func facetsOf(result *RuleResult, props map[string]string, targetKind string) map[string]string {
+func facetsOf(result *RuleResult, props map[string]string, target *ObservedNode) map[string]string {
 	if result.hasNoFacets() {
 		return nil
 	}
@@ -719,8 +781,8 @@ func facetsOf(result *RuleResult, props map[string]string, targetKind string) ma
 		}
 	}
 
-	if result.TargetKindFacet && targetKind != "" {
-		facets["targetKind"] = targetKind
+	if result.TargetKindFacet && target.Kind != "" {
+		facets["targetKind"] = target.Kind
 	}
 
 	return facets
@@ -730,14 +792,14 @@ func (r *RuleResult) hasNoFacets() bool {
 	return len(r.Facets) == 0 && len(r.FacetProperties) == 0 && !r.TargetKindFacet
 }
 
-func edgeID(nativeKind, from, to string, props map[string]string) string {
+func edgeID(input *NormalizeInput, props map[string]string) string {
 	pairs := make([]string, 0, len(props))
 	for _, k := range sortedKeys(props) {
 		pairs = append(pairs, k+"="+props[k])
 	}
 
 	body := strings.Join(pairs, "\x1f")
-	sum := digest.SHA256HexString(strings.Join([]string{nativeKind, from, to, body}, "\x00"))
+	sum := digest.SHA256HexString(strings.Join([]string{input.NativeKind, input.From.ObservedID, input.To.ObservedID, body}, "\x00"))
 
 	return "cbm-edge:" + sum[:edgeIDHexLength]
 }

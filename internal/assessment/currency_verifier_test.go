@@ -8,8 +8,9 @@ import (
 
 // verifiedAll verifies every record of the set with the authority security-review.
 type verifiedAll struct {
-	rejects map[string]bool
-	unknown string
+	rejects     map[string]bool
+	unavailable map[string]bool
+	unknown     string
 }
 
 func (v verifiedAll) VerifySet(_ context.Context, set *assessment.Set) (assessment.Verified, error) {
@@ -44,6 +45,8 @@ func (v verifiedAll) verifyApproval(ap *assessment.Approval) assessment.Verifica
 	case v.unknown != "":
 		res.Reason = v.unknown
 		res.Detail = "the trust anchor cannot be read"
+	case v.unavailable[ap.ID]:
+		res.Reason = assessment.ReasonVerificationUnavailable
 	case v.rejects[ap.ID]:
 		res.Reason = assessment.NotOnAnchor
 	default:

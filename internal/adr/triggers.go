@@ -40,6 +40,17 @@ type triggerRun struct {
 	diff       diffs.IntentDiff
 }
 
+// TriggerInput holds the inputs for EvaluateTriggers.
+type TriggerInput struct {
+	BaseErr       error
+	Change        *ChangeSet
+	Base          *intent.ArchitectureModel
+	Current       *intent.ArchitectureModel
+	Register      *Register
+	DecisionPaths map[string]string
+	Triggers      []workspace.ADRTrigger
+}
+
 // EvaluateTriggers evaluates the configured triggers against a change set. The results are sorted by trigger ID.
 //
 // A trigger is raised when a changed file matches `paths`, or when the architecture change from base to current
@@ -49,16 +60,15 @@ type triggerRun struct {
 // `violation`. A trigger that is not raised is a `pass` with Raised false (no ADR is required). Without a change set
 // every trigger is `not-applicable`. When base cannot be loaded (baseErr or nil base) or current is nil, the
 // architecture part is unknown: a raise by paths still decides, otherwise the result is `unknown` with a reason.
-func EvaluateTriggers(
-	triggers []workspace.ADRTrigger, change *ChangeSet, base *intent.ArchitectureModel, baseErr error,
-	current *intent.ArchitectureModel, reg *Register, decisionPaths map[string]string,
-) []conformance.TriggerResult {
-	run := triggerRun{change: change, base: base, current: current, reg: reg, decisionPaths: decisionPaths}
-	run.loadArchitectureDiff(baseErr)
+func EvaluateTriggers(in *TriggerInput) []conformance.TriggerResult {
+	run := triggerRun{
+		change: in.Change, base: in.Base, current: in.Current, reg: in.Register, decisionPaths: in.DecisionPaths,
+	}
+	run.loadArchitectureDiff(in.BaseErr)
 
-	results := make([]conformance.TriggerResult, 0, len(triggers))
-	for i := range triggers {
-		results = append(results, run.evaluate(&triggers[i]))
+	results := make([]conformance.TriggerResult, 0, len(in.Triggers))
+	for i := range in.Triggers {
+		results = append(results, run.evaluate(&in.Triggers[i]))
 	}
 
 	slices.SortStableFunc(results, func(a, b conformance.TriggerResult) int { return canonjson.CompareUTF16(a.ID, b.ID) })

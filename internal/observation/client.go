@@ -23,7 +23,7 @@ type Client interface {
 	Version(ctx context.Context) (string, error)
 }
 
-var versionPattern = regexp.MustCompile(`codebase-memory-mcp (\d+\.\d+\.\d+)`)
+var versionPattern = regexp.MustCompile(`codebase-memory-mcp (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`)
 
 // ParseVersion reads the output of `codebase-memory-mcp --version`. The bool
 // is false when no version is found.
@@ -48,47 +48,92 @@ const (
 var semverPrefix = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)`)
 
 const (
-	supportedMajor = 0
-	supportedMinor = 12
+	supportedMajor    = 0
+	minSupportedMinor = 12
+	maxSupportedMinor = 13
 )
 
 // BuildAssessment is the decision about one CBM build.
 type BuildAssessment struct {
-	// Profile is the capability profile that is pinned to exactly this build and
-	// the adapter schema. It is nil when no profile applies.
+	// Profile is the capability profile that applies to this build and the
+	// adapter schema. It is nil when no profile applies.
 	Profile *CapabilityProfile
 	Support VersionSupport
+	// Probed is true when Profile was selected as a compatible floor profile for
+	// a newer supported 0.12.x/0.13.x build and verified live against the graph
+	// schema rather than matching an exact version pin.
+	Probed bool
 }
+
+const (
+	paramVersion = "version"
+	propObjKey   = "obj_key"
+)
 
 // AssessBuild decides what evidence a CBM build may supply:
 //
-//   - A build with a capability profile is supported, whatever its version number.
-//   - Without a profile, `0.12.x` is supported (the code families only: every
+//   - A build with an exact capability profile is supported, whatever its version number.
+//   - A 0.12.x (patch >= 1) or 0.13.x build without an exact profile uses the highest
+//     compatible embedded floor profile in the same minor series (`Probed: true`),
+//     verified live against the connected graph schema by VerifyProfile.
+//   - Without a profile, `0.12.0` is supported (the code families only: every
 //     infrastructure family is unsupported, see NoProfileFamilies).
-//   - Without a profile, above `0.12` and below `1.0` is degraded (CO-OBS-004 warning).
+//   - Without a profile, above `0.13` and below `1.0` is degraded (CO-OBS-004 warning).
 //   - All other versions give CO-OBS-004 (exit 5).
 func AssessBuild(version string) (BuildAssessment, []diag.Diagnostic, error) {
 	if profile, ok := ProfileFor(version, AdapterSchema); ok {
 		return BuildAssessment{Support: VersionSupported, Profile: profile}, nil, nil
 	}
 
-	if m := semverPrefix.FindStringSubmatch(version); m != nil {
-		major, majorErr := strconv.Atoi(m[1])
-		minor, minorErr := strconv.Atoi(m[2])
-
-		if majorErr == nil && minorErr == nil && major == supportedMajor {
-			switch {
-			case minor == supportedMinor:
-				return BuildAssessment{Support: VersionSupported}, nil, nil
-			case minor > supportedMinor:
-				warn := diag.New(diag.OBS004, diag.Params{"version": version}, diag.WithSeverity(diag.SeverityWarning))
-
-				return BuildAssessment{Support: VersionDegraded}, []diag.Diagnostic{warn}, nil
-			}
-		}
+	if profile, ok := CompatibleProfileFor(version, AdapterSchema); ok {
+		return BuildAssessment{Support: VersionSupported, Profile: profile, Probed: true}, nil, nil
 	}
 
-	return BuildAssessment{}, nil, diag.Fail(diag.OBS004, diag.Params{"version": version})
+	ver := buildVersion{text: version}
+	if assessment, diags, ok := ver.assessUnprofiled(); ok {
+		return assessment, diags, nil
+	}
+
+	return BuildAssessment{}, nil, diag.Fail(diag.OBS004, diag.Params{paramVersion: version})
+}
+
+type buildVersion struct {
+	text string
+}
+
+func (v buildVersion) assessUnprofiled() (BuildAssessment, []diag.Diagnostic, bool) {
+	major, minor, ok := v.parseMajorMinor()
+	if !ok || major != supportedMajor {
+		return BuildAssessment{}, nil, false
+	}
+
+	if minor >= minSupportedMinor && minor <= maxSupportedMinor {
+		return BuildAssessment{Support: VersionSupported}, nil, true
+	}
+
+	if minor > maxSupportedMinor {
+		warn := diag.New(diag.OBS004, diag.Params{paramVersion: v.text}, diag.WithSeverity(diag.SeverityWarning))
+
+		return BuildAssessment{Support: VersionDegraded}, []diag.Diagnostic{warn}, true
+	}
+
+	return BuildAssessment{}, nil, false
+}
+
+func (v buildVersion) parseMajorMinor() (major, minor int, ok bool) {
+	match := semverPrefix.FindStringSubmatch(v.text)
+	if match == nil {
+		return 0, 0, false
+	}
+
+	major, majorErr := strconv.Atoi(match[1])
+	minor, minorErr := strconv.Atoi(match[2])
+
+	if majorErr != nil || minorErr != nil {
+		return 0, 0, false
+	}
+
+	return major, minor, true
 }
 
 // decode reads a JSON body into v. Numbers that are decoded into an `any`

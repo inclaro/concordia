@@ -4,8 +4,8 @@ Installs Concordia from a public GitHub release of inclaro/concordia, then insta
 
 .DESCRIPTION
 Downloads the release over HTTPS. No GitHub login is needed.
-When cosign is on the PATH, the script verifies the signature of the checksum file. Without cosign it checks the
-checksum only and prints a warning.
+Cosign is required to verify the signature of the checksum file.
+Without cosign, -AllowUnverified permits checksum-only installation with a warning.
 After Concordia is installed, the script runs `concordia cbm install --dir <dir>`. Concordia never replaces a
 different codebase-memory-mcp build. When another build is found, the script reports it and exits with a non-zero
 code after Concordia is installed.
@@ -16,11 +16,15 @@ Release tag, for example v1.2.3. Default: the latest release.
 .PARAMETER Dir
 Install directory for concordia.exe and codebase-memory-mcp.exe.
 Default: $env:LOCALAPPDATA\Programs\codebase-memory-mcp.
+
+.PARAMETER AllowUnverified
+Allow checksum-only installation when cosign is not on the PATH.
 #>
 [CmdletBinding()]
 param(
     [string]$Version = '',
-    [string]$Dir = ''
+    [string]$Dir = '',
+    [switch]$AllowUnverified
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +32,7 @@ Set-StrictMode -Version 3.0
 
 $repository = 'inclaro/concordia'
 $stage = $null
+$partial = $null
 
 function Stop-Install {
     param([Parameter(Mandatory = $true)][string]$Message)
@@ -45,11 +50,51 @@ function Invoke-Native {
     }
 }
 
+function Get-ReleaseTag {
+    param([string]$Version)
+    if ([string]::IsNullOrEmpty($Version)) {
+        try {
+            $Version = [string](Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/$repository/releases/latest").tag_name
+        } catch {
+            $Version = ''
+        }
+        if ([string]::IsNullOrEmpty($Version)) {
+            Stop-Install "cannot find the latest release of $repository"
+        }
+    }
+    $tag = if ($Version.StartsWith('v')) { $Version } else { "v$Version" }
+    if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$') {
+        Stop-Install "invalid version: $tag"
+    }
+    return $tag
+}
+
+function Expand-ReleaseArchive {
+    param([string]$Archive, [string]$Destination)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($Archive)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $name = $entry.FullName
+            if ($name -match '\.\.|^[/\\]|:') {
+                Stop-Install "unsafe archive entry: $name"
+            }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+    Expand-Archive -LiteralPath $Archive -DestinationPath $Destination -Force
+}
+
 if ([string]::IsNullOrEmpty($Dir)) {
     if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) {
         Stop-Install 'LOCALAPPDATA is not set; use -Dir'
     }
     $Dir = Join-Path $env:LOCALAPPDATA 'Programs\codebase-memory-mcp'
+}
+$cosign = Get-Command cosign -ErrorAction SilentlyContinue
+if ($null -eq $cosign -and -not $AllowUnverified) {
+    Stop-Install 'cosign is required to verify the release; install cosign or pass -AllowUnverified'
 }
 
 $goarch = switch ($env:PROCESSOR_ARCHITECTURE) {
@@ -57,17 +102,7 @@ $goarch = switch ($env:PROCESSOR_ARCHITECTURE) {
     default { Stop-Install "unsupported architecture: $env:PROCESSOR_ARCHITECTURE (Concordia is built for windows/amd64)" }
 }
 
-if ([string]::IsNullOrEmpty($Version)) {
-    try {
-        $Version = [string](Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/$repository/releases/latest").tag_name
-    } catch {
-        $Version = ''
-    }
-    if ([string]::IsNullOrEmpty($Version)) {
-        Stop-Install "cannot find the latest release of $repository"
-    }
-}
-$tag = if ($Version.StartsWith('v')) { $Version } else { "v$Version" }
+$tag = Get-ReleaseTag -Version $Version
 $archiveName = "concordia_$($tag.Substring(1))_windows_$goarch.zip"
 $checksumsName = 'concordia_checksums.txt'
 $signatureName = "$checksumsName.sigstore.json"
@@ -86,7 +121,6 @@ try {
     }
 
     $checksums = Join-Path $stage $checksumsName
-    $cosign = Get-Command cosign -ErrorAction SilentlyContinue
     if ($null -ne $cosign) {
         Invoke-Native -Command $cosign.Source -Arguments @(
             'verify-blob', '--bundle', (Join-Path $stage $signatureName),
@@ -112,18 +146,21 @@ try {
         Stop-Install "checksum verification failed for $archiveName"
     }
 
-    Expand-Archive -LiteralPath $archive -DestinationPath $extract -Force
+    Expand-ReleaseArchive -Archive $archive -Destination $extract
     $source = Join-Path $extract 'concordia.exe'
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
         Stop-Install "$archiveName does not contain concordia.exe"
     }
     New-Item -ItemType Directory -Path $Dir -Force | Out-Null
-    $partial = Join-Path $Dir '.concordia.exe.new'
+    $partial = Join-Path $Dir ('.concordia.' + [System.Guid]::NewGuid().ToString('N') + '.new')
     $destination = Join-Path $Dir 'concordia.exe'
     Copy-Item -LiteralPath $source -Destination $partial -Force
     Move-Item -LiteralPath $partial -Destination $destination -Force
     Write-Output "Installed concordia $tag to $destination"
 } finally {
+    if ($null -ne $partial -and (Test-Path -LiteralPath $partial)) {
+        Remove-Item -LiteralPath $partial -Force
+    }
     if ($null -ne $stage -and (Test-Path -LiteralPath $stage)) {
         Remove-Item -LiteralPath $stage -Recurse -Force
     }

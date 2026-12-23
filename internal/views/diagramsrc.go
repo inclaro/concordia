@@ -185,20 +185,48 @@ func blockKeys(blocks map[string]*diagramBlock) func(yield func(string) bool) {
 	}
 }
 
+type diagramBlockMap map[string]*diagramBlock
+
+func (m diagramBlockMap) blockOf(qualifiedName, section string) *diagramBlock {
+	block, ok := m[qualifiedName]
+	if !ok {
+		block = &diagramBlock{section: section, elementNodes: map[string]observation.DiagramElementID{}}
+		m[qualifiedName] = block
+	}
+
+	return block
+}
+
+func (m diagramBlockMap) addDiagram(file string, node *observation.ObservedNode) {
+	id, err := observation.DiagramElementOf(file, node.QualifiedName, "x")
+	if err != nil {
+		return
+	}
+
+	block := m.blockOf(node.QualifiedName, id.Section)
+	block.hasDiagramNode = true
+	block.kind = node.Properties["diagram_kind"]
+	block.format = node.Properties["format"]
+}
+
+func (m diagramBlockMap) addElement(observedID string, node *observation.ObservedNode) {
+	id, err := observation.DiagramElementOfNode(node)
+	if err != nil {
+		return
+	}
+
+	diagramQN := strings.TrimSuffix(node.QualifiedName, "."+id.ElementID)
+	block := m.blockOf(diagramQN, id.Section)
+	block.elementNodes[observedID] = id
+	block.elements = append(block.elements, DiagramElement{
+		ID: id, Kind: node.Properties["element_kind"], Label: labelOf(&id, node), Line: node.StartLine,
+	})
+}
+
 // diagramBlocks groups the `Diagram` and `DiagramElement` nodes of file by the
 // qualified name of the diagram block.
 func diagramBlocks(file string, evidence *DiagramEvidence) map[string]*diagramBlock {
-	blocks := map[string]*diagramBlock{}
-
-	blockOf := func(qualifiedName, section string) *diagramBlock {
-		block, ok := blocks[qualifiedName]
-		if !ok {
-			block = &diagramBlock{section: section, elementNodes: map[string]observation.DiagramElementID{}}
-			blocks[qualifiedName] = block
-		}
-
-		return block
-	}
+	blocks := diagramBlockMap{}
 
 	for observedID := range evidence.Nodes {
 		node := evidence.Nodes[observedID]
@@ -208,27 +236,9 @@ func diagramBlocks(file string, evidence *DiagramEvidence) map[string]*diagramBl
 
 		switch node.Label {
 		case labelDiagram:
-			id, err := observation.DiagramElementOf(file, node.QualifiedName, "x")
-			if err != nil {
-				continue
-			}
-
-			block := blockOf(node.QualifiedName, id.Section)
-			block.hasDiagramNode = true
-			block.kind = node.Properties["diagram_kind"]
-			block.format = node.Properties["format"]
+			blocks.addDiagram(file, &node)
 		case labelDiagramElement:
-			id, err := observation.DiagramElementOfNode(&node)
-			if err != nil {
-				continue
-			}
-
-			diagramQN := strings.TrimSuffix(node.QualifiedName, "."+id.ElementID)
-			block := blockOf(diagramQN, id.Section)
-			block.elementNodes[observedID] = id
-			block.elements = append(block.elements, DiagramElement{
-				ID: id, Kind: node.Properties["element_kind"], Label: labelOf(&id, &node), Line: node.StartLine,
-			})
+			blocks.addElement(observedID, &node)
 		}
 	}
 

@@ -27,18 +27,7 @@ func ReviewOf(a *Assessment, approvals []*Approval, revocations []*Revocation) R
 		review.State = StateDraft
 	}
 
-	var latest *Approval
-
-	for _, rec := range approvals {
-		if rec.Assessment.ID != a.ID || rec.Assessment.Version != a.Version {
-			continue
-		}
-
-		if latest == nil || later(rec, latest) {
-			latest = rec
-		}
-	}
-
+	latest := latestApproval(a, approvals)
 	if latest == nil {
 		return review
 	}
@@ -52,22 +41,46 @@ func ReviewOf(a *Assessment, approvals []*Approval, revocations []*Revocation) R
 	}
 
 	review.State = StateApproved
+	if rev := latestRevocation(latest, revocations); rev != nil {
+		review.Revocation = rev
+		review.State = StateRevoked
+	}
+
+	return review
+}
+
+// latestApproval gives the most recent approval record for a, or nil when none binds this version.
+func latestApproval(a *Assessment, approvals []*Approval) *Approval {
+	var latest *Approval
+
+	for _, rec := range approvals {
+		if rec.Assessment.ID != a.ID || rec.Assessment.Version != a.Version {
+			continue
+		}
+
+		if latest == nil || later(rec, latest) {
+			latest = rec
+		}
+	}
+
+	return latest
+}
+
+// latestRevocation gives the most recent revocation record binding latest by id and digest, or nil.
+func latestRevocation(latest *Approval, revocations []*Revocation) *Revocation {
+	var newest *Revocation
 
 	for _, rev := range revocations {
 		if rev.Approval.ID != latest.ID || rev.Approval.Digest != latest.Digest {
 			continue
 		}
 
-		if review.Revocation == nil || rev.DecidedAt.After(review.Revocation.DecidedAt) {
-			review.Revocation = rev
+		if newest == nil || rev.DecidedAt.After(newest.DecidedAt) {
+			newest = rev
 		}
 	}
 
-	if review.Revocation != nil {
-		review.State = StateRevoked
-	}
-
-	return review
+	return newest
 }
 
 // later says whether a was decided after b (ties by id).

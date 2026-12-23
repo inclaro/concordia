@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/inclaro/concordia/internal/bundle/export"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/redact"
 )
@@ -54,7 +55,7 @@ func explainDecision(run *conformance.Run, finding *conformance.Finding) *decisi
 	}
 
 	if block.Path != "" {
-		lines = append(lines, "    Path: "+locationText(&conformance.Location{Path: block.Path, Line: block.Line}))
+		lines = append(lines, "    Path: "+export.LocationText(&conformance.Location{Path: block.Path, Line: block.Line}))
 	}
 
 	lines = append(lines, decisionStateLines(run, &block)...)

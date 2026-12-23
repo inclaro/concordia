@@ -56,29 +56,40 @@ func ValidateTriggers(triggers []workspace.ADRTrigger) error {
 	seen := map[string]struct{}{}
 
 	for i := range triggers {
-		trig := &triggers[i]
-		fail := func(detail string) error {
-			return diag.Fail(diag.ADR005, diag.Detail(fmt.Sprintf("adr.triggers[%d] %q: %s", i, trig.ID, detail)))
-		}
-
-		if _, dup := seen[trig.ID]; dup {
-			return fail("duplicate trigger ID")
-		}
-
-		seen[trig.ID] = struct{}{}
-
-		if len(trig.Paths) == 0 && len(trig.Architecture) == 0 {
-			return fail("needs paths or architecture kinds")
-		}
-
-		for _, glob := range trig.Paths {
-			if !doublestar.ValidatePattern(glob) {
-				return fail(fmt.Sprintf("invalid glob %q", glob))
-			}
+		if err := validateTrigger(i, &triggers[i], seen); err != nil {
+			return err
 		}
 	}
 
 	return nil
+}
+
+func validateTrigger(index int, trig *workspace.ADRTrigger, seen map[string]struct{}) error {
+	if _, dup := seen[trig.ID]; dup {
+		return triggerProblem(index, trig, "duplicate trigger ID")
+	}
+
+	seen[trig.ID] = struct{}{}
+
+	if len(trig.Paths) == 0 && len(trig.Architecture) == 0 {
+		return triggerProblem(index, trig, "needs paths or architecture kinds")
+	}
+
+	return validateTriggerPaths(index, trig)
+}
+
+func validateTriggerPaths(index int, trig *workspace.ADRTrigger) error {
+	for _, glob := range trig.Paths {
+		if !doublestar.ValidatePattern(glob) {
+			return triggerProblem(index, trig, fmt.Sprintf("invalid glob %q", glob))
+		}
+	}
+
+	return nil
+}
+
+func triggerProblem(index int, trig *workspace.ADRTrigger, detail string) error {
+	return diag.Fail(diag.ADR005, diag.Detail(fmt.Sprintf("adr.triggers[%d] %q: %s", index, trig.ID, detail)))
 }
 
 // LoadDeclarations loads and validates the ADR declarations of the workspace: the lifecycle profile, the triggers,
@@ -90,35 +101,76 @@ func LoadDeclarations(wspace *workspace.Workspace, model *intent.ArchitectureMod
 		return nil, nil //nolint:nilnil // no `adr` configuration is a valid state: nothing is declared.
 	}
 
-	lifecycle, err := NewLifecycle(wspace.ADR.Lifecycle.Active, wspace.ADR.Lifecycle.StatusMap)
+	lifecycle, err := loadWorkspaceLifecycleAndTriggers(wspace.ADR)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := ValidateTriggers(wspace.ADR.Triggers); err != nil {
+	reg, subjects, err := loadAndValidateRegister(wspace, model, compiled)
+	if err != nil {
 		return nil, err
 	}
 
+	inputs, err := buildDeclarationInputs(wspace, reg, lifecycle)
+	if err != nil {
+		return nil, err
+	}
+
+	triggers := wspace.ADR.Triggers
+	if triggers == nil {
+		triggers = []workspace.ADRTrigger{}
+	}
+
+	return &Declarations{Register: reg, Lifecycle: lifecycle, Subjects: subjects, Triggers: triggers, Inputs: inputs}, nil
+}
+
+func loadWorkspaceLifecycleAndTriggers(cfg *workspace.ADR) (*Lifecycle, error) {
+	lifecycle, err := NewLifecycle(cfg.Lifecycle.Active, cfg.Lifecycle.StatusMap)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := ValidateTriggers(cfg.Triggers); err != nil {
+		return nil, err
+	}
+
+	return lifecycle, nil
+}
+
+func loadAndValidateRegister(wspace *workspace.Workspace, model *intent.ArchitectureModel, compiled *policy.CompileResult) (*Register, map[string][]string, error) {
 	reg, err := LoadRegister(wspace.Root, wspace.ADR.Files)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
+	subjects, err := resolveRegisterSubjects(model, reg)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err := ValidateLinks(reg, compiled); err != nil {
+		return nil, nil, err
+	}
+
+	return reg, subjects, nil
+}
+
+func resolveRegisterSubjects(model *intent.ArchitectureModel, reg *Register) (map[string][]string, error) {
 	subjects := make(map[string][]string, len(reg.Entries))
 
 	for i := range reg.Entries {
-		refs, resolveErr := ResolveSubjects(model, &reg.Entries[i])
-		if resolveErr != nil {
-			return nil, resolveErr
+		refs, err := ResolveSubjects(model, &reg.Entries[i])
+		if err != nil {
+			return nil, err
 		}
 
 		subjects[EntryKey(&reg.Entries[i])] = refs
 	}
 
-	if err := ValidateLinks(reg, compiled); err != nil {
-		return nil, err
-	}
+	return subjects, nil
+}
 
+func buildDeclarationInputs(wspace *workspace.Workspace, reg *Register, lifecycle *Lifecycle) ([]conformance.InputRef, error) {
 	profile, err := canonjson.Marshal(map[string]any{
 		"active":    lifecycle.Active(),
 		"statusMap": wspace.ADR.Lifecycle.StatusMap,
@@ -135,10 +187,5 @@ func LoadDeclarations(wspace *workspace.Workspace, model *intent.ArchitectureMod
 	inputs = append(inputs, conformance.InputRef{Path: lifecycleInputPath(wspace), Digest: digest.OfBytes(profile)})
 	slices.SortFunc(inputs, func(a, b conformance.InputRef) int { return canonjson.CompareUTF16(a.Path, b.Path) })
 
-	triggers := wspace.ADR.Triggers
-	if triggers == nil {
-		triggers = []workspace.ADRTrigger{}
-	}
-
-	return &Declarations{Register: reg, Lifecycle: lifecycle, Subjects: subjects, Triggers: triggers, Inputs: inputs}, nil
+	return inputs, nil
 }

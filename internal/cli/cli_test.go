@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,20 @@ import (
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/workspace"
 )
+
+func TestContextErrRedactsAndSanitizesPreservingNewlines(t *testing.T) {
+	t.Parallel()
+
+	var stderr bytes.Buffer
+
+	app := cli.Context{IO: cli.IO{Stderr: &stderr}}
+	app.Err("failed https://user:pw123@host/x\n\t\x1b[31mretry\n")
+
+	want := "failed https://user:[REDACTED:credential]@host/x\n\t\\x1b[31mretry\n"
+	if got := stderr.String(); got != want {
+		t.Errorf("stderr = %q, want %q", got, want)
+	}
+}
 
 func TestVersionPrintsFourLines(t *testing.T) {
 	t.Parallel()
@@ -30,7 +45,7 @@ func TestVersionPrintsFourLines(t *testing.T) {
 		t.Errorf("line 1 = %q", lines[0])
 	}
 
-	if lines[1] != "calm-schema 1.2,1.3" {
+	if lines[1] != "calm-schema 1.2,1.3,1.4" {
 		t.Errorf("line 2 = %q", lines[1])
 	}
 
@@ -38,7 +53,7 @@ func TestVersionPrintsFourLines(t *testing.T) {
 		t.Errorf("line 3 = %q", lines[2])
 	}
 
-	if !regexp.MustCompile(`^cbm (\d+\.\d+\.\d+|missing)$`).MatchString(lines[3]) {
+	if !regexp.MustCompile(`^cbm (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?|missing)$`).MatchString(lines[3]) {
 		t.Errorf("line 4 = %q", lines[3])
 	}
 }
@@ -155,6 +170,22 @@ func TestHandlerErrorsAreMapped(t *testing.T) {
 			return failingClient{err: err}
 		}}
 	}
+
+	t.Run("command errors redact credentials and sanitize terminal controls", func(t *testing.T) {
+		t.Parallel()
+
+		err := errors.New("failed https://user:pw123@host/x\n\x1b[31mretry")
+		res := runWith(t, &runConfig{Dir: dir, Deps: failing(err)}, "clean", "--project", "--yes")
+		requireMappedFailure(t, &res, 7, "CO-WRK-099", "https://user:[REDACTED:credential]@host/x")
+
+		if strings.Contains(res.Stderr, "pw123") || strings.Contains(res.Stderr, "\x1b") {
+			t.Errorf("unsafe stderr = %q", res.Stderr)
+		}
+
+		if !strings.HasSuffix(res.Stderr, "\n") {
+			t.Errorf("stderr lacks its final newline: %q", res.Stderr)
+		}
+	})
 
 	t.Run("an error that is not a diagnostic gives CO-WRK-099 and exit code 7", func(t *testing.T) {
 		t.Parallel()

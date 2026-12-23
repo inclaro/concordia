@@ -179,7 +179,8 @@ func checkWithExecutable(t *testing.T, lock, file string) map[string]any {
 		return fileClient{Client: observation.NewFakeClient(graph.Handler, ""), path: file}
 	}
 
-	if res := setup.run(t, "check"); res.Code == 2 || res.Code == 3 || res.Code == 5 {
+	switch res := setup.run(t, "check"); res.Code {
+	case 2, 3, 5:
 		t.Fatalf("check: exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
 
@@ -217,12 +218,28 @@ func TestCheckRecordsTheCbmDigestInTheToolchain(t *testing.T) {
 	toolchain, _ := results["toolchain"].(map[string]any)
 	cbm, _ := toolchain["cbm"].(map[string]any)
 
-	if cbm["sha256"] != sum {
-		t.Errorf("toolchain.cbm = %v, want sha256 %s", cbm, sum)
+	if cbm["sha256"] != sum || cbm["profileMode"] != "pinned" {
+		t.Errorf("toolchain.cbm = %v, want sha256 %s and profileMode pinned", cbm, sum)
 	}
 
 	if text := resultsDiagnosticText(results); strings.Contains(text, "CBM executable") {
 		t.Errorf("a lock without a digest gave a warning:\n%s", text)
+	}
+}
+
+func TestCheckStrictRefusesUnpinnedExecutable(t *testing.T) {
+	t.Parallel()
+
+	file, _ := fakeExecutable(t)
+	setup := newChkSetup(t, nil, nil)
+	graph := setup.graph
+	setup.cfg.Deps.NewClient = func(*workspace.Workspace, *cli.Context) observation.Client {
+		return fileClient{Client: observation.NewFakeClient(graph.Handler, ""), path: file}
+	}
+
+	res := setup.run(t, "check", "--strict")
+	if res.Code == 0 || !strings.Contains(res.Stderr, "CO-OBS-005") {
+		t.Fatalf("strict pin mismatch = (%d, %q), want non-zero with CO-OBS-005", res.Code, res.Stderr)
 	}
 }
 

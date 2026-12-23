@@ -14,34 +14,6 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
-// ReviewEvidence is what the evaluation bundle records about the review evaluation of a run (design D13): the
-// verification results, the authority configuration that verification used, the trust anchor, and the evidence
-// references that can no longer be resolved. It is not part of results.json.
-type ReviewEvidence struct {
-	Evaluation *assessment.Evaluation
-	// Authorities is the authority configuration that verification used: the trust anchor's when it is readable.
-	Authorities []workspace.Authority
-	// AnchorRef and AnchorRevision are the configured trust anchor and its commit; the revision is empty when
-	// the anchor could not be read.
-	AnchorRef, AnchorRevision string
-	AuthorityDigest           string
-	// NotReproducible lists the evidence references that cannot be resolved or whose content differs from the
-	// recorded digest.
-	NotReproducible []UnresolvedEvidence
-}
-
-// UnresolvedEvidence is an evidence reference of an assessment that cannot be resolved. A historical
-// reproduction of the assessment is not available for it.
-type UnresolvedEvidence struct {
-	Assessment string `json:"assessment"`
-	Evidence   string `json:"evidence"`
-	Ref        string `json:"ref"`
-	// Digest is the digest that the document records; empty when it records none.
-	Digest string `json:"digest,omitempty"`
-	// Reason is `missing` or `digest-differs`.
-	Reason string `json:"reason"`
-}
-
 // Reasons of an unresolved evidence reference.
 const (
 	EvidenceMissing       = "missing"
@@ -49,36 +21,71 @@ const (
 )
 
 // reviewEvidence collects the bundle data of the review evaluation.
-func (c *checker) reviewEvidence(wspace *workspace.Workspace) *ReviewEvidence {
-	review := c.review
-	if review == nil || review.eval == nil || review.set == nil {
+func reviewEvidence(review *reviewRun, wspace *workspace.Workspace) *ReviewEvidence {
+	if !hasReviewEvidence(review) {
 		return nil
 	}
 
-	out := &ReviewEvidence{Evaluation: review.eval, Authorities: []workspace.Authority{}, AuthorityDigest: reviewAuthorityDigest(wspace, review.anchor)}
-
-	switch {
-	case review.anchor.Readable() && review.anchor.Config != nil:
-		out.Authorities = append(out.Authorities, review.anchor.Config.Authorities...)
-	case wspace.Assessments != nil && wspace.Assessments.TrustAnchor == nil:
-		out.Authorities = append(out.Authorities, wspace.Assessments.Authorities...)
+	out := &ReviewEvidence{
+		Evaluation:      review.eval,
+		Authorities:     reviewAuthorities(review, wspace),
+		AuthorityDigest: reviewAuthorityDigest(wspace, review.anchor),
+		NotReproducible: unresolvedAssessments(wspace.Root, review.set.Assessments),
 	}
 
 	if review.anchor != nil {
 		out.AnchorRef, out.AnchorRevision = review.anchor.Ref, review.anchor.Revision
 	}
 
-	for _, a := range review.set.Assessments {
-		for _, evidence := range a.Evidence {
-			if bad := unresolvedEvidence(wspace.Root, a, evidence); bad != nil {
-				out.NotReproducible = append(out.NotReproducible, *bad)
-			}
+	return out
+}
+
+func hasReviewEvidence(review *reviewRun) bool {
+	if review == nil {
+		return false
+	}
+
+	return review.eval != nil && review.set != nil
+}
+
+func reviewAuthorities(review *reviewRun, wspace *workspace.Workspace) []workspace.Authority {
+	out := []workspace.Authority{}
+
+	if review.anchor.Readable() {
+		if review.anchor.Config != nil {
+			return append(out, review.anchor.Config.Authorities...)
 		}
 	}
 
-	slices.SortFunc(out.NotReproducible, func(x, y UnresolvedEvidence) int {
+	if wspace.Assessments != nil && wspace.Assessments.TrustAnchor == nil {
+		return append(out, wspace.Assessments.Authorities...)
+	}
+
+	return out
+}
+
+func unresolvedAssessments(root string, assessments []*assessment.Assessment) []UnresolvedEvidence {
+	unresolved := make([]UnresolvedEvidence, 0, len(assessments))
+
+	for _, a := range assessments {
+		unresolved = append(unresolved, unresolvedOfAssessment(root, a)...)
+	}
+
+	slices.SortFunc(unresolved, func(x, y UnresolvedEvidence) int {
 		return strings.Compare(x.Assessment+"\x00"+x.Evidence, y.Assessment+"\x00"+y.Evidence)
 	})
+
+	return unresolved
+}
+
+func unresolvedOfAssessment(root string, a *assessment.Assessment) []UnresolvedEvidence {
+	var out []UnresolvedEvidence
+
+	for _, evidence := range a.Evidence {
+		if bad := unresolvedEvidence(root, a, evidence); bad != nil {
+			out = append(out, *bad)
+		}
+	}
 
 	return out
 }

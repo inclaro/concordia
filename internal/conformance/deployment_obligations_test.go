@@ -9,6 +9,7 @@ import (
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 // ---- deployedIn: the target taken from the model ----
@@ -26,7 +27,7 @@ func deployedWorld() *world {
 
 // placedIn makes the rule of a placement obligation whose target comes from the model.
 func placedIn(typ policy.ObligationType, mode policy.TargetMode, subjects ...string) policy.RulePlan {
-	return typedRule("T-1", subjects, typ, observation.KindPlacedIn, policy.DirectionFromWorkload, func(s *policy.ObligationSpec) {
+	return testutil.TypedRulePlan("T-1", subjects, &policy.ObligationSpec{Type: typ, Relation: policy.RelationSpec{Kind: observation.KindPlacedIn, Direction: policy.DirectionFromWorkload}}, func(s *policy.ObligationSpec) {
 		s.Relation.TargetMode = mode
 		s.PassCompleteness = policy.CompletenessAny
 	})
@@ -91,7 +92,7 @@ func depExpectViolationAt(t *testing.T, occ *conformance.OccurrenceResult, path,
 func depObligationsByKey(w *world, rule *policy.RulePlan) map[string]conformance.Obligation {
 	byKey := map[string]conformance.Obligation{}
 
-	built := conformance.BuildObligations(rule, w.model, w.typed.Workspace, w.loaded, nil)
+	built := conformance.BuildObligations(rule, &conformance.ObligationInput{Model: w.model, Workspace: w.typed.Workspace, Bindings: w.loaded})
 	for i := range built {
 		byKey[built[i].Subject+"/"+built[i].Environment] = built[i]
 	}
@@ -142,12 +143,12 @@ func TestBuildObligationsKeepsTheIDWhateverTheModelSays(t *testing.T) {
 	other := placedIn(policy.ObligationForbidden, policy.TargetOtherHostingTargets, "billing")
 
 	// The same rule and subject give one ID whatever the model says, and the two targets are two relations.
-	again := conformance.BuildObligations(&declared, typedModel(), w.typed.Workspace, w.loaded, nil)
+	again := conformance.BuildObligations(&declared, &conformance.ObligationInput{Model: typedModel(), Workspace: w.typed.Workspace, Bindings: w.loaded})
 	if again[0].ID != depObligationsByKey(w, &declared)["billing/production"].ID {
 		t.Error("the obligation ID depends on the model")
 	}
 
-	forbidden := conformance.BuildObligations(&other, w.model, w.typed.Workspace, w.loaded, nil)
+	forbidden := conformance.BuildObligations(&other, &conformance.ObligationInput{Model: w.model, Workspace: w.typed.Workspace, Bindings: w.loaded})
 	evalExpectEqual(t, "forbidden target mode", forbidden[0].Relation.TargetMode, policy.TargetOtherHostingTargets)
 
 	if !slices.Equal(forbidden[0].Relation.Target, []string{"ns-prod"}) {
@@ -250,7 +251,7 @@ func TestPlacementInTheDeclaredContainerIsNotEvaluated(t *testing.T) {
 	}
 
 	// With partial coverage the pass is a claim of absence, and it needs complete coverage.
-	w.scope.Predicates = records(observation.CoveragePartial, observation.KindPlacedIn)
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoveragePartial, observation.KindPlacedIn)
 
 	out = w.evaluate()
 	o = obligationOf(t, typedRuleResult(t, &out, "T-1"), "billing", "production")
@@ -495,4 +496,58 @@ func TestReversePlacementIsOnlyForTheNegatedForbiddenTarget(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestForbiddenExplicitTargetWithNoBoundEntityAndNoFactsPasses(t *testing.T) {
+	t.Parallel()
+
+	w := deployedWorld()
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoverageComplete, observation.KindBindingRefersToRole)
+	w.add(resource("wl", "Deployment", "production", "wl"), "billing")
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{
+		Type: policy.ObligationForbidden,
+		Relation: policy.RelationSpec{
+			Kind:       observation.KindBindingRefersToRole,
+			Direction:  policy.DirectionFromSubject,
+			TargetMode: policy.TargetExplicit,
+		},
+	}, func(s *policy.ObligationSpec) {
+		s.Relation.Target = []string{"cluster-admin"}
+	})}
+
+	out := w.evaluate()
+	o := obligationOf(t, typedRuleResult(t, &out, "T-1"), "billing", "production")
+
+	evalExpectEqual(t, "verdict", o.Verdict, conformance.VerdictPass)
+	evalExpectEqual(t, "reason", o.Reason, "")
+}
+
+func TestForbiddenReferencesSecretEdgeToUnboundSecretIsBindingGap(t *testing.T) {
+	t.Parallel()
+
+	w := deployedWorld()
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoverageComplete, observation.KindReferencesSecret)
+	w.add(resource("wl", "Deployment", "production", "wl"), "billing")
+	w.add(resource("sec", "Secret", "production", "prod-secret")) // unbound Secret (e.g., typo in binding)
+	w.edges = []*observation.EvidenceEdge{fact(observation.KindReferencesSecret, "wl", "sec", func(e *observation.EvidenceEdge) {
+		e.Environment = "production"
+	})}
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{
+		Type: policy.ObligationForbidden,
+		Relation: policy.RelationSpec{
+			Kind:       observation.KindReferencesSecret,
+			Direction:  policy.DirectionFromWorkload,
+			TargetMode: policy.TargetExplicit,
+		},
+	}, func(s *policy.ObligationSpec) {
+		s.Relation.Target = []string{"prod-secret"}
+	})}
+
+	out := w.evaluate()
+	o := obligationOf(t, typedRuleResult(t, &out, "T-1"), "billing", "production")
+	gap := occurrenceOfClass(t, o, conformance.OccurrenceBindingGap)
+
+	evalExpectEqual(t, "verdict", o.Verdict, conformance.VerdictUnknown)
+	evalExpectEqual(t, "reason", o.Reason, conformance.ReasonBindingGap)
+	evalExpectEqual(t, "next action", gap.NextAction, conformance.NextActionResolveBinding)
 }

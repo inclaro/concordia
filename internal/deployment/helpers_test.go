@@ -149,60 +149,93 @@ func newWorld() *world {
 	return &world{nodes: map[string]observation.ObservedNode{}, subjects: map[string][]string{}, used: map[string][]string{}}
 }
 
-// workload adds a Deployment resource. objKey is `apps/Deployment/<namespace>/<name>`.
-func (w *world) workload(id, env, file, objKey string) string {
-	w.nodes[id] = observation.ObservedNode{
-		ObservedID: id, Label: "Resource", QualifiedName: "k8s::" + objKey, FilePath: file, StartLine: 1, Environment: env,
-		Properties: map[string]string{"obj_key": objKey},
+type (
+	worldNode   string
+	testEnv     string
+	testService string
+	testPath    string
+	testImage   string
+	testLabel   string
+	testLine    int
+)
+
+type worldEdge struct {
+	props map[string]string
+	kind  observation.CanonicalEdgeKind
+	from  string
+	to    string
+	file  string
+	line  int
+}
+
+// workload adds a Deployment resource. key is `apps/Deployment/<namespace>/<name>`.
+func (w *world) workload(id worldNode, env testEnv, file testPath, key testLabel) worldNode {
+	rawID := string(id)
+	w.nodes[rawID] = observation.ObservedNode{
+		ObservedID: rawID, Label: "Resource", QualifiedName: "k8s::" + string(key), FilePath: string(file), StartLine: 1, Environment: string(env),
+		Properties: map[string]string{"obj_key": string(key)},
 	}
 
 	return id
 }
 
 // bind maps an observed ID to a service through a binding.
-func (w *world) bind(observed, service, bindingID string) {
-	w.subjects[observed] = append(w.subjects[observed], service)
-	w.used[observed] = append(w.used[observed], bindingID)
+func (w *world) bind(observed worldNode, service testService, bindingID testLabel) {
+	rawObs := string(observed)
+	w.subjects[rawObs] = append(w.subjects[rawObs], string(service))
+	w.used[rawObs] = append(w.used[rawObs], string(bindingID))
 }
 
-func (w *world) image(id, repository string) string {
-	w.nodes[id] = observation.ObservedNode{ObservedID: id, Label: observation.LabelImage, QualifiedName: "__image__" + repository}
+func (w *world) image(id worldNode, repository testImage) worldNode {
+	rawID := string(id)
+	w.nodes[rawID] = observation.ObservedNode{ObservedID: rawID, Label: observation.LabelImage, QualifiedName: "__image__" + string(repository)}
 
 	return id
 }
 
-func (w *world) dockerfile(id, file string) string {
-	w.nodes[id] = observation.ObservedNode{ObservedID: id, Label: "Module", QualifiedName: "docker.Dockerfile", FilePath: file}
+func (w *world) dockerfile(id worldNode, file testPath) worldNode {
+	rawID := string(id)
+	w.nodes[rawID] = observation.ObservedNode{ObservedID: rawID, Label: "Module", QualifiedName: "docker.Dockerfile", FilePath: string(file)}
 
 	return id
 }
 
-func (w *world) edge(kind observation.CanonicalEdgeKind, from, to, file string, line int, props map[string]string) {
+func (w *world) edge(spec *worldEdge) {
 	w.next++
 
 	edge := &observation.EvidenceEdge{
-		ID: "edge-" + strconv.Itoa(w.next), From: from, To: to, Kind: kind, Properties: props, Environment: w.nodes[from].Environment,
-		SourceSpan: &observation.SourceSpan{Path: file, Line: line},
+		ID: "edge-" + strconv.Itoa(w.next), From: spec.from, To: spec.to, Kind: spec.kind, Properties: spec.props,
+		Environment: w.nodes[spec.from].Environment,
+		SourceSpan:  &observation.SourceSpan{Path: spec.file, Line: spec.line},
 	}
 	w.edges = append(w.edges, edge)
 }
 
 // uses adds a `uses-image` fact of a container.
-func (w *world) uses(workload, image, container, ref string) {
-	node := w.nodes[workload]
+func (w *world) uses(workload, image worldNode, container testLabel, ref testImage) {
+	node := w.nodes[string(workload)]
 
-	w.edge(observation.KindUsesImage, workload, image, node.FilePath, 1, map[string]string{"container": container, "image": ref, "ref": "image"})
-}
-
-// builtFrom adds a `built-from` fact from an image to a Dockerfile, named by a build command at file:line.
-func (w *world) builtFrom(image, dockerfile string, line int) {
-	w.edge(observation.KindBuiltFrom, image, dockerfile, "", 0, map[string]string{
-		"via": "build", "tool": "docker-build", "file": "Makefile", "line": strconv.Itoa(line),
+	w.edge(&worldEdge{
+		kind: observation.KindUsesImage, from: string(workload), to: string(image), file: node.FilePath, line: 1,
+		props: map[string]string{"container": string(container), "image": string(ref), "ref": "image"},
 	})
 }
 
-func (w *world) baseImage(dockerfile, stage, ref string, line int) {
-	w.edge(observation.KindBaseImage, dockerfile, "", w.nodes[dockerfile].FilePath, line, map[string]string{"image": ref, "stage": stage, "via": "from"})
+// builtFrom adds a `built-from` fact from an image to a Dockerfile, named by a build command at file:line.
+func (w *world) builtFrom(image, dockerfile worldNode, line testLine) {
+	w.edge(&worldEdge{
+		kind: observation.KindBuiltFrom, from: string(image), to: string(dockerfile),
+		props: map[string]string{
+			"via": "build", "tool": "docker-build", "file": "Makefile", "line": strconv.Itoa(int(line)),
+		},
+	})
+}
+
+func (w *world) baseImage(dockerfile worldNode, stage testLabel, ref testImage, line testLine) {
+	w.edge(&worldEdge{
+		kind: observation.KindBaseImage, from: string(dockerfile), file: w.nodes[string(dockerfile)].FilePath, line: int(line),
+		props: map[string]string{"image": string(ref), "stage": string(stage), "via": "from"},
+	})
 }
 
 func (w *world) input(declared []deployment.Environment, ids ...string) *deployment.Input {
@@ -225,7 +258,8 @@ func envs(ids ...string) []deployment.Environment {
 // complete is a coverage record with the status complete.
 func record(predicate, env string, status observation.CoverageStatus, modes ...string) observation.PredicateCoverage {
 	rec := observation.PredicateCoverage{
-		Predicate: predicate, Scope: observation.CoverageScope{Environment: env}, Status: status, LossModes: []observation.LossMode{}, Reasons: []string{},
+		Predicate: predicate, Scope: observation.CoverageScope{Environment: env}, Status: status,
+		LossModes: []observation.LossMode{}, Reasons: []string{},
 	}
 
 	for _, mode := range modes {
@@ -281,11 +315,18 @@ func subjectOf(t *testing.T, trace *deployment.Trace, id, env string) *deploymen
 }
 
 // nodeOf is a service node with no tag.
-func nodeOf(id string) intent.NodeDeclaration {
-	return intent.NodeDeclaration{ID: id, NodeType: "service", Name: id, Tags: []string{}, Bindings: []intent.ExtBinding{}}
+func nodeOf(id testService) intent.NodeDeclaration {
+	raw := string(id)
+
+	return intent.NodeDeclaration{ID: raw, NodeType: "service", Name: raw, Tags: []string{}, Bindings: []intent.ExtBinding{}}
 }
 
 // deployedIn is a deployed-in relationship that lists the nodes.
-func deployedIn(nodes ...string) intent.RelationshipDeclaration {
-	return intent.RelationshipDeclaration{ID: "placement", Kind: intent.RelDeployedIn, Container: "cluster", Targets: nodes}
+func deployedIn(nodes ...testService) intent.RelationshipDeclaration {
+	raw := make([]string, len(nodes))
+	for i, n := range nodes {
+		raw[i] = string(n)
+	}
+
+	return intent.RelationshipDeclaration{ID: "placement", Kind: intent.RelDeployedIn, Container: "cluster", Targets: raw}
 }

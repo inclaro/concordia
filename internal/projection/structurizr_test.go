@@ -14,6 +14,35 @@ import (
 	"github.com/inclaro/concordia/internal/testutil"
 )
 
+func TestFindCLIRelativePathIsAbsolute(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	testutil.WriteTree(t, dir, map[string]string{"fake-cli": "fake executable"})
+
+	if err := os.Chmod("fake-cli", 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok := projection.FindCLI(func(key string) string {
+		if key == projection.EnvStructurizrCLI {
+			return "./fake-cli"
+		}
+
+		return ""
+	})
+	if !ok {
+		t.Fatal("FindCLI did not find ./fake-cli")
+	}
+
+	if !filepath.IsAbs(got) {
+		t.Errorf("FindCLI = %q; want an absolute path", got)
+	}
+
+	if want := filepath.Join(dir, "fake-cli"); got != want {
+		t.Errorf("FindCLI = %q; want %q", got, want)
+	}
+}
+
 // fakeCLI writes a shell script that stands for the Structurizr CLI. version is
 // the version that `version` prints; exportBody runs for `export` with the
 // output directory in $7 (the arguments are `export -workspace F -format X -output D`).
@@ -386,17 +415,33 @@ func TestRunConfinedRefusesDirectivesWithoutStartingTheCLI(t *testing.T) {
 		"parent directory":     "workspace {\n  !include ../part.dsl\n}\n",
 		"missing path":         "workspace {\n  !include\n}\n",
 		"not in allowIncludes": "workspace {\n  !include other.dsl\n}\n",
+		"allowed script":       "workspace {\n  !script run.groovy\n}\n",
+		"allowed plugin":       "workspace {\n  !plugin com.example.P\n}\n",
+		"theme":                "workspace {\n  views {\n    theme https://x\n  }\n}\n",
+		"themes":               "workspace {\n  views {\n    themes a.json b.json\n  }\n}\n",
+		"extends":              "workspace extends ./base.dsl {\n}\n",
+		"midline":              "workspace { !include part.dsl }\n",
+		"quoted directive":     "description \"!include part.dsl\"\n",
+		"reserved output":      "!include out/x\n",
+		"reserved workspace":   "!include workspace.dsl\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			root := t.TempDir()
-			testutil.WriteTree(t, root, map[string]string{"part.dsl": "x\n", "other.dsl": "y\n"})
+			testutil.WriteTree(t, root, map[string]string{
+				"part.dsl": "x\n", "other.dsl": "y\n", "run.groovy": "println 1\n",
+				"com.example.P": "plugin\n", "out/x": "output\n", "workspace.dsl": "workspace {}\n",
+			})
 
 			marker := filepath.Join(t.TempDir(), "started")
 
-			// Only other.dsl is allowed, and only some cases name it.
-			_, err := confinedRun(t, &structurizrTestRun{exportBody: "  touch " + marker, dsl: dsl, allow: []string{"unused.dsl"}, root: root})
+			allow := map[string][]string{
+				"allowed script": {"run.groovy"}, "allowed plugin": {"com.example.P"},
+				"midline": {"part.dsl"}, "quoted directive": {"part.dsl"},
+				"reserved output": {"out/x"}, "reserved workspace": {"workspace.dsl"},
+			}[name]
+			_, err := confinedRun(t, &structurizrTestRun{exportBody: "  touch " + marker, dsl: dsl, allow: allow, root: root})
 
 			structurizrTestExpectDiag(t, err, structurizrTestDiag{code: diag.DGM003, exit: diag.InvalidInput})
 			structurizrTestNotCreated(t, marker, "the CLI was started")

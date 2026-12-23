@@ -182,76 +182,91 @@ func (r *recorder) Fatal(args ...any) { r.t.Fatal(args...) }
 
 func (r *recorder) Fatalf(format string, args ...any) { r.t.Fatalf(format, args...) }
 
-// writeGolden writes one golden file and creates its directory.
-func (s *scenario) writeGolden(path, text string) {
-	s.t.Helper()
-
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		s.t.Fatal(err)
-	}
-
-	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-		s.t.Fatal(err)
-	}
-
-	s.t.Logf("updated %s", path)
+type goldenFileWrite struct {
+	path string
+	text string
 }
 
-// removeGolden removes one golden file that the tool no longer writes.
-func (s *scenario) removeGolden(path string) {
+type goldenCodeFile struct {
+	key  string
+	path string
+}
+
+func (s *scenario) goldenDir() string {
+	return filepath.Join(s.root, s.name)
+}
+
+func (s *scenario) goldenFilesDir() string {
+	return filepath.Join(s.goldenDir(), "files")
+}
+
+// writeGolden writes one golden file and creates its directory.
+func (s *scenario) writeGolden(w goldenFileWrite) {
 	s.t.Helper()
 
-	if err := os.Remove(path); err != nil {
+	if err := os.MkdirAll(filepath.Dir(w.path), 0o750); err != nil {
 		s.t.Fatal(err)
 	}
 
-	s.t.Logf("removed %s", path)
+	if err := os.WriteFile(w.path, []byte(w.text), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+
+	s.t.Logf("updated %s", w.path)
 }
 
 // update rewrites the exit codes and files of the golden directory that differ from the
 // run, adds the ones that the golden directory lacks and removes the ones that the tool no
 // longer writes.
-func (s *scenario) update(dir string) {
+func (s *scenario) update() {
 	s.t.Helper()
 
-	s.updateCodes(dir)
-	s.updateFiles(filepath.Join(dir, "files"))
+	s.updateCodes()
+	s.updateFiles()
 }
 
 // updateCodes rewrites the golden exit codes of the run and removes the ones of steps that no longer exist.
-func (s *scenario) updateCodes(dir string) {
+func (s *scenario) updateCodes() {
 	s.t.Helper()
+
+	dir := s.goldenDir()
 
 	for key, code := range s.codes {
 		path := filepath.Join(dir, key+".code")
 
 		if data, err := os.ReadFile(path); err != nil || strings.TrimSpace(string(data)) != strconv.Itoa(code) {
-			s.writeGolden(path, strconv.Itoa(code)+"\n")
+			s.writeGolden(goldenFileWrite{path: path, text: strconv.Itoa(code) + "\n"})
 		}
 	}
 
-	s.removeStaleCodes(dir)
+	s.removeStaleCodes()
 }
 
 // removeStaleCodes removes the golden exit codes of steps that no longer exist.
-func (s *scenario) removeStaleCodes(dir string) {
+func (s *scenario) removeStaleCodes() {
 	s.t.Helper()
 
-	stale, err := filepath.Glob(filepath.Join(dir, "*.code"))
+	stale, err := filepath.Glob(filepath.Join(s.goldenDir(), "*.code"))
 	if err != nil {
 		s.t.Fatal(err)
 	}
 
 	for _, path := range stale {
 		if _, ok := s.codes[strings.TrimSuffix(filepath.Base(path), ".code")]; !ok {
-			s.removeGolden(path)
+			if err := os.Remove(path); err != nil {
+				s.t.Fatal(err)
+			}
+
+			s.t.Logf("removed %s", path)
 		}
 	}
 }
 
 // updateFiles rewrites the golden files that differ from the run, adds the missing ones and removes the stale ones.
-func (s *scenario) updateFiles(filesDir string) {
+func (s *scenario) updateFiles() {
 	s.t.Helper()
+
+	filesDir := s.goldenFilesDir()
 
 	entries, err := os.ReadDir(filesDir)
 	if err != nil && !os.IsNotExist(err) {
@@ -259,62 +274,62 @@ func (s *scenario) updateFiles(filesDir string) {
 	}
 
 	for _, e := range entries {
-		s.updateFile(filepath.Join(filesDir, e.Name()), e.Name())
+		s.updateFile(e)
 	}
 
 	for name, got := range s.files {
-		if path := filepath.Join(filesDir, name); !fileExists(path) {
-			s.writeGolden(path, got)
+		path := filepath.Join(filesDir, name)
+		if _, err := os.Stat(path); err != nil {
+			s.writeGolden(goldenFileWrite{path: path, text: got})
 		}
 	}
 }
 
 // updateFile rewrites one golden file when it differs from the run and removes it when the run lacks it.
-func (s *scenario) updateFile(path, name string) {
+func (s *scenario) updateFile(entry os.DirEntry) {
 	s.t.Helper()
+
+	name := entry.Name()
+	path := filepath.Join(s.goldenFilesDir(), name)
 
 	got, ok := s.files[name]
 	if !ok {
-		s.removeGolden(path)
+		if err := os.Remove(path); err != nil {
+			s.t.Fatal(err)
+		}
+
+		s.t.Logf("removed %s", path)
 
 		return
 	}
 
 	probe := &recorder{t: s.t}
-	compareFile(probe, name, readGolden(s.t, path), got)
+	compareFile(probe, goldenComparison{name: name, golden: readGolden(s.t, path), got: got})
 
 	if probe.failed {
-		s.writeGolden(path, got)
+		s.writeGolden(goldenFileWrite{path: path, text: got})
 	}
-}
-
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-
-	return err == nil
 }
 
 // compare checks the recorded exit codes and files against the golden directory.
 func (s *scenario) compare() {
 	s.t.Helper()
 
-	dir := filepath.Join(s.root, s.name)
-
 	if os.Getenv(updateGoldenEnv) != "" {
-		s.update(dir)
+		s.update()
 
 		return
 	}
 
-	s.compareCodes(dir)
-	s.compareFiles(dir)
+	s.compareCodes()
+	s.compareFiles()
 }
 
 // compareCodes checks the recorded exit codes against the golden *.code files.
-func (s *scenario) compareCodes(dir string) {
+func (s *scenario) compareCodes() {
 	s.t.Helper()
 
-	goldenCodes, err := filepath.Glob(filepath.Join(dir, "*.code"))
+	goldenCodes, err := filepath.Glob(filepath.Join(s.goldenDir(), "*.code"))
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -325,7 +340,7 @@ func (s *scenario) compareCodes(dir string) {
 		key := strings.TrimSuffix(filepath.Base(p), ".code")
 		seen[key] = true
 
-		s.compareCode(key, p)
+		s.compareCode(goldenCodeFile{key: key, path: p})
 	}
 
 	s.t.Logf("%s: compared %d exit codes and %d files", s.name, len(goldenCodes), len(s.files))
@@ -337,32 +352,32 @@ func (s *scenario) compareCodes(dir string) {
 	}
 }
 
-// compareCode checks the exit code of one step against its golden file p.
-func (s *scenario) compareCode(key, p string) {
+// compareCode checks the exit code of one step against its golden file.
+func (s *scenario) compareCode(code goldenCodeFile) {
 	s.t.Helper()
 
-	want, err := strconv.Atoi(strings.TrimSpace(readGolden(s.t, p)))
+	want, err := strconv.Atoi(strings.TrimSpace(readGolden(s.t, code.path)))
 	if err != nil {
-		s.t.Fatalf("%s: %v", p, err)
+		s.t.Fatalf("%s: %v", code.path, err)
 	}
 
-	got, ok := s.codes[key]
+	got, ok := s.codes[code.key]
 	if !ok {
-		s.t.Errorf("step %s: not run", key)
+		s.t.Errorf("step %s: not run", code.key)
 
 		return
 	}
 
 	if got != want {
-		s.t.Errorf("step %s: exit code %d, golden %d", key, got, want)
+		s.t.Errorf("step %s: exit code %d, golden %d", code.key, got, want)
 	}
 }
 
 // compareFiles checks the recorded files against the golden files directory.
-func (s *scenario) compareFiles(dir string) {
+func (s *scenario) compareFiles() {
 	s.t.Helper()
 
-	entries, err := os.ReadDir(filepath.Join(dir, "files"))
+	entries, err := os.ReadDir(s.goldenFilesDir())
 	if err != nil && !os.IsNotExist(err) {
 		s.t.Fatal(err)
 	}
@@ -372,15 +387,18 @@ func (s *scenario) compareFiles(dir string) {
 	for _, e := range entries {
 		goldenFiles[e.Name()] = true
 
-		s.compareGoldenFile(filepath.Join(dir, "files", e.Name()), e.Name())
+		s.compareGoldenFile(e)
 	}
 
 	s.reportUnexpectedFiles(goldenFiles)
 }
 
-// compareGoldenFile checks the recorded file name against its golden file at path.
-func (s *scenario) compareGoldenFile(path, name string) {
+// compareGoldenFile checks one recorded file against its golden file entry.
+func (s *scenario) compareGoldenFile(entry os.DirEntry) {
 	s.t.Helper()
+
+	name := entry.Name()
+	path := filepath.Join(s.goldenFilesDir(), name)
 
 	got, ok := s.files[name]
 	if !ok {
@@ -389,7 +407,7 @@ func (s *scenario) compareGoldenFile(path, name string) {
 		return
 	}
 
-	compareFile(s.t, name, readGolden(s.t, path), got)
+	compareFile(s.t, goldenComparison{name: name, golden: readGolden(s.t, path), got: got})
 }
 
 // reportUnexpectedFiles fails for each recorded file that has no golden file.

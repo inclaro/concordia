@@ -96,6 +96,7 @@ const (
 	EXC009 = "CO-EXC-009"
 	EXC010 = "CO-EXC-010"
 	EXC011 = "CO-EXC-011"
+	EXC012 = "CO-EXC-012"
 	PRJ001 = "CO-PRJ-001"
 	PRJ002 = "CO-PRJ-002"
 	PRJ005 = "CO-PRJ-005"
@@ -190,7 +191,7 @@ var entries = []Entry{
 	{Code: WRK099, Severity: SeverityError, ExitCode: Internal, Message: "internal error: {detail}"},
 	{Code: INT001, Severity: SeverityError, ExitCode: InvalidInput, Message: "CALM document cannot be read: {detail}"},
 	{Code: INT002, Severity: SeverityError, ExitCode: InvalidInput, Message: "CALM schema violation: {detail}"},
-	{Code: INT003, Severity: SeverityError, ExitCode: InvalidInput, Message: "CALM schema version not supported: {schema}", Suggestion: "Concordia supports CALM schema releases 1.2 and 1.3"},
+	{Code: INT003, Severity: SeverityError, ExitCode: InvalidInput, Message: "CALM schema version not supported: {schema}", Suggestion: "Concordia supports CALM schema releases 1.2, 1.3, and 1.4"},
 	{Code: INT004, Severity: SeverityError, ExitCode: InvalidInput, Message: "duplicate unique-id: {id}"},
 	{Code: INT005, Severity: SeverityError, ExitCode: InvalidInput, Message: "relationship endpoint not found: {id}"},
 	{Code: INT006, Severity: SeverityError, ExitCode: InvalidInput, Message: "pattern violation: {detail}"},
@@ -224,7 +225,7 @@ var entries = []Entry{
 	{Code: BND001, Severity: SeverityError, ExitCode: InvalidInput, Message: "binding refers to an unknown CALM ID: {id}"},
 	{Code: BND002, Severity: SeverityError, ExitCode: InvalidInput, Message: "binding selector not valid: {detail}"},
 	{Code: BND003, Severity: SeverityError, ExitCode: InvalidInput, Message: "ambiguous exclusive binding: {detail}"},
-	{Code: BND004, Severity: SeverityError, ExitCode: InvalidInput, Message: "required binding matched zero entities: {id}"},
+	{Code: BND004, Severity: SeverityError, ExitCode: InvalidInput, Message: "required binding matched zero entities: {id}", Suggestion: "check the selector path, name, and environment, or set `required: false` if the target does not exist yet or is only produced by an unrendered template"},
 	{Code: BND005, Severity: SeverityWarning, ExitCode: NoExit, Message: "observed entity has no binding: {path}"},
 	{Code: BND006, Severity: SeverityError, ExitCode: InvalidInput, Message: "duplicate binding ID: {id}"},
 	{Code: BND008, Severity: SeverityError, ExitCode: InvalidInput, Message: "binding with cardinality one matched more than one entity: {detail}"},
@@ -268,6 +269,7 @@ var entries = []Entry{
 	{Code: EXC009, Severity: SeverityWarning, ExitCode: NoExit, Message: "scoped waiver not applied: {detail}"},
 	{Code: EXC010, Severity: SeverityWarning, ExitCode: NoExit, Message: "scoped waiver matches no current finding: {detail}"},
 	{Code: EXC011, Severity: SeverityWarning, ExitCode: NoExit, Message: "compensating evidence unresolved or digest differs: {detail}"},
+	{Code: EXC012, Severity: SeverityWarning, ExitCode: NoExit, Message: "baseline entry expired: {id} (expired {expires})"},
 	{Code: PRJ001, Severity: SeverityError, ExitCode: Toolchain, Message: "Structurizr CLI not available; it is needed for {format}", Suggestion: "install the Structurizr CLI (https://docs.structurizr.com/cli) and put structurizr-cli, structurizr.sh or structurizr on the PATH, or set STRUCTURIZR_CLI to its path; only the DSL output works without it"},
 	{Code: PRJ002, Severity: SeverityError, ExitCode: AdapterFailure, Message: "Structurizr validate or export failed: {detail}"},
 	{Code: PRJ005, Severity: SeverityError, ExitCode: InvalidInput, Message: "C4 level mapping not valid: {detail}"},

@@ -100,6 +100,6 @@ type FactSource interface {
 // FileDigesterAt binds the file reads of a FactSource to one revision for Contract.Seal.
 func FileDigesterAt(ctx context.Context, facts FactSource, revision string) FileDigester {
 	return func(path string) (string, bool, error) {
-		return facts.FileDigest(ctx, revision, path) //nolint:wrapcheck // the FactSource error is already specific; Seal wraps it with the path.
+		return facts.FileDigest(ctx, revision, path)
 	}
 }

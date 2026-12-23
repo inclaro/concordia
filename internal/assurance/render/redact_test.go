@@ -63,6 +63,13 @@ func TestSecretValuesNeverEnterTheEvidence(t *testing.T) {
 	t.Parallel()
 
 	res := renderPlainFixture(t, "production", "plain")
+	assertEvidenceHasNoSeeds(t, res)
+	assertSecretDocumentRedacted(t, res)
+	golden(t, "plain-redactions.json", res.Redactions)
+}
+
+func assertEvidenceHasNoSeeds(t *testing.T, res *render.Result) {
+	t.Helper()
 
 	serialized, err := canonjson.Marshal(res)
 	if err != nil {
@@ -79,6 +86,10 @@ func TestSecretValuesNeverEnterTheEvidence(t *testing.T) {
 			t.Errorf("the value %q is in the evidence", seed)
 		}
 	}
+}
+
+func assertSecretDocumentRedacted(t *testing.T, res *render.Result) {
+	t.Helper()
 
 	secret := res.Resource(&render.ResourceID{Environment: "production", Cluster: "prod-eu", Kind: "Secret", Namespace: "payments", Name: "api-secrets"})
 	if secret == nil {
@@ -98,8 +109,6 @@ func TestSecretValuesNeverEnterTheEvidence(t *testing.T) {
 	if got := fmt.Sprint(stringData["password"]); got != redact.Marker(redact.ClassSecretData) {
 		t.Errorf("stringData.password = %v", got)
 	}
-
-	golden(t, "plain-redactions.json", res.Redactions)
 }
 
 // documentsOf gives the redacted documents of a result, the only place where document content is kept.
@@ -121,19 +130,25 @@ func TestRedactionsNeverHoldAValue(t *testing.T) {
 	}
 
 	for _, rec := range res.Redactions {
-		raw, err := json.Marshal(rec)
-		if err != nil {
-			t.Fatal(err)
-		}
+		assertRedactionRecordSafe(t, rec)
+	}
+}
 
-		for _, seed := range seeds {
-			if strings.Contains(string(raw), seed) {
-				t.Errorf("record %s holds a value", raw)
-			}
-		}
+func assertRedactionRecordSafe(t *testing.T, rec redact.Record) {
+	t.Helper()
 
-		if rec.File == "" || rec.Class == "" {
-			t.Errorf("record %+v has no file or class", rec)
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, seed := range seeds {
+		if strings.Contains(string(raw), seed) {
+			t.Errorf("record %s holds a value", raw)
 		}
+	}
+
+	if rec.File == "" || rec.Class == "" {
+		t.Errorf("record %+v has no file or class", rec)
 	}
 }

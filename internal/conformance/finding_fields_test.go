@@ -9,6 +9,7 @@ import (
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 // nextActions is the vocabulary of OUT-02.
@@ -29,10 +30,9 @@ func forbiddenCallWorld() *world {
 	w.add(observation.ObservedNode{ObservedID: "cbm:p:a", Label: "Module", QualifiedName: "a", FilePath: "services/billing/a.ts"}, "billing")
 	w.add(observation.ObservedNode{ObservedID: "cbm:p:b", Label: "Module", QualifiedName: "b", FilePath: "services/ledger/b.ts"}, "ledger")
 	w.edges = []*observation.EvidenceEdge{fact(observation.KindCallsService, "a", "b", nil)}
-	w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing"}, policy.ObligationForbidden, observation.KindCallsService, policy.DirectionFromSubject,
-		func(s *policy.ObligationSpec) {
-			s.Relation.Target, s.Scope.Environments = []string{"ledger"}, []string{}
-		})}
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationForbidden, Relation: policy.RelationSpec{Kind: observation.KindCallsService, Direction: policy.DirectionFromSubject}}, func(s *policy.ObligationSpec) {
+		s.Relation.Target, s.Scope.Environments = []string{"ledger"}, []string{}
+	})}
 
 	return w
 }
@@ -227,7 +227,9 @@ func TestOut02UnknownObligationHasAFindingThatExplainsTheGap(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []unknownFindingCase{
-		{"partial coverage", func(w *world) { w.scope.Predicates = records(observation.CoveragePartial, observation.KindUsesImage) }, conformance.ReasonCoverageIncomplete, "supply evidence"},
+		{"partial coverage", func(w *world) {
+			w.scope.Predicates = testutil.CoverageRecords(observation.CoveragePartial, observation.KindUsesImage)
+		}, conformance.ReasonCoverageIncomplete, "supply evidence"},
 		{"limit exceeded", func(w *world) {
 			w.scope.Breaches = []conformance.LimitBreach{{Limit: conformance.LimitGraphMaxEdges, Configured: 1, Observed: 2}}
 		}, conformance.ReasonLimitExceeded, "fix analysis configuration"},
@@ -237,7 +239,7 @@ func TestOut02UnknownObligationHasAFindingThatExplainsTheGap(t *testing.T) {
 
 			w := newWorld(observation.KindUsesImage)
 			tc.edit(w)
-			w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing"}, policy.ObligationRequired, observation.KindUsesImage, policy.DirectionFromWorkload, nil)}
+			w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, nil)}
 
 			out := w.evaluate()
 			rule := typedRuleResult(t, &out, "T-1")
@@ -261,8 +263,8 @@ func TestOut02UnknownFindingIsLeftOutWhenTheRuleIgnoresUnknown(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(observation.KindUsesImage)
-	w.scope.Predicates = records(observation.CoveragePartial, observation.KindUsesImage)
-	w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing"}, policy.ObligationRequired, observation.KindUsesImage, policy.DirectionFromWorkload, nil)}
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoveragePartial, observation.KindUsesImage)
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, nil)}
 	w.plans[0].EvidenceRequirements.OnUnknown = policy.UnknownIgnore
 
 	out := w.evaluate()
@@ -279,11 +281,10 @@ func TestOut02BindingGapKeepsItsFindingAndGetsNoSecondOne(t *testing.T) {
 	w.add(observation.ObservedNode{ObservedID: "cbm:p:a", Label: "Module", QualifiedName: "a", FilePath: "services/billing/a.ts"}, "billing")
 	w.add(observation.ObservedNode{ObservedID: "cbm:p:b", Label: "Module", QualifiedName: "b", FilePath: "services/other/b.ts"})
 	w.edges = []*observation.EvidenceEdge{fact(observation.KindCallsService, "a", "b", nil)}
-	w.scope.Predicates = records(observation.CoverageComplete, observation.KindCallsService)
-	w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing"}, policy.ObligationForbidden, observation.KindCallsService, policy.DirectionFromSubject,
-		func(s *policy.ObligationSpec) {
-			s.Relation.Target, s.Scope.Environments = []string{"ledger"}, []string{}
-		})}
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoverageComplete, observation.KindCallsService)
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationForbidden, Relation: policy.RelationSpec{Kind: observation.KindCallsService, Direction: policy.DirectionFromSubject}}, func(s *policy.ObligationSpec) {
+		s.Relation.Target, s.Scope.Environments = []string{"ledger"}, []string{}
+	})}
 
 	out := w.evaluate()
 

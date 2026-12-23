@@ -92,6 +92,7 @@ type Result struct {
 type Evaluator struct {
 	namespaces map[string]*Namespace
 	workloads  map[string]*Workload
+	ambiguous  map[string]bool
 	in         *Input
 	podRanges  []netip.Prefix
 	gate       []assurance.Gap
@@ -106,16 +107,14 @@ func New(input *Input) *Evaluator {
 		in:         input,
 		namespaces: make(map[string]*Namespace, len(input.Namespaces)),
 		workloads:  make(map[string]*Workload, len(input.Workloads)),
+		ambiguous:  make(map[string]bool),
 	}
 
 	for i := range input.Namespaces {
 		evaluator.namespaces[input.Namespaces[i].Name] = &input.Namespaces[i]
 	}
 
-	for i := range input.Workloads {
-		work := &input.Workloads[i]
-		evaluator.workloads[work.Namespace+"/"+work.Name] = work
-	}
+	evaluator.indexWorkloads()
 
 	for _, cidr := range input.PodRanges {
 		prefix, err := netip.ParsePrefix(cidr)
@@ -139,6 +138,21 @@ func New(input *Input) *Evaluator {
 	return evaluator
 }
 
+func (e *Evaluator) indexWorkloads() {
+	for i := range e.in.Workloads {
+		work := &e.in.Workloads[i]
+
+		key := work.Namespace + "/" + work.Name
+		if _, exists := e.workloads[key]; exists {
+			e.ambiguous[key] = true
+
+			continue
+		}
+
+		e.workloads[key] = work
+	}
+}
+
 // InputDigest is the digest of the evaluated input.
 func (e *Evaluator) InputDigest() string { return e.in.Digest() }
 
@@ -157,42 +171,73 @@ func (e *Evaluator) Evaluate(query *Query) Result {
 		return unknownResult(&res, evaluate.ReasonRenderedEvidenceMissing, e.gate)
 	}
 
-	proto := strings.ToUpper(query.Protocol)
-	if proto == "" {
-		proto = ProtocolTCP
+	if gaps := validatePort(query.Port); len(gaps) > 0 {
+		return unknownResult(&res, evaluate.ReasonUnsupportedConstruct, gaps)
 	}
 
-	if query.Port < 1 || query.Port > maxPort {
-		return unknownResult(&res, evaluate.ReasonUnsupportedConstruct,
-			[]assurance.Gap{{Kind: evaluate.GapInvalidPeer, Detail: fmt.Sprintf("query port %d is not in 1-65535", query.Port)}})
-	}
-
-	src, fromGaps := e.resolve(query.From)
-	dest, toGaps := e.resolve(query.To)
-
-	if src.invalid || dest.invalid {
-		return unknownResult(&res, evaluate.ReasonSubjectNotFound, slices.Concat(fromGaps, toGaps))
-	}
-
-	if src.workload == nil && dest.workload == nil {
-		return unknownResult(&res, evaluate.ReasonSubjectNotFound, []assurance.Gap{{
-			Kind:   evaluate.GapWorkloadMissing,
-			Detail: "a query needs a workload at one end; traffic between two addresses is not evaluated",
-		}})
-	}
-
-	if gaps := slices.Concat(fromGaps, toGaps); len(gaps) > 0 {
-		reason := evaluate.ReasonCoverageIncomplete
-		if slices.ContainsFunc(gaps, func(g assurance.Gap) bool { return g.Kind == evaluate.GapWorkloadMissing }) {
-			reason = evaluate.ReasonSubjectNotFound
-		}
-
+	src, dest, reason, gaps := e.resolveEndpoints(query)
+	if reason != "" {
 		return unknownResult(&res, reason, gaps)
 	}
 
 	res.Assumptions = []string{assumptionEnforced}
+	dirs := e.evaluateDirections(&res, src, dest, query)
+	combine(&res, dirs)
 
+	return res
+}
+
+func normalizeProtocol(protocol string) string {
+	proto := strings.ToUpper(protocol)
+	if proto == "" {
+		return ProtocolTCP
+	}
+
+	return proto
+}
+
+func validatePort(port int) []assurance.Gap {
+	if port < 1 || port > maxPort {
+		return []assurance.Gap{{Kind: evaluate.GapInvalidPeer, Detail: fmt.Sprintf("query port %d is not in 1-65535", port)}}
+	}
+
+	return nil
+}
+
+func (e *Evaluator) resolveEndpoints(query *Query) (src, dest endpoint, reason string, gaps []assurance.Gap) {
+	src, fromGaps := e.resolve(query.From)
+	dest, toGaps := e.resolve(query.To)
+
+	if src.invalid || dest.invalid {
+		return src, dest, evaluate.ReasonSubjectNotFound, slices.Concat(fromGaps, toGaps)
+	}
+
+	if src.workload == nil && dest.workload == nil {
+		return src, dest, evaluate.ReasonSubjectNotFound, []assurance.Gap{{
+			Kind:   evaluate.GapWorkloadMissing,
+			Detail: "a query needs a workload at one end; traffic between two addresses is not evaluated",
+		}}
+	}
+
+	if allGaps := slices.Concat(fromGaps, toGaps); len(allGaps) > 0 {
+		return src, dest, gapReason(allGaps), allGaps
+	}
+
+	return src, dest, "", nil
+}
+
+func gapReason(gaps []assurance.Gap) string {
+	if slices.ContainsFunc(gaps, func(g assurance.Gap) bool { return g.Kind == evaluate.GapWorkloadMissing }) {
+		return evaluate.ReasonSubjectNotFound
+	}
+
+	return evaluate.ReasonCoverageIncomplete
+}
+
+func (e *Evaluator) evaluateDirections(res *Result, src, dest endpoint, query *Query) []*DirectionResult {
 	var dirs []*DirectionResult
+
+	proto := normalizeProtocol(query.Protocol)
 
 	if src.workload != nil {
 		d := e.direction(&dirCtx{
@@ -210,9 +255,7 @@ func (e *Evaluator) Evaluate(query *Query) Result {
 		dirs = append(dirs, &d)
 	}
 
-	combine(&res, dirs)
-
-	return res
+	return dirs
 }
 
 // maxPort is the highest TCP, UDP, or SCTP port number.
@@ -240,7 +283,14 @@ func (e *Evaluator) resolve(end Endpoint) (endpoint, []assurance.Gap) {
 		return endpoint{addr: addr.Unmap()}, nil
 	}
 
-	work, ok := e.workloads[end.Namespace+"/"+end.Workload]
+	key := end.Namespace + "/" + end.Workload
+	if e.ambiguous[key] {
+		return endpoint{invalid: true}, []assurance.Gap{{
+			Kind: evaluate.GapAmbiguousWorkload, Detail: key,
+		}}
+	}
+
+	work, ok := e.workloads[key]
 	if !ok {
 		return endpoint{invalid: true}, []assurance.Gap{{
 			Kind: evaluate.GapWorkloadMissing, Detail: fmt.Sprintf("workload %s/%s is not in the rendered input", end.Namespace, end.Workload),
@@ -282,29 +332,35 @@ func unknownResult(res *Result, reason string, gaps []assurance.Gap) Result {
 
 // combine joins the directions: traffic needs every direction to allow it, so one denied direction denies it even
 // when the other is unknown, and unknown beats allowed.
-func combine(res *Result, dirs []*DirectionResult) {
+func combinedVerdict(dirs []*DirectionResult) Verdict {
 	verdict := Allowed
 
-	for _, d := range dirs {
-		switch {
-		case d.Verdict == Denied:
-			verdict = Denied
-		case d.Verdict == Unknown && verdict != Denied:
+	for _, dir := range dirs {
+		if dir.Verdict == Denied {
+			return Denied
+		}
+
+		if dir.Verdict == Unknown {
 			verdict = Unknown
 		}
 	}
 
+	return verdict
+}
+
+func combine(res *Result, dirs []*DirectionResult) {
+	verdict := combinedVerdict(dirs)
 	res.Verdict = verdict
 
-	for _, d := range dirs {
-		if d.Verdict != verdict {
+	for _, dir := range dirs {
+		if dir.Verdict != verdict {
 			continue
 		}
 
-		res.Policies = append(res.Policies, d.Policies...)
+		res.Policies = append(res.Policies, dir.Policies...)
 
 		if verdict == Unknown {
-			res.Gaps = append(res.Gaps, d.Gaps...)
+			res.Gaps = append(res.Gaps, dir.Gaps...)
 		}
 	}
 

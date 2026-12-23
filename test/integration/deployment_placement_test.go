@@ -156,7 +156,7 @@ func TestPlacementModelWithoutDeployedInHasNoObligation(t *testing.T) {
 
 	d := deploymentRun(t, &deploymentSpec{
 		architecture: deploymentArchitectureWithoutPlacement,
-		bindings:     plcBindings(workloadBinding("bind-api-workload", "api-service", "production", "api", "payments")),
+		bindings:     plcBindings(workloadBinding(&workloadBindingSpec{id: "bind-api-workload", node: "api-service", env: "production", name: "api", namespace: "payments"})),
 	})
 
 	for _, id := range plcBothRules() {
@@ -173,8 +173,8 @@ func TestPlacementViolationIsAdvisoryByDefault(t *testing.T) {
 
 	// Both environments are bound completely, so that the only findings are the placement violations of the worker.
 	bindings := plcBindings(
-		workloadBinding("bind-api-workload", "api-service", "production", "api", "payments"),
-		workloadBinding("bind-api-staging", "api-service", "staging", "api", "payments-staging"),
+		workloadBinding(&workloadBindingSpec{id: "bind-api-workload", node: "api-service", env: "production", name: "api", namespace: "payments"}),
+		workloadBinding(&workloadBindingSpec{id: "bind-api-staging", node: "api-service", env: "staging", name: "api", namespace: "payments-staging"}),
 		plcNamespace("bind-ns-prod", "prod-cluster", "production", "payments"),
 		plcNamespace("bind-ns-staging", "prod-cluster", "staging", "payments-staging"),
 	)
@@ -332,14 +332,14 @@ func plcDeploysSpec() *deploymentSpec {
 	// `kubectl apply -f k8s/prod/deployment.yaml` and `helm upgrade`. The scripts are bound to the worker, which has no workload.
 	head := strings.Replace(deploymentWorkspaceHead, "  files: []\n", "  files: [policies/deploys.policy.yaml]\n", 1)
 	policyText := "apiVersion: concordia.io/v1alpha1\nkind: PolicyPack\nmetadata:\n  id: deploys\n  version: 1.0.0\nrules:\n" +
-		forbidRule("CO-DEP-100", "worker-service", "api-service", "deploys")
+		forbidRule(&forbidRuleSpec{id: "CO-DEP-100", subject: "worker-service", target: "api-service", edges: "deploys"})
 
 	return &deploymentSpec{
 		files: map[string]string{
 			"concordia.yaml":               head + deploymentCheck + plcEnvironments("scripts/**"),
 			"policies/deploys.policy.yaml": policyText,
 		},
-		extraBindings: sourceRootBinding("bind-scripts", "worker-service", "scripts/**"),
+		extraBindings: sourceRootBinding(&sourceRootBindingSpec{id: "bind-scripts", node: "worker-service", glob: "scripts/**"}),
 	}
 }
 

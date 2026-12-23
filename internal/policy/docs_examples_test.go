@@ -45,38 +45,57 @@ func policyExample(t *testing.T, text string) string {
 	}
 }
 
+type docPath string
+
+func countTypedRules(info *policy.PackInfo) int {
+	typed := 0
+
+	for i := range info.Rules {
+		if info.Rules[i].Obligation != nil {
+			typed++
+		}
+	}
+
+	return typed
+}
+
+func verifyDocExamples(t *testing.T, doc docPath) (verified, typed int) {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(string(doc))))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i, match := range yamlFence.FindAllStringSubmatch(string(data), -1) {
+		text := policyExample(t, match[1])
+		if text == "" {
+			continue
+		}
+
+		info, problems := policy.DescribePack(policy.PolicyFile{Path: string(doc), Text: text})
+		if len(problems) > 0 {
+			t.Errorf("%s example %d does not verify: %+v\n%s", doc, i+1, problems, match[1])
+
+			continue
+		}
+
+		verified++
+		typed += countTypedRules(&info)
+	}
+
+	return verified, typed
+}
+
 func TestEveryPolicyExampleInTheDocsVerifies(t *testing.T) {
 	t.Parallel()
 
 	verified, typed := 0, 0
 
 	for _, doc := range docsWithPolicyExamples {
-		data, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(doc)))
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		for i, match := range yamlFence.FindAllStringSubmatch(string(data), -1) {
-			text := policyExample(t, match[1])
-			if text == "" {
-				continue
-			}
-
-			info, problems := policy.DescribePack(policy.PolicyFile{Path: doc, Text: text})
-			if len(problems) > 0 {
-				t.Errorf("%s example %d does not verify: %+v\n%s", doc, i+1, problems, match[1])
-
-				continue
-			}
-
-			verified++
-
-			for j := range info.Rules {
-				if info.Rules[j].Obligation != nil {
-					typed++
-				}
-			}
-		}
+		v, ty := verifyDocExamples(t, docPath(doc))
+		verified += v
+		typed += ty
 	}
 
 	// The documentation shows typed rules, and each of them verified.

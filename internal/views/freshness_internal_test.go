@@ -9,17 +9,27 @@ import (
 	"github.com/inclaro/concordia/internal/projection"
 )
 
+type exportFailureCase struct {
+	err    error
+	name   string
+	reason string
+	status Status
+}
+
+func (tc exportFailureCase) matches(reason, detail string, status Status) bool {
+	if detail == "" {
+		return false
+	}
+
+	return reason == tc.reason && status == tc.status
+}
+
 func TestClassifyExportFailure(t *testing.T) {
 	t.Parallel()
 
 	include := &projection.IncludeUnavailableError{Path: "docs/shared.dsl", Err: errors.New("no such file")}
 
-	for _, tc := range []struct {
-		err    error
-		name   string
-		reason string
-		status Status
-	}{
+	for _, tc := range []exportFailureCase{
 		{err: fmt.Errorf("export: %w", include), name: "include", reason: ReasonIncludeUnavailable, status: StatusUnknown},
 		{err: diag.Fail(diag.PRJ001, diag.Params{"format": "export"}), name: "no CLI", reason: ReasonGeneratorUnavailable, status: StatusUnknown},
 		{err: diag.Fail(diag.DGM004, diag.Detail("found 1.0, pinned 2025.11.09")), name: "other version", reason: ReasonGeneratorUnavailable, status: StatusUnknown},
@@ -31,7 +41,7 @@ func TestClassifyExportFailure(t *testing.T) {
 			t.Parallel()
 
 			reason, detail, status := classifyExportFailure(tc.err)
-			if reason != tc.reason || status != tc.status || detail == "" {
+			if !tc.matches(reason, detail, status) {
 				t.Errorf("classifyExportFailure = %q, %q, %s", reason, detail, status)
 			}
 		})

@@ -42,7 +42,7 @@ func docTable(t *testing.T, prefix string) []string {
 	return out
 }
 
-func TestDocumentedReasonsEqualTheConstants(t *testing.T) {
+func knownDocumentedReasons() map[string]bool {
 	known := map[string]bool{
 		adr.EvidenceNoRevision: true, adr.EvidenceNoCapability: true, adr.EvidenceExtractionIncomplete: true,
 		adr.EvidenceNotCommitted: true, string(adr.PresenceUncommittedEdit): true, string(adr.PresenceNotRecognized): true,
@@ -51,33 +51,50 @@ func TestDocumentedReasonsEqualTheConstants(t *testing.T) {
 		known[string(r)] = true
 	}
 
-	documented := docTable(t, "| Reason |")
-	if len(documented) == 0 {
-		t.Fatal("the page has no reason table")
-	}
+	return known
+}
+
+func assertDocumentedReasonsKnown(t *testing.T, documented []string, known map[string]bool) {
+	t.Helper()
 
 	for _, r := range documented {
 		if !known[r] {
 			t.Errorf("documented reason %q is not a constant of internal/adr", r)
 		}
 	}
+}
 
-	// Every finding reason is documented.
-	for _, want := range adr.Reasons {
-		if !slices.Contains(documented, string(want)) {
-			t.Errorf("reason %q is not documented", want)
-		}
-	}
+func assertReasonsDocumented(t *testing.T, documented, wants []string) {
+	t.Helper()
 
-	// So is every evidence reason of an unknown result.
-	for _, want := range []string{
-		adr.EvidenceNoRevision, adr.EvidenceNoCapability, adr.EvidenceExtractionIncomplete,
-		string(adr.PresenceUncommittedEdit), string(adr.PresenceNotRecognized),
-	} {
+	for _, want := range wants {
 		if !slices.Contains(documented, want) {
 			t.Errorf("reason %q is not documented", want)
 		}
 	}
+}
+
+func TestDocumentedReasonsEqualTheConstants(t *testing.T) {
+	documented := docTable(t, "| Reason |")
+	if len(documented) == 0 {
+		t.Fatal("the page has no reason table")
+	}
+
+	assertDocumentedReasonsKnown(t, documented, knownDocumentedReasons())
+
+	// Every finding reason is documented.
+	findingReasons := make([]string, len(adr.Reasons))
+	for i, want := range adr.Reasons {
+		findingReasons[i] = string(want)
+	}
+
+	assertReasonsDocumented(t, documented, findingReasons)
+
+	// So is every evidence reason of an unknown result.
+	assertReasonsDocumented(t, documented, []string{
+		adr.EvidenceNoRevision, adr.EvidenceNoCapability, adr.EvidenceExtractionIncomplete,
+		string(adr.PresenceUncommittedEdit), string(adr.PresenceNotRecognized),
+	})
 }
 
 func TestDocumentedObligationsEqualTheConstants(t *testing.T) {

@@ -125,6 +125,28 @@ func assertPlainDirectory(t *testing.T, g *workspace.CliGit, wantFiles []string)
 	equalList(t, dirty, []string{})
 }
 
+func expectDirtyFiles(t *testing.T, g *workspace.CliGit, want []string) {
+	t.Helper()
+
+	dirty, err := g.DirtyFiles(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	equalList(t, dirty, want)
+}
+
+func expectListFiles(t *testing.T, g *workspace.CliGit, want []string) {
+	t.Helper()
+
+	files, err := g.ListFiles(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	equalList(t, files, want)
+}
+
 func TestCliGitInRepositoryAlsoInSubdirectory(t *testing.T) {
 	t.Parallel()
 
@@ -143,49 +165,22 @@ func TestCliGitInRepositoryAlsoInSubdirectory(t *testing.T) {
 		t.Fatalf("revision %q, err %v", rev, err)
 	}
 
-	dirty, err := g.DirtyFiles(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	equalList(t, dirty, []string{})
+	expectDirtyFiles(t, g, []string{})
 
 	write(t, filepath.Join(dir, "ws", "src", "a.ts"), "2")
 	write(t, filepath.Join(dir, "ws", "src", "new.ts"), "n")
 	write(t, filepath.Join(dir, "ws", "ignored.txt"), "i")
 	write(t, filepath.Join(dir, "other.txt"), "changed outside the workspace")
 
-	dirty, err = g.DirtyFiles(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	equalList(t, dirty, []string{srcA, srcNew})
-
-	files, err := g.ListFiles(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	equalList(t, files, []string{workspaceFile, srcA, srcNew})
+	expectDirtyFiles(t, g, []string{srcA, srcNew})
+	expectListFiles(t, g, []string{workspaceFile, srcA, srcNew})
 
 	if err := os.Remove(filepath.Join(dir, "ws", "src", "a.ts")); err != nil {
 		t.Fatal(err)
 	}
 
-	files, err = g.ListFiles(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	equalList(t, files, []string{workspaceFile, srcNew})
-
-	dirty, err = g.DirtyFiles(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	equalList(t, dirty, []string{srcA, srcNew})
+	expectListFiles(t, g, []string{workspaceFile, srcNew})
+	expectDirtyFiles(t, g, []string{srcA, srcNew})
 }
 
 func TestCliGitChangedFilesSinceMergeBase(t *testing.T) {
@@ -262,6 +257,98 @@ func TestDirtyTreeDigestDependsOnContentAndDeletionNotOrder(t *testing.T) {
 
 	if got := digestOf("a.txt", "b.txt", "gone.txt"); got == d1 {
 		t.Fatal("content change did not change the digest")
+	}
+}
+
+func TestCliGitDirtyFilesIncludesRenameOriginOutsideWorkspace(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	testutil.WriteTree(t, dir, map[string]string{"sub/a": "content"})
+	testutil.Git(t, dir, "init", "-q")
+	testutil.Git(t, dir, "add", "-A")
+	testutil.Git(t, dir, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+	testutil.Git(t, dir, "mv", "sub/a", "b")
+
+	files, err := workspace.NewCliGit(filepath.Join(dir, "sub")).DirtyFiles(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	equalList(t, files, []string{"a"})
+}
+
+func TestCliGitShowFileRejectsInvalidPathAndDirectories(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	testutil.WriteTree(t, dir, map[string]string{"dir/a": "content", "x": "outside"})
+	testutil.Git(t, dir, "init", "-q")
+	testutil.Git(t, dir, "add", "-A")
+	testutil.Git(t, dir, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+
+	t.Run("parent path", func(t *testing.T) {
+		t.Parallel()
+
+		_, found, err := workspace.NewCliGit(filepath.Join(dir, "dir")).ShowFile(t.Context(), "HEAD", "../x")
+
+		var de *diag.Error
+		if !errors.As(err, &de) || de.Diagnostic.Code != diag.WRK012 {
+			t.Fatalf("err %v; want CO-WRK-012", err)
+		}
+
+		if found {
+			t.Fatal("invalid path was found")
+		}
+	})
+	t.Run("directory", func(t *testing.T) {
+		t.Parallel()
+
+		content, found, err := workspace.NewCliGit(dir).ShowFile(t.Context(), "HEAD", "dir")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if found || content != nil {
+			t.Fatalf("content %q, found %v; want absent file", content, found)
+		}
+	})
+}
+
+func TestDirtyTreeDigestHandlesDirectoriesDeterministically(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	testutil.WriteTree(t, dir, map[string]string{"nested/a": "content"})
+
+	first, err := workspace.DirtyTreeDigest(dir, []string{"nested/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := workspace.DirtyTreeDigest(dir, []string{"nested/"})
+	if err != nil || first != second {
+		t.Fatalf("digests %q, %q; err %v", first, second, err)
+	}
+
+	deleted, err := workspace.DirtyTreeDigest(dir, []string{"missing/"})
+	if err != nil || first == deleted {
+		t.Fatalf("directory digest %q, deletion digest %q; err %v", first, deleted, err)
+	}
+}
+
+func TestCliGitChangedFilesRejectsFileAsReference(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	testutil.WriteTree(t, dir, map[string]string{"README": "content"})
+	testutil.Git(t, dir, "init", "-q")
+	testutil.Git(t, dir, "add", "-A")
+	testutil.Git(t, dir, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+
+	_, err := workspace.NewCliGit(dir).ChangedFiles(t.Context(), "README")
+	if err == nil {
+		t.Fatal("a file without a matching ref must not be accepted as a reference")
 	}
 }
 

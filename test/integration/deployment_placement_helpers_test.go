@@ -356,7 +356,7 @@ func plcFinding(t *testing.T, run *conformance.Run, key plcObligationKey) *confo
 
 // plcAPIBindings binds only the production workload api. Every other workload is unbound.
 func plcAPIBindings(items ...string) string {
-	return plcBindings(append([]string{workloadBinding("bind-api-workload", "api-service", "production", "api", "payments")}, items...)...)
+	return plcBindings(append([]string{workloadBinding(&workloadBindingSpec{id: "bind-api-workload", node: "api-service", env: "production", name: "api", namespace: "payments"})}, items...)...)
 }
 
 // plcPairsContainer reports whether a reconciliation entry pairs the container prod-cluster.

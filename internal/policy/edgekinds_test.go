@@ -108,11 +108,26 @@ func TestNativeKindsForIsTheReverseOfTheAdapterTable(t *testing.T) {
 	}
 }
 
-// documentSection gives the lines of the section that starts with heading, up to the next "## " heading.
-func documentSection(t *testing.T, path, heading string) []string {
+type docSectionRef struct {
+	path    string
+	heading string
+}
+
+type docSection struct {
+	lines []string
+}
+
+type (
+	tableHeader string
+	tableRow    string
+	kindSet     []string
+)
+
+// loadDocSection gives the lines of the section that starts with heading, up to the next "## " heading.
+func loadDocSection(t *testing.T, ref docSectionRef) docSection {
 	t.Helper()
 
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(ref.path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,34 +138,32 @@ func documentSection(t *testing.T, path, heading string) []string {
 
 	for line := range strings.SplitSeq(string(data), "\n") {
 		switch {
-		case line == heading:
+		case line == ref.heading:
 			inSection = true
 		case inSection && strings.HasPrefix(line, "## "):
-			return section
+			return docSection{lines: section}
 		case inSection:
 			section = append(section, line)
 		}
 	}
 
 	if !inSection {
-		t.Fatalf("%s: no section %q", path, heading)
+		t.Fatalf("%s: no section %q", ref.path, ref.heading)
 	}
 
-	return section
+	return docSection{lines: section}
 }
 
 // firstCellTokens gives the backticked tokens of the first cell of each data
 // row of the first table of the lines whose header starts with headerPrefix.
-func firstCellTokens(t *testing.T, lines []string, headerPrefix string) []string {
-	t.Helper()
-
+func (s docSection) firstCellTokens(headerPrefix tableHeader) []string {
 	var tokens []string
 
 	inTable := false
 
-	for _, line := range lines {
+	for _, line := range s.lines {
 		if !inTable {
-			inTable = strings.HasPrefix(line, headerPrefix)
+			inTable = strings.HasPrefix(line, string(headerPrefix))
 
 			continue
 		}
@@ -163,17 +176,17 @@ func firstCellTokens(t *testing.T, lines []string, headerPrefix string) []string
 			return tokens
 		}
 
-		tokens = append(tokens, backtickedTokensOfFirstCell(line)...)
+		tokens = append(tokens, tableRow(line).firstCellBacktickedTokens()...)
 	}
 
 	return tokens
 }
 
-// backtickedTokensOfFirstCell gives the backticked tokens of the first cell of a table row.
-func backtickedTokensOfFirstCell(row string) []string {
+// firstCellBacktickedTokens gives the backticked tokens of the first cell of a table row.
+func (r tableRow) firstCellBacktickedTokens() []string {
 	var tokens []string
 
-	parts := strings.Split(strings.Split(row, "|")[1], "`")
+	parts := strings.Split(strings.Split(string(r), "|")[1], "`")
 	for i := 1; i < len(parts); i += 2 {
 		tokens = append(tokens, parts[i])
 	}
@@ -184,8 +197,8 @@ func backtickedTokensOfFirstCell(row string) []string {
 func TestDocumentedKindListMatchesCanonicalEdgeKinds(t *testing.T) {
 	t.Parallel()
 
-	section := documentSection(t, "../../docs/reference/architecture.md", "## Canonical edge kinds")
-	documented := firstCellTokens(t, section, "| Kind |")
+	section := loadDocSection(t, docSectionRef{path: "../../docs/reference/architecture.md", heading: "## Canonical edge kinds"})
+	documented := section.firstCellTokens("| Kind |")
 
 	want := make([]string, 0, len(observation.CanonicalEdgeKinds()))
 	for _, kind := range observation.CanonicalEdgeKinds() {
@@ -199,18 +212,18 @@ func TestDocumentedKindListMatchesCanonicalEdgeKinds(t *testing.T) {
 		return
 	}
 
-	reportEdgeKindDocMismatch(t, documented, want)
+	reportEdgeKindDocMismatch(t, kindSet(documented), kindSet(want))
 }
 
 // reportEdgeKindDocMismatch reports every difference between the documented kinds and the canonical kinds.
-func reportEdgeKindDocMismatch(t *testing.T, documented, want []string) {
+func reportEdgeKindDocMismatch(t *testing.T, documented, want kindSet) {
 	t.Helper()
 
-	for _, kind := range edgeKindsMissingFrom(want, documented) {
+	for _, kind := range want.missingFrom(documented) {
 		t.Errorf("canonical kind %q is not documented", kind)
 	}
 
-	for _, kind := range edgeKindsMissingFrom(documented, want) {
+	for _, kind := range documented.missingFrom(want) {
 		t.Errorf("documented kind %q is not a canonical kind", kind)
 	}
 
@@ -219,17 +232,17 @@ func reportEdgeKindDocMismatch(t *testing.T, documented, want []string) {
 	}
 }
 
-// edgeKindsMissingFrom gives the kinds of kinds that are not in other.
-func edgeKindsMissingFrom(kinds, other []string) []string {
-	return slices.DeleteFunc(slices.Clone(kinds), func(kind string) bool { return slices.Contains(other, kind) })
+// missingFrom gives the kinds in s that are not in other.
+func (s kindSet) missingFrom(other kindSet) kindSet {
+	return slices.DeleteFunc(slices.Clone(s), func(kind string) bool { return slices.Contains(other, kind) })
 }
 
 func TestDocumentedAliasTokensResolve(t *testing.T) {
 	t.Parallel()
 
-	section := documentSection(t, "../../docs/reference/architecture.md", "## Edge-kind tokens")
+	section := loadDocSection(t, docSectionRef{path: "../../docs/reference/architecture.md", heading: "## Edge-kind tokens"})
 
-	tokens := firstCellTokens(t, section, "| Alias |")
+	tokens := section.firstCellTokens("| Alias |")
 	if len(tokens) == 0 {
 		t.Fatal("no documented alias tokens")
 	}

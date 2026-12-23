@@ -52,7 +52,7 @@ A typed obligation, and the rules of the review, decision, and assurance packs, 
 
 | Reason | What to do |
 |---|---|
-| `coverage-incomplete` | Read `coverage.predicates` of the rule and fix the loss mode. See [CO-CON-032](#co-con-032-predicate-coverage-not-complete). A rule that reads rendered manifests names the environment whose render is partial: see [add stronger evidence](add-stronger-evidence.md). |
+| `coverage-incomplete` | Read `coverage.predicates` of the rule and fix the loss mode. See [CO-CON-032](#co-con-032-predicate-coverage-not-complete). For a rule family of partial maturity where you intentionally allow passes on partial coverage, set `evidence.passCompleteness: any` on the rule. A rule that reads rendered manifests names the environment whose render is partial: see [add stronger evidence](add-stronger-evidence.md). |
 | `unsupported-family` | Use a provider build that supports the family, or keep the rule `advisory`. See [CO-CON-031](#co-con-031-unsupported-family). |
 | `capability-regression` | The lock records a family that this run does not support. Restore the CBM version or capability. If the change is intended, review the [digest-impact report](../reference/cli.md#digest-impact-report) and run `concordia lock update`, which records the profile of this CBM build. |
 | `environment-unresolved` | Declare the environment under `environments`, and list the source files of the fact under it. See [set up a workspace](set-up-a-workspace.md#declare-environments). |

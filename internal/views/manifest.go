@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 
 	"github.com/inclaro/concordia/internal/canonjson"
@@ -191,16 +193,24 @@ func (m *Manifest) Marshal() ([]byte, error) {
 // ParseManifest reads a manifest. The manifest is untrusted input: an unknown key or a value of another type is
 // an error, and nothing in it is used as truth.
 func ParseManifest(data []byte) (*Manifest, error) {
-	var m Manifest
+	var manifest *Manifest
 
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 
-	if err := dec.Decode(&m); err != nil {
+	if err := dec.Decode(&manifest); err != nil {
 		return nil, fmt.Errorf("read the view manifest: %w", err)
 	}
 
-	return &m, nil
+	if manifest == nil {
+		return nil, errors.New("read the view manifest: the document is null")
+	}
+
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("read the view manifest: trailing data after the document")
+	}
+
+	return manifest, nil
 }
 
 // Output gives the output of the manifest with the given path.
@@ -328,6 +338,10 @@ func DirtyTree(ctx context.Context, wsp *workspace.Workspace, git workspace.GitP
 // ArtifactDigest is the digest of the bytes of a committed artifact.
 func ArtifactDigest(data []byte) string { return digest.OfBytes(data) }
 
+func isDiagramNode(label string) bool {
+	return label == labelDiagram || label == labelDiagramElement
+}
+
 // DiagramPaths gives the repository paths that the evidence nodes hold a diagram or a diagram element for. It is
 // the CBM side of the presence cross-check (design D4): the input of PresenceInput.IndexedPaths.
 func DiagramPaths(nodes map[string]observation.ObservedNode) []string {
@@ -335,7 +349,7 @@ func DiagramPaths(nodes map[string]observation.ObservedNode) []string {
 
 	for id := range nodes {
 		n := nodes[id]
-		if (n.Label == labelDiagram || n.Label == labelDiagramElement) && n.FilePath != "" {
+		if isDiagramNode(n.Label) && n.FilePath != "" {
 			seen[n.FilePath] = true
 		}
 	}

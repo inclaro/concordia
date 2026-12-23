@@ -9,6 +9,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/assessment"
 	"github.com/inclaro/concordia/internal/canonjson"
+	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/exceptions"
 	"github.com/inclaro/concordia/internal/fsutil"
 	"github.com/inclaro/concordia/internal/redact"
@@ -19,30 +20,6 @@ const (
 	waiverStateActive  = "active"
 	waiverStateExpired = "expired"
 )
-
-// ScopedWaiver is the record of one scoped waiver in `exceptions.scopedWaivers` of results.json and in
-// `exceptions/scoped.json` of the bundle. It holds no free text of the waiver (reason, issue) and no evidence
-// content: only the scope, the approver, the verification result, the expiry, the state of each compensating
-// evidence reference, and the fingerprints of the findings that the waiver covered.
-type ScopedWaiver struct {
-	ID    string           `json:"id"`
-	Rule  string           `json:"rule"`
-	Scope exceptions.Scope `json:"scope"`
-	Owner string           `json:"owner"`
-	// Expires is YYYY-MM-DD.
-	Expires string `json:"expires"`
-	// State is `active` or `expired`.
-	State string `json:"state"`
-	// Digest is the digest of the canonical entry: what approver verification compared.
-	Digest   string              `json:"digest"`
-	Approver exceptions.Approver `json:"approver"`
-	// Verification is the result of approver verification. A waiver that is not verified is not applied.
-	Verification exceptions.Verification `json:"verification"`
-	// CompensatingEvidence has one value for each reference of the waiver, in file order. Never nil.
-	CompensatingEvidence []exceptions.EvidenceResult `json:"compensatingEvidence"`
-	// CoveredFindings are the fingerprints of the findings that the waiver is the disposition of, sorted. Never nil.
-	CoveredFindings []string `json:"coveredFindings"`
-}
 
 // WaiverVerifyOptions says how scoped waivers are verified outside a run (`waiver validate`) and in a run.
 type WaiverVerifyOptions struct {
@@ -70,7 +47,7 @@ func VerifyScopedWaivers(ctx context.Context, opts *WaiverVerifyOptions, registe
 
 	rel, err := fsutil.ToPosixRelative(wsp.Root, register)
 	if err != nil || strings.HasPrefix(rel, "../") {
-		return exceptions.VerifyApprovers(ctx, outsideWorkspace{}, register, waivers) //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return exceptions.VerifyApprovers(ctx, outsideWorkspace{}, register, waivers)
 	}
 
 	anchor := opts.Anchor
@@ -87,7 +64,7 @@ func VerifyScopedWaivers(ctx context.Context, opts *WaiverVerifyOptions, registe
 		Git: opts.Git, Anchor: anchor, Root: wsp.Root, Getenv: opts.Getenv, Offline: opts.Offline,
 	})
 
-	return exceptions.VerifyApprovers(ctx, verifier, rel, waivers) //nolint:wrapcheck // a *diag.Error that the caller reports.
+	return exceptions.VerifyApprovers(ctx, verifier, rel, waivers)
 }
 
 // outsideWorkspace is the verifier of a register that lies outside the workspace: it cannot be on the trust
@@ -107,52 +84,70 @@ type scopedState struct {
 	evidence      map[string][]exceptions.EvidenceResult
 }
 
+type scopedWaiversIn struct {
+	options  *WaiverVerifyOptions
+	register string
+	waivers  []exceptions.Waiver
+}
+
+type scopedWaiversOut struct {
+	scoped *scopedState
+}
+
 // verifyScopedWaivers verifies the approver of each scoped waiver and resolves its compensating evidence before the
 // dispositions are applied. A failed verification is the warning CO-EXC-009, and an evidence problem is the warning
 // CO-EXC-011. It does nothing when the register has no scoped waiver.
-func (c *checker) verifyScopedWaivers(ctx context.Context, wspace *workspace.Workspace, inp *inputs) error {
-	opts := &WaiverVerifyOptions{
-		Workspace: wspace, Git: c.newGit(wspace.Root), Getenv: c.getenv(), Offline: c.opts.Env.Offline,
-	}
-
-	if slices.ContainsFunc(inp.waivers, func(w exceptions.Waiver) bool { return w.IsScoped() }) {
-		opts.Anchor = c.reviewAnchor(ctx, wspace)
-	}
-
-	results, err := VerifyScopedWaivers(ctx, opts, inp.waiversPath, inp.waivers)
+func verifyScopedWaivers(ctx context.Context, input scopedWaiversIn) (scopedWaiversOut, []diag.Diagnostic, error) {
+	results, err := VerifyScopedWaivers(ctx, input.options, input.register, input.waivers)
 	if err != nil {
-		return err
+		return scopedWaiversOut{}, nil, err
 	}
 
 	if len(results) == 0 {
-		return nil
+		return scopedWaiversOut{}, nil, nil
 	}
 
-	state := &scopedState{verifications: make(map[string]exceptions.Verification, len(results)), evidence: map[string][]exceptions.EvidenceResult{}}
+	verifications, diagnostics := collectScopedVerifications(results)
+	evidence, warnings := resolveScopedEvidence(input.options.Workspace.Root, input.waivers)
+	diagnostics = append(diagnostics, warnings...)
+
+	return scopedWaiversOut{scoped: &scopedState{verifications: verifications, evidence: evidence}}, diagnostics, nil
+}
+
+func collectScopedVerifications(results []exceptions.Verification) (map[string]exceptions.Verification, []diag.Diagnostic) {
+	verifications := make(map[string]exceptions.Verification, len(results))
+
+	var diagnostics []diag.Diagnostic
 
 	for i := range results {
-		state.verifications[results[i].WaiverID] = results[i]
+		verifications[results[i].WaiverID] = results[i]
 
 		if d := results[i].Diagnostic; d != nil {
-			c.diags = append(c.diags, *d)
+			diagnostics = append(diagnostics, *d)
 		}
 	}
 
-	for i := range inp.waivers {
-		entry := &inp.waivers[i]
+	return verifications, diagnostics
+}
+
+func resolveScopedEvidence(root string, waivers []exceptions.Waiver) (map[string][]exceptions.EvidenceResult, []diag.Diagnostic) {
+	evidence := map[string][]exceptions.EvidenceResult{}
+
+	var diagnostics []diag.Diagnostic
+
+	for i := range waivers {
+		entry := &waivers[i]
 		if !entry.IsScoped() {
 			continue
 		}
 
-		found, warnings := exceptions.ResolveEvidence(wspace.Root, entry)
-		state.evidence[entry.ID] = found
+		found, warnings := exceptions.ResolveEvidence(root, entry)
+		evidence[entry.ID] = found
 
-		c.diags = append(c.diags, warnings...)
+		diagnostics = append(diagnostics, warnings...)
 	}
 
-	inp.scoped = state
-
-	return nil
+	return evidence, diagnostics
 }
 
 // applicable gives the waivers that may be applied: every finding waiver, and the scoped waivers whose approver
@@ -182,14 +177,7 @@ func (s *scopedState) records(waivers []exceptions.Waiver, findings []Finding, w
 		return nil
 	}
 
-	covered := map[string][]string{}
-
-	for i := range findings {
-		if ref := findings[i].DispositionRef; ref != nil {
-			covered[*ref] = append(covered[*ref], findings[i].Fingerprint)
-		}
-	}
-
+	covered := coveredFindingsByWaiver(findings)
 	out := []ScopedWaiver{}
 
 	for i := range waivers {
@@ -198,34 +186,50 @@ func (s *scopedState) records(waivers []exceptions.Waiver, findings []Finding, w
 			continue
 		}
 
-		sum, err := entry.Digest()
-		if err != nil {
-			sum = ""
-		}
-
-		state := waiverStateExpired
-		if exceptions.IsWaiverActive(entry, when) {
-			state = waiverStateActive
-		}
-
-		fingerprints := slices.Clone(covered[entry.ID])
-		slices.SortFunc(fingerprints, canonjson.CompareUTF16)
-
-		verification := s.verifications[entry.ID]
-		verification.Detail, _ = redact.Default().RedactValue("detail", verification.Detail)
-
-		owner, _ := redact.Default().RedactValue("owner", entry.Owner)
-
-		out = append(out, ScopedWaiver{
-			ID: entry.ID, Rule: entry.Rule, Scope: *entry.Scope, Owner: owner, Expires: entry.Expires, State: state, Digest: sum,
-			Approver: *entry.Approver, Verification: verification,
-			CompensatingEvidence: nonNilEvidence(s.evidence[entry.ID]), CoveredFindings: nonNilStrings(fingerprints),
-		})
+		out = append(out, s.buildRecord(entry, covered[entry.ID], when))
 	}
 
 	slices.SortFunc(out, func(a, b ScopedWaiver) int { return canonjson.CompareUTF16(a.ID, b.ID) })
 
 	return out
+}
+
+func coveredFindingsByWaiver(findings []Finding) map[string][]string {
+	covered := map[string][]string{}
+
+	for i := range findings {
+		if ref := findings[i].DispositionRef; ref != nil {
+			covered[*ref] = append(covered[*ref], findings[i].Fingerprint)
+		}
+	}
+
+	return covered
+}
+
+func (s *scopedState) buildRecord(entry *exceptions.Waiver, covered []string, when time.Time) ScopedWaiver {
+	sum, err := entry.Digest()
+	if err != nil {
+		sum = ""
+	}
+
+	state := waiverStateExpired
+	if exceptions.IsWaiverActive(entry, when) {
+		state = waiverStateActive
+	}
+
+	fingerprints := slices.Clone(covered)
+	slices.SortFunc(fingerprints, canonjson.CompareUTF16)
+
+	verification := s.verifications[entry.ID]
+	verification.Detail, _ = redact.Default().RedactValue("detail", verification.Detail)
+
+	owner, _ := redact.Default().RedactValue("owner", entry.Owner)
+
+	return ScopedWaiver{
+		ID: entry.ID, Rule: entry.Rule, Scope: *entry.Scope, Owner: owner, Expires: entry.Expires, State: state, Digest: sum,
+		Approver: *entry.Approver, Verification: verification,
+		CompensatingEvidence: nonNilEvidence(s.evidence[entry.ID]), CoveredFindings: nonNilStrings(fingerprints),
+	}
 }
 
 func nonNilEvidence(list []exceptions.EvidenceResult) []exceptions.EvidenceResult {

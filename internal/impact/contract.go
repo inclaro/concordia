@@ -164,6 +164,43 @@ func V1() Contract {
 	}
 }
 
+// V2 gives the materiality-aware digest contract `review-digest/2`. It preserves all
+// dependency digest fields from V1 and marks explicit equivalence from V1 so approvals
+// bound under `review-digest/1` remain comparable without forced re-approval.
+func V2() Contract {
+	v1 := V1()
+	fields := make(map[Kind][]string, len(v1.Fields))
+
+	for kind, list := range v1.Fields {
+		fields[kind] = slices.Clone(list)
+	}
+
+	return Contract{
+		Version:    ReviewDigestV2,
+		Fields:     fields,
+		Equivalent: []Equivalence{{From: ContractVersion, Fixtures: v1EquivalenceFixtures(v1)}},
+	}
+}
+
+func v1EquivalenceFixtures(v1 Contract) []Item {
+	items := make([]Item, 0, len(kinds))
+
+	for _, kind := range kinds {
+		facets := make(Facets, len(v1.Fields[kind]))
+		for _, field := range v1.Fields[kind] {
+			facets[field] = []string{"sample-" + field}
+		}
+
+		items = append(items, v1.NewItem(&ItemInput{
+			Kind:     kind,
+			Identity: "fixture/" + string(kind),
+			Facets:   facets,
+		}))
+	}
+
+	return items
+}
+
 // FieldsOf gives the facet names that enter the digest for the kind, sorted.
 func (c Contract) FieldsOf(kind Kind) []string {
 	fields := slices.Clone(c.Fields[kind])
@@ -172,30 +209,43 @@ func (c Contract) FieldsOf(kind Kind) []string {
 	return fields
 }
 
+// ItemInput holds the fields used to build an Item under a Contract.
+type ItemInput struct {
+	Facets             Facets
+	Kind               Kind
+	Identity           string
+	ImplementationRefs []string
+	VerificationRefs   []string
+}
+
 // NewItem builds an item under the contract. Facet values are sorted, de-duplicated, and passed
 // through the redaction rules (a secret-shaped value is replaced by a marker and recorded). On a
 // reference kind a facet outside the contract is dropped and recorded. Every FactSource builds its
 // items with NewItem, so no output can hold a secret value that a manifest carried next to a
-// reference.
-func (c Contract) NewItem(kind Kind, identity string, facets Facets, implementation, verification []string) Item {
+// reference. A nil input produces an empty item with non-nil slices and maps.
+func (c Contract) NewItem(input *ItemInput) Item {
+	if input == nil {
+		input = &ItemInput{}
+	}
+
 	item := Item{
-		Kind:               kind,
-		Identity:           identity,
+		Kind:               input.Kind,
+		Identity:           input.Identity,
 		Facets:             Facets{},
-		ImplementationRefs: sortedSet(implementation),
-		VerificationRefs:   sortedSet(verification),
+		ImplementationRefs: sortedSet(input.ImplementationRefs),
+		VerificationRefs:   sortedSet(input.VerificationRefs),
 		Redactions:         []redact.Record{},
 	}
 
-	inContract := make(map[string]bool, len(c.Fields[kind]))
-	for _, name := range c.Fields[kind] {
+	inContract := make(map[string]bool, len(c.Fields[input.Kind]))
+	for _, name := range c.Fields[input.Kind] {
 		inContract[name] = true
 	}
 
 	rules := redact.Default()
 
-	for name, values := range facets {
-		if kind.IsReference() && !inContract[name] {
+	for name, values := range input.Facets {
+		if input.Kind.IsReference() && !inContract[name] {
 			item.Redactions = append(item.Redactions, redact.Record{Property: name, Class: ClassOutsideContract})
 
 			continue
@@ -290,36 +340,12 @@ func (c Contract) SealWith(item Item, files FileDigester, digester Digester) (Se
 		digester = c.Digest
 	}
 
-	sealed := Sealed{Item: item, Refs: []RefDigest{}}
-
-	var missing []string
-
-	read := func(role RefRole, paths []string) error {
-		for _, path := range sortedSet(paths) {
-			sum, found, err := files(path)
-			if err != nil {
-				return fmt.Errorf("impact: read %s %s: %w", role, path, err)
-			}
-
-			if !found {
-				missing = append(missing, string(role)+" "+path)
-
-				continue
-			}
-
-			sealed.Refs = append(sealed.Refs, RefDigest{Role: role, Path: path, Digest: sum})
-		}
-
-		return nil
-	}
-
-	if err := read(RefImplementation, item.ImplementationRefs); err != nil {
+	refs, missing, err := readItemRefs(&item, files)
+	if err != nil {
 		return Sealed{}, err
 	}
 
-	if err := read(RefVerification, item.VerificationRefs); err != nil {
-		return Sealed{}, err
-	}
+	sealed := Sealed{Item: item, Refs: refs}
 
 	if len(missing) > 0 {
 		sealed.Unknown = &Unknown{
@@ -333,6 +359,52 @@ func (c Contract) SealWith(item Item, files FileDigester, digester Digester) (Se
 	sealed.Digest = digester(item, sealed.Refs)
 
 	return sealed, nil
+}
+
+func readItemRefs(item *Item, files FileDigester) ([]RefDigest, []string, error) {
+	implRefs, implMissing, err := readRoleRefs(RefImplementation, item.ImplementationRefs, files)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	verRefs, verMissing, err := readRoleRefs(RefVerification, item.VerificationRefs, files)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	refs := make([]RefDigest, 0, len(implRefs)+len(verRefs))
+	refs = append(refs, implRefs...)
+	refs = append(refs, verRefs...)
+
+	missing := make([]string, 0, len(implMissing)+len(verMissing))
+	missing = append(missing, implMissing...)
+	missing = append(missing, verMissing...)
+
+	return refs, missing, nil
+}
+
+func readRoleRefs(role RefRole, paths []string, files FileDigester) ([]RefDigest, []string, error) {
+	var (
+		refs    []RefDigest
+		missing []string
+	)
+
+	for _, path := range sortedSet(paths) {
+		sum, found, err := files(path)
+		if err != nil {
+			return nil, nil, fmt.Errorf("impact: read %s %s: %w", role, path, err)
+		}
+
+		if !found {
+			missing = append(missing, string(role)+" "+path)
+
+			continue
+		}
+
+		refs = append(refs, RefDigest{Role: role, Path: path, Digest: sum})
+	}
+
+	return refs, missing, nil
 }
 
 // SealAll seals every item and sorts the result by kind and identity.
@@ -372,27 +444,8 @@ type digestInput struct {
 // Facets outside the contract, the identity, and the redaction records do not enter it. refs are
 // sorted and de-duplicated by role and path.
 func (c Contract) Digest(item Item, refs []RefDigest) string { //nolint:gocritic // Item is a value type that FactSources return in slices.
-	input := digestInput{Kind: item.Kind, Fields: map[string][]string{}}
-
-	for _, name := range c.Fields[item.Kind] {
-		if set := sortedSet(item.Facets[name]); len(set) > 0 {
-			input.Fields[name] = set
-		}
-	}
-
-	sorted := slices.Clone(refs)
-	slices.SortFunc(sorted, func(a, b RefDigest) int {
-		return cmp.Or(canonjson.CompareUTF16(string(a.Role), string(b.Role)), canonjson.CompareUTF16(a.Path, b.Path))
-	})
-	sorted = slices.CompactFunc(sorted, func(a, b RefDigest) bool { return a == b })
-
-	for _, ref := range sorted {
-		if ref.Role == RefVerification {
-			input.Verification = append(input.Verification, ref)
-		} else {
-			input.Implementation = append(input.Implementation, ref)
-		}
-	}
+	input := digestInput{Kind: item.Kind, Fields: c.digestFields(&item)}
+	input.Implementation, input.Verification = partitionRefDigests(refs)
 
 	data, err := canonjson.Marshal(input)
 	if err != nil {
@@ -401,6 +454,36 @@ func (c Contract) Digest(item Item, refs []RefDigest) string { //nolint:gocritic
 	}
 
 	return digest.OfBytes(data)
+}
+
+func (c Contract) digestFields(item *Item) map[string][]string {
+	fields := map[string][]string{}
+
+	for _, name := range c.Fields[item.Kind] {
+		if set := sortedSet(item.Facets[name]); len(set) > 0 {
+			fields[name] = set
+		}
+	}
+
+	return fields
+}
+
+func partitionRefDigests(refs []RefDigest) (implementation, verification []RefDigest) {
+	sorted := slices.Clone(refs)
+	slices.SortFunc(sorted, func(a, b RefDigest) int {
+		return cmp.Or(canonjson.CompareUTF16(string(a.Role), string(b.Role)), canonjson.CompareUTF16(a.Path, b.Path))
+	})
+	sorted = slices.CompactFunc(sorted, func(a, b RefDigest) bool { return a == b })
+
+	for _, ref := range sorted {
+		if ref.Role == RefVerification {
+			verification = append(verification, ref)
+		} else {
+			implementation = append(implementation, ref)
+		}
+	}
+
+	return implementation, verification
 }
 
 // sortedSet sorts values in UTF-16 order and removes duplicates. It never returns nil.

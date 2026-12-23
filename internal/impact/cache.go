@@ -125,14 +125,20 @@ type CacheStats struct {
 	ChangedItems int `json:"changedItems"`
 }
 
+// itemKey identifies an item in the cache maps without string delimiter encoding.
+type itemKey struct {
+	kind     Kind
+	identity string
+}
+
 // Cache is the incremental cache of one run: it reads the file of the key once, answers lookups, collects the
 // results of the run, and writes the file. Methods are not safe for concurrent use.
 type Cache struct {
 	stored      map[string]CacheEntry
-	storedItems map[string]string
+	storedItems map[itemKey]string
 	memo        map[string]string
 	next        map[string]CacheEntry
-	nextItems   map[string]string
+	nextItems   map[itemKey]string
 	nextMemo    map[string]string
 	key         CacheKey
 	dir         string
@@ -146,8 +152,8 @@ type Cache struct {
 // the status CacheCorrupt or CacheMissing and an empty cache, and the run is a full evaluation.
 func OpenCache(dir string, key *CacheKey) *Cache {
 	cache := &Cache{
-		dir: dir, key: *key, digest: key.Digest(), stored: map[string]CacheEntry{}, storedItems: map[string]string{},
-		memo: map[string]string{}, next: map[string]CacheEntry{}, nextItems: map[string]string{}, nextMemo: map[string]string{},
+		dir: dir, key: *key, digest: key.Digest(), stored: map[string]CacheEntry{}, storedItems: map[itemKey]string{},
+		memo: map[string]string{}, next: map[string]CacheEntry{}, nextItems: map[itemKey]string{}, nextMemo: map[string]string{},
 	}
 	if cache.key.EvaluatorVersions == nil {
 		cache.key.EvaluatorVersions = map[string]string{}
@@ -186,34 +192,45 @@ func (c *Cache) load(data []byte) {
 		return
 	}
 
+	if !c.validateFile(&file) {
+		return
+	}
+
+	c.populateFrom(&file)
+	c.status = CacheLoaded
+}
+
+func (c *Cache) validateFile(file *cacheFile) bool {
 	switch {
 	case file.Format != CacheFormat:
 		c.corruptf("the cache file has format %d, this build writes format %d", file.Format, CacheFormat)
 
-		return
+		return false
 	case file.KeyDigest != c.digest:
 		c.corruptf("the cache file belongs to key %s, not to %s", file.KeyDigest, c.digest)
 
-		return
+		return false
 	case file.Digest != file.sum():
 		c.corruptf("the digest of the cache file does not match its content")
 
-		return
+		return false
 	}
 
+	return true
+}
+
+func (c *Cache) populateFrom(file *cacheFile) {
 	for _, entry := range file.Assessments {
 		c.stored[entry.Assessment] = entry
 	}
 
 	for _, item := range file.Items {
-		c.storedItems[itemKeyOf(item.Kind, item.Identity)] = item.Digest
+		c.storedItems[itemKey{kind: item.Kind, identity: item.Identity}] = item.Digest
 	}
 
 	for _, d := range file.Digests {
 		c.memo[d.Key] = d.Digest
 	}
-
-	c.status = CacheLoaded
 }
 
 func (c *Cache) corruptf(format string, args ...any) {
@@ -256,35 +273,43 @@ func (c *Cache) Path() string { return c.path() }
 // Stats gives the counters of the run so far.
 func (c *Cache) Stats() CacheStats { return c.stats }
 
-func itemKeyOf(kind Kind, identity string) string { return string(kind) + "\x00" + identity }
-
 // NoteItems records the digests of the items that the run saw, and counts those that differ from the stored file.
 // Call it once per run with the items of every assessment.
 func (c *Cache) NoteItems(entries []Entry) {
 	for i := range entries {
 		e := &entries[i]
-		c.nextItems[itemKeyOf(e.Kind, e.Identity)] = e.Digest
+		c.nextItems[itemKey{kind: e.Kind, identity: e.Identity}] = e.Digest
 	}
 
 	if c.status != CacheLoaded {
 		return
 	}
 
+	c.stats.ChangedItems = countUpdatedItems(c.nextItems, c.storedItems) + countRemovedItems(c.storedItems, c.nextItems)
+}
+
+func countUpdatedItems(current, stored map[itemKey]string) int {
 	changed := 0
 
-	for key, current := range c.nextItems {
-		if old, ok := c.storedItems[key]; !ok || old != current {
+	for key, digestVal := range current {
+		if old, ok := stored[key]; !ok || old != digestVal {
 			changed++
 		}
 	}
 
-	for key := range c.storedItems {
-		if _, ok := c.nextItems[key]; !ok {
-			changed++
+	return changed
+}
+
+func countRemovedItems(stored, current map[itemKey]string) int {
+	removed := 0
+
+	for key := range stored {
+		if _, ok := current[key]; !ok {
+			removed++
 		}
 	}
 
-	c.stats.ChangedItems = changed
+	return removed
 }
 
 // Digester gives a digester for the contract that remembers digests: an item whose contract fields and file digests
@@ -319,7 +344,8 @@ func digestKey(contract Contract, item *Item, refs []RefDigest) string {
 	key := NewHasher().Add(contract.Version, string(item.Kind))
 
 	for _, name := range contract.Fields[item.Kind] {
-		key.Add("f", name).Add(sortedSet(item.Facets[name])...)
+		vals := sortedSet(item.Facets[name])
+		key.Add("f", name).AddInts(len(vals)).Add(vals...)
 	}
 
 	sorted := slices.Clone(refs)
@@ -372,8 +398,7 @@ func (c *Cache) Save() error {
 	}
 
 	for key, d := range c.nextItems {
-		kind, identity, _ := strings.Cut(key, "\x00")
-		file.Items = append(file.Items, CacheItem{Kind: Kind(kind), Identity: identity, Digest: d})
+		file.Items = append(file.Items, CacheItem{Kind: key.kind, Identity: key.identity, Digest: d})
 	}
 
 	slices.SortFunc(file.Items, func(a, b CacheItem) int {

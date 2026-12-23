@@ -153,9 +153,39 @@ func requireRasterNotIndexed(t *testing.T, run *conformance.Run) {
 
 	for i := range run.Coverage.Predicates {
 		p := &run.Coverage.Predicates[i]
-		if p.Predicate == "diagram-identity" && p.Scope.Project == "demo" && !p.HasLossMode(observation.LossRasterNotIndexed) {
+		if p.Predicate != "diagram-identity" || p.Scope.Project != "demo" {
+			continue
+		}
+
+		if !p.HasLossMode(observation.LossRasterNotIndexed) {
 			t.Errorf("diagram-identity = %+v", p)
 		}
+	}
+}
+
+func writeIndexRecordOrFatal(t *testing.T, dir string, record *observation.IndexRecord) {
+	t.Helper()
+
+	if err := conformance.WriteIndexRecord(dir, conformance.IndexRecordFile, record); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertRecordedIndexRun(t *testing.T, run *conformance.Run) {
+	t.Helper()
+
+	if !indexResultIsRecorded(run) {
+		t.Fatalf("index result = %+v", run.Coverage.IndexResults[0])
+	}
+
+	requireExcludedDirectoryGap(t, prodPredicateRecord(t, run, "deploys-artifact"))
+
+	if !hasDiag(run, diag.OBS020) {
+		t.Errorf("no CO-OBS-020 in %+v", run.Diagnostics)
+	}
+
+	if len(run.Inputs.IndexResults) != 1 || run.Inputs.IndexResults[0].Path != conformance.IndexRecordFile {
+		t.Errorf("inputs = %+v", run.Inputs.IndexResults)
 	}
 }
 
@@ -176,31 +206,13 @@ func TestIndexResultInTheRunRecord(t *testing.T) {
 		NotIndexedFiles: []observation.PathReason{{Path: "docs/context.png", Reason: "ignored-suffix"}},
 		ParsePartial:    []observation.PartialFile{{Path: "charts/api/templates/deployment.yaml", ErrorRanges: "1-4"}},
 	}
-	if err := conformance.WriteIndexRecord(s.dir, conformance.IndexRecordFile, &record); err != nil {
-		t.Fatal(err)
-	}
+	writeIndexRecordOrFatal(t, s.dir, &record)
 
-	second := s.mustCheck(t, nil)
-
-	if !indexResultIsRecorded(second) {
-		t.Fatalf("index result = %+v", second.Coverage.IndexResults[0])
-	}
-
-	requireExcludedDirectoryGap(t, prodPredicateRecord(t, second, "deploys-artifact"))
-
-	if !hasDiag(second, diag.OBS020) {
-		t.Errorf("no CO-OBS-020 in %+v", second.Diagnostics)
-	}
-
-	if len(second.Inputs.IndexResults) != 1 || second.Inputs.IndexResults[0].Path != conformance.IndexRecordFile {
-		t.Errorf("inputs = %+v", second.Inputs.IndexResults)
-	}
+	assertRecordedIndexRun(t, s.mustCheck(t, nil))
 
 	// With `!deploy/` in .cbmignore the next index result lists only .git: no gap.
 	record.ExcludedDirs = []string{".git"}
-	if err := conformance.WriteIndexRecord(s.dir, conformance.IndexRecordFile, &record); err != nil {
-		t.Fatal(err)
-	}
+	writeIndexRecordOrFatal(t, s.dir, &record)
 
 	third := s.mustCheck(t, nil)
 	if rec := prodPredicateRecord(t, third, "deploys-artifact"); rec.HasLossMode(observation.LossDefaultExcludedDirectory) || hasDiag(third, diag.OBS020) {

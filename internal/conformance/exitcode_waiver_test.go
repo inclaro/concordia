@@ -10,6 +10,7 @@ import (
 	"github.com/inclaro/concordia/internal/exceptions"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 // dispose applies the waivers to the findings of out at the time, as the pipeline does after verification, and gives
@@ -21,7 +22,7 @@ func dispose(out *conformance.EvaluateOutput, waivers []exceptions.Waiver, now t
 		keys[i] = exceptions.Key{Fingerprint: f.Fingerprint, RuleID: f.RuleID, Subject: f.Subject, Environment: f.Environment, ObligationID: f.ObligationID}
 	}
 
-	result := exceptions.ApplyDispositions(keys, nil, waivers, now, nil)
+	result := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: keys, Waivers: waivers, Now: now})
 
 	for i := range out.Findings {
 		out.Findings[i].Disposition = result.Assignments[i].Disposition
@@ -188,11 +189,11 @@ func TestA29WaiverExpiryChangesTheDispositionAndNotTheVerdict(t *testing.T) {
 // unknownObligationWorld is a mandatory rule with an unknown obligation (partial coverage) that fails the run.
 func unknownObligationWorld() *world {
 	w := newWorld(observation.KindUsesImage)
-	rule := typedRule("T-1", []string{"billing"}, policy.ObligationRequired, observation.KindUsesImage, policy.DirectionFromWorkload, nil)
+	rule := testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindUsesImage, Direction: policy.DirectionFromWorkload}}, nil)
 	rule.Enforcement = policy.EnforcementMandatory
 	rule.EvidenceRequirements.OnUnknown = policy.UnknownFail
 	w.plans = []policy.RulePlan{rule}
-	w.scope.Predicates = records(observation.CoveragePartial, observation.KindUsesImage)
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoveragePartial, observation.KindUsesImage)
 
 	return w
 }

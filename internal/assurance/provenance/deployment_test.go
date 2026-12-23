@@ -74,7 +74,7 @@ func record(t *testing.T, spec *recordSpec) provenance.Record {
 		predicate["outcome"] = statement.DeploymentSucceeded
 	}
 
-	loaded := parse(t, spec.path, spec.subject, statement.PredicateDeploymentRecord, predicate)
+	loaded := parse(t, statementSpec{path: spec.path, subject: spec.subject, predicateType: statement.PredicateDeploymentRecord, predicate: predicate})
 
 	got, err := provenance.NewRecord(&loaded, spec.verification, obligation(), config())
 	if err != nil {
@@ -88,7 +88,7 @@ func observation(t *testing.T, spec *recordSpec) provenance.Observation {
 	t.Helper()
 
 	spec.fill()
-	loaded := parse(t, spec.path, spec.subject, statement.PredicateWorkloadObservation, placement(spec))
+	loaded := parse(t, statementSpec{path: spec.path, subject: spec.subject, predicateType: statement.PredicateWorkloadObservation, predicate: placement(spec)})
 
 	got, err := provenance.NewObservation(&loaded, spec.verification, obligation(), config())
 	if err != nil {
@@ -472,6 +472,40 @@ func TestSucceededNeedsAnAdmissibleSucceededRecord(t *testing.T) {
 	}
 }
 
+func TestDeploymentSucceededCountsOnlyRejectedRecords(t *testing.T) {
+	t.Parallel()
+
+	occ := occurrence(t, "registry.example/shop:1.4")
+	evidence := provenance.Evidence{
+		Records: []provenance.Record{
+			record(t, &recordSpec{path: "record.json", environment: "staging"}),
+		},
+		Observations: []provenance.Observation{
+			observation(t, &recordSpec{path: "observation-a.json", environment: "staging"}),
+			observation(t, &recordSpec{path: "observation-b.json", environment: "staging"}),
+		},
+	}
+
+	got := provenance.Deployment(&occ, &evidence)
+	if got.DeploymentSucceeded.Verdict != provenance.VerdictUnknown {
+		t.Errorf("verdict = %s, want unknown", got.DeploymentSucceeded.Verdict)
+	}
+
+	const want = "no admissible deployment record for this workload container (1 statement not admissible)"
+	if got.DeploymentSucceeded.Detail != want {
+		t.Errorf("detail = %q, want %q", got.DeploymentSucceeded.Detail, want)
+	}
+
+	paths := make([]string, 0, len(got.Rejected))
+	for _, rejected := range got.Rejected {
+		paths = append(paths, rejected.Path)
+	}
+
+	if !slices.Equal(paths, []string{"observation-a.json", "observation-b.json", "record.json"}) {
+		t.Errorf("rejected paths = %v", paths)
+	}
+}
+
 func TestRecordForAnotherEnvironmentIsInadmissibleAndListed(t *testing.T) {
 	t.Parallel()
 
@@ -535,7 +569,7 @@ func TestNewRecordKeepsTheStatementIdentity(t *testing.T) {
 		t.Errorf("record = %+v", rec)
 	}
 
-	loaded := parse(t, "x.json", digestA, statement.PredicatePlan, map[string]any{})
+	loaded := parse(t, statementSpec{path: "x.json", subject: digestA, predicateType: statement.PredicatePlan, predicate: map[string]any{}})
 
 	if _, err := provenance.NewRecord(&loaded, verified("ci-build"), obligation(), config()); err == nil {
 		t.Error("a predicate of another type must be an error")

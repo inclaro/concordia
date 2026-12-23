@@ -13,16 +13,18 @@ func node(id, qn, filePath string) observation.ObservedNode {
 	return observation.ObservedNode{ObservedID: "cbm:p:" + id, Label: "Function", QualifiedName: qn, FilePath: filePath}
 }
 
-func bind(id, ref string, kind binding.MatchKind, value string, exclusive ...bool) binding.Binding {
-	excl := true
-	if len(exclusive) > 0 {
-		excl = exclusive[0]
-	}
-
+func bind(id, ref string, kind binding.MatchKind, value string) binding.Binding {
 	return binding.Binding{
-		ID: id, ArchitectureRef: ref, Exclusive: excl, Required: true,
+		ID: id, ArchitectureRef: ref, Exclusive: true, Required: true,
 		Match: []binding.Match{{Kind: kind, Value: value}}, Source: "t",
 	}
+}
+
+func sharedBinding(b *binding.Binding) binding.Binding {
+	out := *b
+	out.Exclusive = false
+
+	return out
 }
 
 var invoice = node("1", "services.billing.src.Invoice", "services/billing/src/Invoice.ts")
@@ -45,6 +47,17 @@ func TestALongerSourceRootWinsAgainstAShorterOne(t *testing.T) {
 
 	if set.MatchCounts["a"] != 1 {
 		t.Errorf("match count a = %d", set.MatchCounts["a"])
+	}
+}
+
+func TestResolveCompactsRepeatedBindingIDs(t *testing.T) {
+	t.Parallel()
+
+	b := bind("b", "billing", binding.MatchSourceRoot, "services/**")
+
+	set := binding.Resolve([]binding.Binding{b, b}, []observation.ObservedNode{invoice}, nil)
+	if got := set.UsedBy[invoice.ObservedID]; !slices.Equal(got, []string{"b"}) {
+		t.Errorf("binding IDs = %v, want [b]", got)
 	}
 }
 
@@ -79,9 +92,12 @@ func TestTwoExclusiveBindingsWithEqualSpecificityConflict(t *testing.T) {
 func TestTwoNonExclusiveBindingsBindTheNodeToBothCalmIDs(t *testing.T) {
 	t.Parallel()
 
+	first := bind("a", "x", binding.MatchSourceRoot, "services/billing/**")
+	second := bind("b", "y", binding.MatchSourceRoot, "services/billing/**")
+
 	set := binding.Resolve([]binding.Binding{
-		bind("a", "x", binding.MatchSourceRoot, "services/billing/**", false),
-		bind("b", "y", binding.MatchSourceRoot, "services/billing/**", false),
+		sharedBinding(&first),
+		sharedBinding(&second),
 	}, []observation.ObservedNode{invoice}, nil)
 
 	if len(set.Conflicts) != 0 || !slices.Equal(set.ByObserved["cbm:p:1"], []string{"x", "y"}) {

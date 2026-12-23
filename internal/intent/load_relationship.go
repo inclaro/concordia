@@ -29,6 +29,10 @@ func (l *loader) collectRelationship(rawRel obj, pointer string) {
 		l.applyRelationshipExtension(&rel, raw, pointer)
 	}
 
+	if rel.Provenance == nil {
+		rel.Provenance = elementProvenance(nil, rawRel)
+	}
+
 	l.rels = append(l.rels, rel)
 	l.collectControls(rawRel["controls"], ControlScope{Level: ScopeRelationship, ID: uniqueID}, pointer+"/controls")
 }
@@ -52,6 +56,7 @@ func (l *loader) applyRelationshipExtension(rel *RelationshipDeclaration, raw an
 	}
 
 	rel.Trust = l.trustOf(ext["trust"], pointer+"/concordia/trust")
+	rel.Provenance = provenanceOf(ext["provenance"])
 }
 
 func (l *loader) observationOf(obsRaw obj, pointer string) *RelationshipObservation {

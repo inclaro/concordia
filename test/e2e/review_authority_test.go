@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -71,12 +72,23 @@ state: ready-for-review
 
 var reviewDigestRe = regexp.MustCompile(`Subject digest: (sha256:[0-9a-f]{64})`)
 
+type reviewRepoConfig struct {
+	name      string
+	authority string
+	env       []string
+}
+
+type reviewAuthRepo struct {
+	*repo
+	env []string
+}
+
 // newReviewRepo makes the infra repository with the review workspace on the base branch, and commits the assessment
 // version (the state before any approval). It then switches to a candidate branch.
-func newReviewRepo(t *testing.T, name, authority string) *repo {
+func newReviewRepo(t *testing.T, cfg reviewRepoConfig) *reviewAuthRepo {
 	t.Helper()
 
-	project := reviewProjectPrefix + name
+	project := reviewProjectPrefix + cfg.name
 	c := deploymentCases()[0]
 	files := c.files(project)
 
@@ -86,29 +98,41 @@ func newReviewRepo(t *testing.T, name, authority string) *repo {
 		t.Fatal("the deployment workspace has no policy pack list to extend")
 	}
 
-	files["concordia.yaml"] = text + authority
+	files["concordia.yaml"] = text + cfg.authority
 	files[reviewAssessment] = reviewEdgeDocument
 
-	r := newDeploymentRepo(t, project, name, files)
+	r := &reviewAuthRepo{
+		repo: newDeploymentRepo(t, deploymentRepoSpec{project: project, dirName: cfg.name, files: files}),
+		env:  cfg.env,
+	}
 
 	// The base branch is the trust anchor; the candidate branch is where the work happens.
 	r.git("switch", "-q", "-c", "candidate")
-
-	if res := r.gu("index"); res.code != 0 {
-		t.Fatalf("index (%d): %s", res.code, res.stderr)
-	}
+	r.mustIndex()
 
 	return r
+}
+
+func (r *reviewAuthRepo) mustIndex() {
+	r.t.Helper()
+
+	if res := r.gu("index"); res.code != 0 {
+		r.t.Fatalf("index (%d): %s", res.code, res.stderr)
+	}
+}
+
+func (r *reviewAuthRepo) fullEnv() []string {
+	return append(append([]string{}, reviewCI...), r.env...)
 }
 
 // reviewCI makes sure that the CI variable of the host does not reach the commands: approve refuses to run in CI.
 var reviewCI = []string{"CI="}
 
 // gate gives the verdict of the review rule and the diagnostic codes of a check run.
-func (r *repo) gate(env ...string) (verdict string, codes []string) {
+func (r *reviewAuthRepo) gate() (verdict string, codes []string) {
 	r.t.Helper()
 
-	doc, res := r.checkJSON(append(append([]string{}, reviewCI...), env...))
+	doc, res := r.checkJSON(r.fullEnv())
 
 	rule := doc.rule(reviewRule)
 	if rule == nil {
@@ -123,15 +147,12 @@ func (r *repo) gate(env ...string) (verdict string, codes []string) {
 }
 
 // examine runs the first documented approve step and gives the subject digest that it prints.
-func (r *repo) examine(authority string, env ...string) string {
+func (r *reviewAuthRepo) examine() string {
 	r.t.Helper()
 
 	args := []string{"assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com"}
-	if authority != "" {
-		args = append(args, "--authority", authority)
-	}
 
-	res := r.cli(append(append([]string{}, reviewCI...), env...), args...)
+	res := r.cli(r.fullEnv(), args...)
 	if res.code != 2 || !strings.Contains(res.stderr, "CO-ASM-005") {
 		r.t.Fatalf("approve without --confirm-subject: exit %d, want 2 with CO-ASM-005: %s", res.code, res.output())
 	}
@@ -148,64 +169,90 @@ func (r *repo) examine(authority string, env ...string) string {
 	return m[1]
 }
 
-func TestReviewAuthorityProtectedReview(t *testing.T) {
-	requireE2E(t)
+func (r *reviewAuthRepo) requireGateViolation() {
+	r.t.Helper()
 
-	r := newReviewRepo(t, "protected", reviewProtectedAuthority)
-
-	// Before the approval: the gate is not satisfied. The assessment exists on the anchor, so no anchor problem.
 	if verdict, _ := r.gate(); verdict != "violation" {
-		t.Fatalf("before the approval: %s verdict = %q, want violation", reviewRule, verdict)
+		r.t.Fatalf("%s verdict = %q, want violation", reviewRule, verdict)
 	}
+}
 
-	// Step 1 and 2: examine the subject, then write the record with the digest.
-	digest := r.examine("")
+func (r *reviewAuthRepo) requireGatePass() {
+	r.t.Helper()
+
+	if verdict, codes := r.gate(); verdict != "pass" {
+		r.t.Fatalf("%s verdict = %q (diagnostics %v), want pass", reviewRule, verdict, codes)
+	}
+}
+
+func (r *reviewAuthRepo) requireGateUnapplied() {
+	r.t.Helper()
+
+	verdict, codes := r.gate()
+	if verdict != "violation" || !slices.Contains(codes, "CO-ASM-006") {
+		r.t.Fatalf("verdict %q, diagnostics %v; want violation with CO-ASM-006", verdict, codes)
+	}
+}
+
+func (r *reviewAuthRepo) approveProtectedReview() string {
+	r.t.Helper()
+
+	digest := r.examine()
 
 	res := r.cli(reviewCI, "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com", "--confirm-subject", digest)
 	if res.code != 0 || !strings.Contains(res.stdout, "approval written: "+reviewRecord) {
-		t.Fatalf("approve (%d): %s", res.code, res.output())
+		r.t.Fatalf("approve (%d): %s", res.code, res.output())
 	}
+
+	return digest
+}
+
+func (r *reviewAuthRepo) promoteReviewRecordToBase() {
+	r.t.Helper()
 
 	record := r.read(reviewRecord)
-
-	// The record is only in the candidate: it is not applied and the gate is still not satisfied.
-	verdict, codes := r.gate()
-	if verdict != "violation" || !contains(codes, "CO-ASM-006") {
-		t.Fatalf("record only in the candidate: verdict %q, diagnostics %v; want violation with CO-ASM-006", verdict, codes)
-	}
-
-	// Step 3: the record goes to the anchor, with the assessment version, and nothing else.
 	if err := os.Remove(r.path(reviewRecord)); err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
 
 	r.git("switch", "-q", reviewBase)
 	r.write(reviewRecord, record)
 	r.commitAll("docs: approve ASM-EDGE v1")
 
-	// Step 4: the candidate is rebuilt on the anchor.
 	r.git("switch", "-q", "candidate")
 	r.git("merge", "-q", "--no-edit", reviewBase)
+	r.mustIndex()
+}
 
-	if res := r.gu("index"); res.code != 0 {
-		t.Fatalf("index after the merge (%d): %s", res.code, res.stderr)
-	}
+func (r *reviewAuthRepo) mutateAssessedServiceAccount() {
+	r.t.Helper()
 
-	if verdict, codes := r.gate(); verdict != "pass" {
-		t.Fatalf("after the approval is on the anchor: %s verdict = %q (diagnostics %v), want pass", reviewRule, verdict, codes)
-	}
-
-	// A change to the assessed subject makes the approval stale again.
 	r.write("k8s/prod/deployment.yaml", strings.Replace(r.read("k8s/prod/deployment.yaml"), "serviceAccountName: api-sa", "serviceAccountName: api-sa-v2", 1))
 	r.commitAll("feat: change the API service account")
+	r.mustIndex()
+}
 
-	if res := r.gu("index"); res.code != 0 {
-		t.Fatalf("index (%d): %s", res.code, res.stderr)
-	}
+func TestReviewAuthorityProtectedReview(t *testing.T) {
+	requireE2E(t)
 
-	if verdict, _ := r.gate(); verdict != "violation" {
-		t.Errorf("after the subject changed: %s verdict = %q, want violation", reviewRule, verdict)
-	}
+	r := newReviewRepo(t, reviewRepoConfig{name: "protected", authority: reviewProtectedAuthority})
+
+	// Before the approval: the gate is not satisfied. The assessment exists on the anchor, so no anchor problem.
+	r.requireGateViolation()
+
+	// Step 1 and 2: examine the subject, then write the record with the digest.
+	digest := r.approveProtectedReview()
+
+	// The record is only in the candidate: it is not applied and the gate is still not satisfied.
+	r.requireGateUnapplied()
+
+	// Step 3 and 4: the record goes to the anchor, then the candidate is rebuilt on the anchor.
+	r.promoteReviewRecordToBase()
+	r.requireGatePass()
+
+	// A change to the assessed subject makes the approval stale again.
+	r.mutateAssessedServiceAccount()
+	r.requireGateViolation()
 
 	// CI refuses to record a decision.
 	if res := r.cli([]string{"CI=true"}, "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com", "--confirm-subject", digest); res.code != 2 ||
@@ -228,8 +275,8 @@ cmd="$1"
 id=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --bundle) if [ "$cmd" = "sign-blob" ]; then echo '{}' > "$2"; fi;;
-    --certificate-identity) id="$2";;
+    --bundle=*) if [ "$cmd" = "sign-blob" ]; then echo '{}' > "${1#*=}"; fi;;
+    --certificate-identity=*) id="${1#*=}";;
   esac
   shift
 done
@@ -247,25 +294,24 @@ exit 0
 func TestReviewAuthoritySigned(t *testing.T) {
 	requireE2E(t)
 
-	r := newReviewRepo(t, "signed", reviewSignedAuthority)
-	env := []string{"COSIGN=" + fakeReviewCosign(t)}
+	r := newReviewRepo(t, reviewRepoConfig{
+		name:      "signed",
+		authority: reviewSignedAuthority,
+		env:       []string{"COSIGN=" + fakeReviewCosign(t)},
+	})
 
-	if verdict, _ := r.gate(env...); verdict != "violation" {
-		t.Fatalf("before the approval: %s verdict = %q, want violation", reviewRule, verdict)
-	}
+	r.requireGateViolation()
 
-	digest := r.examine("", env...)
+	digest := r.examine()
 
 	// The record is signed. It stays in the candidate: the signature, not the location, proves the authority.
-	res := r.cli(append(append([]string{}, reviewCI...), env...), "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
+	res := r.cli(r.fullEnv(), "assessment", "approve", "ASM-EDGE", "--reviewer", "alice@example.com",
 		"--confirm-subject", digest, "--sign", "--sign-key", "review.key")
 	if res.code != 0 || !strings.Contains(res.stdout, "signature written: "+reviewRecord+".sigstore.json") {
 		t.Fatalf("approve --sign (%d): %s", res.code, res.output())
 	}
 
-	if verdict, codes := r.gate(env...); verdict != "pass" {
-		t.Fatalf("after the signed approval: %s verdict = %q (diagnostics %v), want pass", reviewRule, verdict, codes)
-	}
+	r.requireGatePass()
 
 	// Without the bundle the record is not applied.
 	bundle := reviewRecord + ".sigstore.json"
@@ -275,19 +321,6 @@ func TestReviewAuthoritySigned(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if verdict, codes := r.gate(env...); verdict != "violation" || !contains(codes, "CO-ASM-006") {
-		t.Errorf("without the bundle: verdict %q, diagnostics %v; want violation with CO-ASM-006", verdict, codes)
-	}
-
+	r.requireGateUnapplied()
 	r.write(bundle, saved)
-}
-
-func contains(list []string, want string) bool {
-	for _, s := range list {
-		if s == want {
-			return true
-		}
-	}
-
-	return false
 }

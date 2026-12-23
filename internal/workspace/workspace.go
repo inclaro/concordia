@@ -125,6 +125,8 @@ type Observation struct {
 	TimeoutSeconds      float64   `json:"timeoutSeconds"`
 	IndexTimeoutSeconds float64   `json:"indexTimeoutSeconds"`
 	Retries             int       `json:"retries"`
+	StrictPin           bool      `json:"strictPin,omitempty"`
+	ExecutableExplicit  bool      `json:"-"`
 }
 
 // Environment is a declared deployment environment. Sources are globs
@@ -256,10 +258,12 @@ type Workspace struct {
 	// Assessments is the assessment configuration. Nil when the workspace has no `assessments` key.
 	Assessments *Assessments `json:"assessments,omitempty"`
 	// Assurance is the assurance evidence configuration. Nil when the workspace has no `assurance` key.
-	Assurance   *Assurance  `json:"assurance,omitempty"`
-	Check       Check       `json:"check"`
-	Observation Observation `json:"observation"`
-	Limits      Limits      `json:"limits"`
+	Assurance *Assurance `json:"assurance,omitempty"`
+	// Calibrate is the active oracle calibration configuration. Nil when the workspace has no `calibrate` key.
+	Calibrate   *CalibrateConfig `json:"calibrate,omitempty"`
+	Check       Check            `json:"check"`
+	Observation Observation      `json:"observation"`
+	Limits      Limits           `json:"limits"`
 }
 
 type object = map[string]any
@@ -386,44 +390,53 @@ func Load(path, profile string) (*Workspace, error) {
 		return nil, invalid("cannot read file: "+err.Error(), path, nil, 0)
 	}
 
-	return loadBytes(path, abs, data, profile)
+	loader := workspaceLoader{path: path, abs: abs, profile: profile, data: data}
+
+	return loader.load()
 }
 
 // LoadBytes loads a workspace from the content of its file. abs is the absolute OS path that the file has (or
 // had) and fixes the workspace root, so the content may come from another revision of the same file (for
 // example the trust anchor). The errors are those of Load, except CO-WRK-001.
 func LoadBytes(abs string, data []byte, profile string) (*Workspace, error) {
-	return loadBytes(abs, abs, data, profile)
+	loader := workspaceLoader{path: abs, abs: abs, profile: profile, data: data}
+
+	return loader.load()
 }
 
-// loadBytes loads the content of a workspace file. path names the file in diagnostics and abs is its absolute
-// OS path.
-func loadBytes(path, abs string, data []byte, profile string) (*Workspace, error) {
+type workspaceLoader struct {
+	path    string
+	abs     string
+	profile string
+	data    []byte
+}
+
+// load decodes, validates, merges, and checks the content of a workspace file.
+func (loader *workspaceLoader) load() (*Workspace, error) {
 	var raw any
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return nil, yamlFailure(err, path)
+	if err := yaml.Unmarshal(loader.data, &raw); err != nil {
+		return nil, loader.yamlFailure(err)
 	}
 
 	root, ok := normalize(raw).(object)
 	if !ok {
-		return nil, invalid("the document must be a mapping", path, nil, 0)
+		return nil, invalid("the document must be a mapping", loader.path, nil, 0)
 	}
 
-	if err := validate(root, path); err != nil {
+	if err := loader.validate(root); err != nil {
 		return nil, err
 	}
 
-	if err := checkProjectNames(root, path); err != nil {
-		return nil, err
-	}
-
-	merged, err := mergeProfile(root, profile, path)
+	merged, err := loader.mergeProfile(root)
 	if err != nil {
 		return nil, err
 	}
 
-	space := applyDefaults(merged, abs, digest.OfBytes(data), profile)
+	if err := loader.checkProjectNames(merged); err != nil {
+		return nil, err
+	}
 
+	space := loader.applyDefaults(merged)
 	space.Environments = environmentsOf(root)
 	space.Limits = limitsOf(root)
 	space.Views = viewsOf(merged)
@@ -431,28 +444,34 @@ func loadBytes(path, abs string, data []byte, profile string) (*Workspace, error
 	space.Trust = trustOf(merged)
 	space.Assessments = assessmentsOf(merged)
 	space.Assurance = assuranceOf(merged)
+	space.Calibrate = calibrateOf(merged)
 
-	if err := checkEnvironments(space, path); err != nil {
-		return nil, err
-	}
-
-	if err := checkRollback(space, path); err != nil {
-		return nil, err
-	}
-
-	if err := checkAssessments(space, path); err != nil {
-		return nil, err
-	}
-
-	if err := checkAssurance(space, path); err != nil {
-		return nil, err
-	}
-
-	if err := checkViews(space, path); err != nil {
+	if err := loader.checkWorkspace(space); err != nil {
 		return nil, err
 	}
 
 	return space, nil
+}
+
+func (loader *workspaceLoader) checkWorkspace(space *Workspace) *diag.Error {
+	checks := []func(*Workspace, string) *diag.Error{
+		checkRollback,
+		checkAssessments,
+		checkAssurance,
+		checkViews,
+	}
+
+	if err := loader.checkEnvironments(space); err != nil {
+		return err
+	}
+
+	for _, check := range checks {
+		if err := check(space, loader.path); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func environmentsOf(root object) []Environment {
@@ -474,21 +493,24 @@ func environmentsOf(root object) []Environment {
 
 // checkEnvironments rejects duplicate environment ids and a runtime
 // environment that no `environments` entry declares.
-func checkEnvironments(space *Workspace, path string) *diag.Error {
+func (loader *workspaceLoader) checkEnvironments(space *Workspace) *diag.Error {
 	seen := make(map[string]struct{}, len(space.Environments))
 
-	for _, e := range space.Environments {
-		if _, dup := seen[e.ID]; dup {
-			return invalid(fmt.Sprintf("environments: id '%s' appears two times", e.ID), path, nil, 0)
+	for _, env := range space.Environments {
+		if _, dup := seen[env.ID]; dup {
+			return invalid(fmt.Sprintf("environments: id '%s' appears two times", env.ID), loader.path, nil, 0)
 		}
 
-		seen[e.ID] = struct{}{}
+		seen[env.ID] = struct{}{}
 	}
 
-	if rt := space.Observation.Runtime; rt != nil && rt.Environment != "" {
-		if _, ok := seen[rt.Environment]; !ok {
-			return invalid(fmt.Sprintf("observation.runtime.environment: '%s' is not declared in environments", rt.Environment), path, nil, 0)
-		}
+	runtime := space.Observation.Runtime
+	if runtime == nil || runtime.Environment == "" {
+		return nil
+	}
+
+	if _, ok := seen[runtime.Environment]; !ok {
+		return invalid(fmt.Sprintf("observation.runtime.environment: '%s' is not declared in environments", runtime.Environment), loader.path, nil, 0)
 	}
 
 	return nil
@@ -509,20 +531,20 @@ func (w *Workspace) Attribute(path string) []string {
 	return out
 }
 
-func yamlFailure(err error, path string) *diag.Error {
+func (loader *workspaceLoader) yamlFailure(err error) *diag.Error {
 	problems := yamlProblems(err)
 	cause := make([]diag.Diagnostic, len(problems))
 
-	for i, p := range problems {
-		cause[i] = diag.New(diag.WRK002, diag.Detail(p.msg), diag.WithSource(diag.Source{URI: path, Line: p.line}))
+	for i, problem := range problems {
+		cause[i] = diag.New(diag.WRK002, diag.Detail(problem.msg), diag.WithSource(diag.Source{URI: loader.path, Line: problem.line}))
 	}
 
-	return invalid("YAML syntax error: "+cause[0].Message, path, cause, problems[0].line)
+	return invalid("YAML syntax error: "+cause[0].Message, loader.path, cause, problems[0].line)
 }
 
 // checkProjectNames rejects two projects with the same name. The prefix
 // @<name>/ must name one project.
-func checkProjectNames(root object, path string) *diag.Error {
+func (loader *workspaceLoader) checkProjectNames(root object) *diag.Error {
 	obs, ok := root["observation"].(object)
 	if !ok {
 		return nil
@@ -532,11 +554,11 @@ func checkProjectNames(root object, path string) *diag.Error {
 	seen := make(map[string]struct{}, len(list))
 
 	for _, item := range list {
-		p, _ := item.(object)
-		name := str(p, "name", "")
+		projectObj, _ := item.(object)
+		name := str(projectObj, "name", "")
 
 		if _, dup := seen[name]; dup {
-			return invalid(fmt.Sprintf("observation.projects: project name '%s' appears two times", name), path, nil, 0)
+			return invalid(fmt.Sprintf("observation.projects: project name '%s' appears two times", name), loader.path, nil, 0)
 		}
 
 		seen[name] = struct{}{}
@@ -545,7 +567,7 @@ func checkProjectNames(root object, path string) *diag.Error {
 	return nil
 }
 
-func validate(root object, path string) *diag.Error {
+func (loader *workspaceLoader) validate(root object) *diag.Error {
 	schema, err := schemaOnce()
 	if err != nil {
 		return diag.Fail(diag.WRK099, diag.Detail(err.Error()))
@@ -567,26 +589,33 @@ func validate(root object, path string) *diag.Error {
 			shown = "/"
 		}
 
-		if problem, isView := viewSchemaProblem(root, path, pointer, schemaErr.Message); isView {
+		if problem, isView := viewSchemaProblem(root, loader.path, pointer, schemaErr.Message); isView {
 			cause[i] = problem
 
 			continue
 		}
 
-		cause[i] = diag.New(code, diag.Detail(shown+" "+schemaErr.Message), diag.WithSource(diag.Source{URI: path, Pointer: pointer}))
+		cause[i] = diag.New(code, diag.Detail(shown+" "+schemaErr.Message), diag.WithSource(diag.Source{URI: loader.path, Pointer: pointer}))
 	}
 
-	return diag.Fail(code, diag.Detail(fmt.Sprintf("%d schema error(s)", len(errs))), diag.WithSource(diag.Source{URI: path}), diag.WithCause(cause))
+	return diag.Fail(code, diag.Detail(fmt.Sprintf("%d schema error(s)", len(errs))), diag.WithSource(diag.Source{URI: loader.path}), diag.WithCause(cause))
+}
+
+func isAssuranceError(schemaErr jsonschema.Error) bool {
+	segments := strings.Split(strings.TrimPrefix(schemaErr.InstancePath, "/"), "/")
+	for i, segment := range segments {
+		segments[i] = strings.ReplaceAll(strings.ReplaceAll(segment, "~1", "/"), "~0", "~")
+	}
+
+	return segments[0] == "assurance" ||
+		(len(segments) >= 3 && segments[0] == "profiles" && segments[2] == "assurance")
 }
 
 // assuranceSchemaCode gives CO-PRV-001 when every schema error lies inside the `assurance` key (also inside a
 // profile), else CO-WRK-002. Both have exit code 2.
 func assuranceSchemaCode(errs []jsonschema.Error) string {
 	for _, schemaErr := range errs {
-		pointer := schemaErr.InstancePath
-		inAssurance := strings.HasPrefix(pointer, "/assurance") || (strings.HasPrefix(pointer, "/profiles/") && strings.Contains(pointer, "/assurance"))
-
-		if !inAssurance {
+		if !isAssuranceError(schemaErr) {
 			return diag.WRK002
 		}
 	}
@@ -594,7 +623,7 @@ func assuranceSchemaCode(errs []jsonschema.Error) string {
 	return diag.PRV001
 }
 
-func mergeProfile(root object, profile, path string) (object, error) {
+func (loader *workspaceLoader) mergeProfile(root object) (object, error) {
 	base := make(object, len(root))
 
 	for k, v := range root {
@@ -603,18 +632,18 @@ func mergeProfile(root object, profile, path string) (object, error) {
 		}
 	}
 
-	if profile == "" {
+	if loader.profile == "" {
 		return base, nil
 	}
 
 	profiles, _ := root["profiles"].(object)
 
-	p, ok := profiles[profile]
+	selected, ok := profiles[loader.profile]
 	if !ok {
-		return nil, diag.Fail(diag.WRK004, diag.Params{"profile": profile}, diag.WithSource(diag.Source{URI: path}))
+		return nil, diag.Fail(diag.WRK004, diag.Params{"profile": loader.profile}, diag.WithSource(diag.Source{URI: loader.path}))
 	}
 
-	merged, _ := deepMerge(base, p).(object)
+	merged, _ := deepMerge(base, selected).(object)
 
 	return merged, nil
 }
@@ -667,57 +696,130 @@ func num(m object, key string, fallback float64) float64 {
 	}
 }
 
-func applyDefaults(merged object, abs, fileDigest, profile string) *Workspace {
-	obs, arch := obj(merged, "observation"), obj(merged, "architecture")
-	chk, exc := obj(merged, "check"), obj(merged, "exceptions")
-
-	return &Workspace{
-		Path:    abs,
-		Root:    filepath.Dir(abs),
-		Digest:  fileDigest,
-		Profile: profile,
-		Metadata: Metadata{
-			Name: str(obj(merged, "metadata"), "name", ""),
-		},
-		Architecture: Architecture{
-			Source:     str(arch, "source", ""),
-			URLMapping: str(arch, "urlMapping", ""),
-			Patterns:   strList(arch, "patterns", []string{}),
-			Decorators: strList(arch, "decorators", []string{}),
-		},
-		Observation: Observation{
-			Provider:            providerObservation,
-			Executable:          str(obs, "executable", DefaultExecutable),
-			TimeoutSeconds:      num(obs, "timeoutSeconds", DefaultTimeoutSeconds),
-			IndexTimeoutSeconds: num(obs, "indexTimeoutSeconds", DefaultIndexTimeoutSeconds),
-			Retries:             int(num(obs, "retries", DefaultRetries)),
-			IndexMode:           IndexMode(str(obs, "indexMode", string(DefaultIndexMode))),
-			Projects:            projects(obs),
-			Runtime:             runtimeOf(obs),
-		},
-		Bindings: Files{Files: strList(obj(merged, "bindings"), "files", DefaultBindingsFiles())},
-		Policies: Policies{Files: strList(obj(merged, "policies"), "files", DefaultPolicyFiles()), Packs: policyPacks(obj(merged, "policies"))},
-		Exceptions: Exceptions{
-			Baseline: str(exc, "baseline", DefaultBaseline),
-			Waivers:  str(exc, "waivers", DefaultWaivers),
-			// 0 when `exceptions.maxExpiryDays` is not set.
-			MaxExpiryDays: int(num(exc, "maxExpiryDays", 0)),
-		},
-		Projection: Projection{
-			Provider: providerProjection,
-			Output:   str(obj(merged, "projection"), "output", DefaultProjectionOutput),
-
-			AllowIncludes: strList(obj(merged, "projection"), "allowIncludes", nil),
-		},
-		Check: Check{
-			MinimumCoverage: num(chk, "minimumCoverage", DefaultMinimumCoverage),
-			Unknown:         UnknownPolicy(str(chk, "unknown", string(DefaultUnknown))),
-			FailOn:          diag.Severity(str(chk, "failOn", string(DefaultFailOn))),
-			Enforcement:     enforcementOf(chk),
-			Rollback:        rollbackOf(chk),
-		},
-		Report: Report{Outputs: reportOutputs(obj(merged, "report"))},
+func metadataOf(merged object) Metadata {
+	return Metadata{
+		Name: str(obj(merged, "metadata"), "name", ""),
 	}
+}
+
+func architectureOf(merged object) Architecture {
+	arch := obj(merged, "architecture")
+
+	return Architecture{
+		Source:     str(arch, "source", ""),
+		URLMapping: str(arch, "urlMapping", ""),
+		Patterns:   strList(arch, "patterns", []string{}),
+		Decorators: strList(arch, "decorators", []string{}),
+	}
+}
+
+func observationOf(merged object) Observation {
+	obs := obj(merged, "observation")
+	strictPin, _ := obs["strictPin"].(bool)
+
+	return Observation{
+		Provider:            providerObservation,
+		Executable:          str(obs, "executable", DefaultExecutable),
+		ExecutableExplicit:  str(obs, "executable", "") != "",
+		TimeoutSeconds:      num(obs, "timeoutSeconds", DefaultTimeoutSeconds),
+		IndexTimeoutSeconds: num(obs, "indexTimeoutSeconds", DefaultIndexTimeoutSeconds),
+		Retries:             int(num(obs, "retries", DefaultRetries)),
+		IndexMode:           IndexMode(str(obs, "indexMode", string(DefaultIndexMode))),
+		Projects:            projects(obs),
+		Runtime:             runtimeOf(obs),
+		StrictPin:           strictPin,
+	}
+}
+
+func bindingsOf(merged object) Files {
+	return Files{Files: strList(obj(merged, "bindings"), "files", DefaultBindingsFiles())}
+}
+
+func policiesOf(merged object) Policies {
+	pol := obj(merged, "policies")
+
+	return Policies{Files: strList(pol, "files", DefaultPolicyFiles()), Packs: policyPacks(pol)}
+}
+
+func exceptionsOf(merged object) Exceptions {
+	exc := obj(merged, "exceptions")
+
+	return Exceptions{
+		Baseline: str(exc, "baseline", DefaultBaseline),
+		Waivers:  str(exc, "waivers", DefaultWaivers),
+		// 0 when `exceptions.maxExpiryDays` is not set.
+		MaxExpiryDays: int(num(exc, "maxExpiryDays", 0)),
+	}
+}
+
+func projectionOf(merged object) Projection {
+	proj := obj(merged, "projection")
+
+	return Projection{
+		Provider:      providerProjection,
+		Output:        str(proj, "output", DefaultProjectionOutput),
+		AllowIncludes: strList(proj, "allowIncludes", nil),
+	}
+}
+
+func checkOf(merged object) Check {
+	chk := obj(merged, "check")
+
+	return Check{
+		MinimumCoverage: num(chk, "minimumCoverage", DefaultMinimumCoverage),
+		Unknown:         UnknownPolicy(str(chk, "unknown", string(DefaultUnknown))),
+		FailOn:          diag.Severity(str(chk, "failOn", string(DefaultFailOn))),
+		Enforcement:     enforcementOf(chk),
+		Rollback:        rollbackOf(chk),
+	}
+}
+
+func (loader *workspaceLoader) applyDefaults(merged object) *Workspace {
+	return &Workspace{
+		Path:         loader.abs,
+		Root:         filepath.Dir(loader.abs),
+		Digest:       digest.OfBytes(loader.data),
+		Profile:      loader.profile,
+		Metadata:     metadataOf(merged),
+		Architecture: architectureOf(merged),
+		Observation:  observationOf(merged),
+		Bindings:     bindingsOf(merged),
+		Policies:     policiesOf(merged),
+		Exceptions:   exceptionsOf(merged),
+		Projection:   projectionOf(merged),
+		Check:        checkOf(merged),
+		Report:       Report{Outputs: reportOutputs(obj(merged, "report"))},
+	}
+}
+
+// CalibrateConfig holds workspace-level configuration for `concordia calibrate`.
+type CalibrateConfig struct {
+	VigilanceProbes *VigilanceProbesConfig `json:"vigilanceProbes,omitempty" yaml:"vigilanceProbes,omitempty"`
+}
+
+// VigilanceProbesConfig configures opt-in synthetic breach probes in calibration sessions.
+type VigilanceProbesConfig struct {
+	Rate    float64 `json:"rate,omitempty" yaml:"rate,omitempty"`
+	Enabled bool    `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+}
+
+func calibrateOf(merged object) *CalibrateConfig {
+	raw := obj(merged, "calibrate")
+	if raw == nil {
+		return nil
+	}
+
+	out := &CalibrateConfig{}
+
+	if probes := obj(raw, "vigilanceProbes"); probes != nil {
+		enabled, _ := probes["enabled"].(bool)
+		out.VigilanceProbes = &VigilanceProbesConfig{
+			Enabled: enabled,
+			Rate:    num(probes, "rate", 0),
+		}
+	}
+
+	return out
 }
 
 func projects(obs object) []Project {

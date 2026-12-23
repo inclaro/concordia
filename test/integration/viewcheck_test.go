@@ -238,6 +238,20 @@ func vcDiagramAreaViolatesAllViews(run *conformance.Run) bool {
 	return area.Verdict == conformance.AreaVerdict(conformance.VerdictViolation) && area.Counts["views"] == 6
 }
 
+func vcRequireDraftIndexOnly(t *testing.T, run *conformance.Run, headSHA string) {
+	t.Helper()
+
+	draft := viewOf(t, run, vcDraftView)
+	if draft.Presence.Status != conformance.VerdictViolation || !slices.Contains(draft.Presence.Reasons, views.ReasonIndexOnly) {
+		t.Fatalf("draft presence = %+v", draft.Presence)
+	}
+
+	found := viewFindings(run, views.RulePresence, vcDraftView)
+	if !vcIsDraftPresenceFinding(found, headSHA) {
+		t.Errorf("draft findings = %+v", found)
+	}
+}
+
 // A14 through the pipeline: the draft diagram is in the index workspace and not in the tracked revision, so presence is a
 // violation and the finding says so; the other views keep their own verdicts (independent checks).
 func TestViewCheckA14AndIndependentVerdicts(t *testing.T) {
@@ -249,16 +263,7 @@ func TestViewCheckA14AndIndependentVerdicts(t *testing.T) {
 	}
 
 	run := repo.checkViews(t, repo.committedViews(t), vcDraftDoc)
-
-	draft := viewOf(t, run, vcDraftView)
-	if draft.Presence.Status != conformance.VerdictViolation || !slices.Contains(draft.Presence.Reasons, views.ReasonIndexOnly) {
-		t.Fatalf("draft presence = %+v", draft.Presence)
-	}
-
-	found := viewFindings(run, views.RulePresence, vcDraftView)
-	if !vcIsDraftPresenceFinding(found, repo.rec.HeadSHA) {
-		t.Errorf("draft findings = %+v", found)
-	}
+	vcRequireDraftIndexOnly(t, run, repo.rec.HeadSHA)
 
 	containers := viewOf(t, run, vcContainers)
 	if !vcIsRegeneratedAndPresent(containers) {

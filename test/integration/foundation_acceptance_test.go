@@ -259,7 +259,7 @@ func (f *foundation) cli(t *testing.T, args ...string) cliResult {
 	return f.cliWith(t, t.Context(), args...)
 }
 
-func (f *foundation) cliWith(t *testing.T, ctx context.Context, args ...string) cliResult { //nolint:revive // the context follows the test handle of the helper family.
+func (f *foundation) cliWith(t *testing.T, ctx context.Context, args ...string) cliResult {
 	t.Helper()
 
 	var stdout, stderr bytes.Buffer
@@ -270,42 +270,73 @@ func (f *foundation) cliWith(t *testing.T, ctx context.Context, args ...string) 
 		NewGit:    func(string) workspace.GitPort { return &workspace.FakeGit{Rev: f.rec.HeadSHA, Files: f.files} },
 	}
 
-	code := cli.Run(ctx, args, &stdio, deps, cli.BuildInfo{Version: "test"})
+	code := cli.Run(ctx, args, &cli.RunOptions{IO: &stdio, Deps: deps, Build: cli.BuildInfo{Version: "test"}})
 
 	return cliResult{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
 
 // ---- helpers of the subtests ----
 
-func workloadBinding(id, node, env, name, namespace string) string {
-	text := "  - id: " + id + "\n    architectureRef: calm:node:" + node + "\n    match:\n      any:\n        - {kind: workload, environment: " + env +
-		", resourceKind: Deployment, name: " + name
+type workloadBindingSpec struct {
+	id        string
+	node      string
+	env       string
+	name      string
+	namespace string
+}
 
-	if namespace != "" {
-		text += ", namespace: " + namespace
+func workloadBinding(spec *workloadBindingSpec) string {
+	text := "  - id: " + spec.id + "\n    architectureRef: calm:node:" + spec.node + "\n    match:\n      any:\n        - {kind: workload, environment: " + spec.env +
+		", resourceKind: Deployment, name: " + spec.name
+
+	if spec.namespace != "" {
+		text += ", namespace: " + spec.namespace
 	}
 
 	return text + "}\n"
 }
 
-func sourceRootBinding(id, node, glob string) string {
-	return "  - id: " + id + "\n    architectureRef: calm:node:" + node + "\n    match:\n      any:\n        - {sourceRoot: '" + glob + "'}\n"
+type sourceRootBindingSpec struct {
+	id   string
+	node string
+	glob string
+}
+
+func sourceRootBinding(spec *sourceRootBindingSpec) string {
+	return "  - id: " + spec.id + "\n    architectureRef: calm:node:" + spec.node + "\n    match:\n      any:\n        - {sourceRoot: '" + spec.glob + "'}\n"
+}
+
+type typedRuleSpec struct {
+	id        string
+	subject   string
+	typ       string
+	kind      string
+	direction string
+	target    string
+	extra     string
 }
 
 // typedRule makes a rule with an obligation block. extra holds the lines that follow `relation` (indented by six).
-func typedRule(id, subject, typ, kind, direction, target, extra string) string {
-	relation := "{kind: " + kind + ", direction: " + direction
-	if target != "" {
-		relation += ", target: {calmNodes: [" + target + "]}"
+func typedRule(spec *typedRuleSpec) string {
+	relation := "{kind: " + spec.kind + ", direction: " + spec.direction
+	if spec.target != "" {
+		relation += ", target: {calmNodes: [" + spec.target + "]}"
 	}
 
-	return "  - id: " + id + "\n    name: " + id + "\n    severity: error\n    subject: {calmNodes: [" + subject + "]}\n    obligation:\n      type: " + typ +
-		"\n      relation: " + relation + "}\n" + extra
+	return "  - id: " + spec.id + "\n    name: " + spec.id + "\n    severity: error\n    subject: {calmNodes: [" + spec.subject + "]}\n    obligation:\n      type: " + spec.typ +
+		"\n      relation: " + relation + "}\n" + spec.extra
 }
 
-func forbidRule(id, subject, target, edges string) string {
-	return "  - id: " + id + "\n    name: " + id + "\n    severity: error\n    subject: {calmNodes: [" + subject + "]}\n    forbid:\n      target: {calmNodes: [" +
-		target + "]}\n      edges: [" + edges + "]\n      traversal: direct\n"
+type forbidRuleSpec struct {
+	id      string
+	subject string
+	target  string
+	edges   string
+}
+
+func forbidRule(spec *forbidRuleSpec) string {
+	return "  - id: " + spec.id + "\n    name: " + spec.id + "\n    severity: error\n    subject: {calmNodes: [" + spec.subject + "]}\n    forbid:\n      target: {calmNodes: [" +
+		spec.target + "]}\n      edges: [" + spec.edges + "]\n      traversal: direct\n"
 }
 
 func ruleOf(t *testing.T, run *conformance.Run, id string) *conformance.RuleResult {
@@ -541,8 +572,8 @@ func TestFoundationAcceptance(t *testing.T) {
 			bindings: foundationDefaultBindings +
 				"  - {id: bind-api, architectureRef: 'calm:node:payments-api', match: {any: [{kind: composeService, file: compose.yaml, service: api}]}}\n" +
 				"  - {id: bind-db, architectureRef: 'calm:node:payments-db', match: {any: [{kind: composeService, file: compose.yaml, service: db}]}}\n",
-			policies: typedRule("CO-NET-001", "payments-api", "allowed", "infrastructure-dependency", "from-subject", "payments-db", "      scope: {environments: [local]}\n") +
-				typedRule("CO-NET-002", "payments-api", "forbidden", "configured-connection", "from-subject", "payments-db", "      scope: {environments: [local]}\n"),
+			policies: typedRule(&typedRuleSpec{id: "CO-NET-001", subject: "payments-api", typ: "allowed", kind: "infrastructure-dependency", direction: "from-subject", target: "payments-db", extra: "      scope: {environments: [local]}\n"}) +
+				typedRule(&typedRuleSpec{id: "CO-NET-002", subject: "payments-api", typ: "forbidden", kind: "configured-connection", direction: "from-subject", target: "payments-db", extra: "      scope: {environments: [local]}\n"}),
 		}
 		f := foundationRun(t, spec)
 		run := f.run
@@ -598,10 +629,10 @@ func TestFoundationAcceptance(t *testing.T) {
 	t.Run("A03_absence_needs_complete_coverage", func(t *testing.T) {
 		spec := &foundationSpec{
 			index: true,
-			bindings: foundationDefaultBindings + workloadBinding("bind-worker", "payments-worker", "staging", "worker", "payments") +
-				sourceRootBinding("bind-scripts-imports", "app-code", "app/**"),
-			policies: typedRule("CO-ABS-001", "payments-worker", "required", "selects-workload", "to-workload", "", "      scope: {environments: [staging]}\n") +
-				typedRule("CO-ABS-002", "ci-scripts", "required", "imports", "from-subject", "", "      scope: {environments: [production]}\n"),
+			bindings: foundationDefaultBindings + workloadBinding(&workloadBindingSpec{id: "bind-worker", node: "payments-worker", env: "staging", name: "worker", namespace: "payments"}) +
+				sourceRootBinding(&sourceRootBindingSpec{id: "bind-scripts-imports", node: "app-code", glob: "app/**"}),
+			policies: typedRule(&typedRuleSpec{id: "CO-ABS-001", subject: "payments-worker", typ: "required", kind: "selects-workload", direction: "to-workload", extra: "      scope: {environments: [staging]}\n"}) +
+				typedRule(&typedRuleSpec{id: "CO-ABS-002", subject: "ci-scripts", typ: "required", kind: "imports", direction: "from-subject", extra: "      scope: {environments: [production]}\n"}),
 		}
 		f := foundationRun(t, spec)
 		run := f.run
@@ -644,8 +675,8 @@ func TestFoundationAcceptance(t *testing.T) {
 	t.Run("A04_same_names_in_two_environments", func(t *testing.T) {
 		spec := &foundationSpec{
 			index:    true,
-			bindings: foundationDefaultBindings + workloadBinding("bind-api", "payments-api", "production", "api", ""),
-			policies: typedRule("CO-ENV-001", "payments-api", "required", "uses-image", "from-workload", "", "      scope: {environments: [production, staging]}\n"),
+			bindings: foundationDefaultBindings + workloadBinding(&workloadBindingSpec{id: "bind-api", node: "payments-api", env: "production", name: "api"}),
+			policies: typedRule(&typedRuleSpec{id: "CO-ENV-001", subject: "payments-api", typ: "required", kind: "uses-image", direction: "from-workload", extra: "      scope: {environments: [production, staging]}\n"}),
 		}
 		f := foundationRun(t, spec)
 		run := f.run
@@ -708,7 +739,7 @@ func TestFoundationAcceptance(t *testing.T) {
 			index: true,
 			bindings: foundationDefaultBindings +
 				"  - {id: bind-api, architectureRef: 'calm:node:payments-api', match: {any: [{kind: composeService, file: compose.yaml, service: api}]}}\n",
-			policies: typedRule("CO-ENV-002", "payments-api", "required", "configured-connection", "from-subject", "", "      scope: {environments: [production]}\n"),
+			policies: typedRule(&typedRuleSpec{id: "CO-ENV-002", subject: "payments-api", typ: "required", kind: "configured-connection", direction: "from-subject", extra: "      scope: {environments: [production]}\n"}),
 		})
 
 		o := obligationFor(t, ruleOf(t, unresolved.run, "CO-ENV-002"), "payments-api", "production")
@@ -729,10 +760,10 @@ func TestFoundationAcceptance(t *testing.T) {
 	t.Run("A05_merged_container_occurrences", func(t *testing.T) {
 		spec := &foundationSpec{
 			index: true,
-			bindings: foundationDefaultBindings + workloadBinding("bind-api", "payments-api", "production", "api", "") +
+			bindings: foundationDefaultBindings + workloadBinding(&workloadBindingSpec{id: "bind-api", node: "payments-api", env: "production", name: "api"}) +
 				"  - {id: bind-api-image, architectureRef: 'calm:node:legacy-api', match: {any: [{kind: image, repository: registry.example.com/payments/api}]}}\n",
-			policies: typedRule("CO-VER-001", "payments-api", "required", "uses-image", "from-workload", "", "      scope: {environments: [production]}\n    evidence: {completeness: complete}\n") +
-				forbidRule("CO-IMG-001", "payments-api", "legacy-api", "uses-image"),
+			policies: typedRule(&typedRuleSpec{id: "CO-VER-001", subject: "payments-api", typ: "required", kind: "uses-image", direction: "from-workload", extra: "      scope: {environments: [production]}\n    evidence: {completeness: complete}\n"}) +
+				forbidRule(&forbidRuleSpec{id: "CO-IMG-001", subject: "payments-api", target: "legacy-api", edges: "uses-image"}),
 		}
 		f := foundationRun(t, spec)
 		run := f.run
@@ -830,11 +861,10 @@ func TestFoundationAcceptance(t *testing.T) {
 		spec := &foundationSpec{
 			index: true,
 			files: map[string]string{"architecture/infra.calm.json": placement},
-			bindings: foundationDefaultBindings + workloadBinding("bind-api", "payments-api", "production", "api", "") +
+			bindings: foundationDefaultBindings + workloadBinding(&workloadBindingSpec{id: "bind-api", node: "payments-api", env: "production", name: "api"}) +
 				"  - {id: bind-namespace, architectureRef: 'calm:node:payments-namespace', match: {any: [{kind: infraResource, environment: production, address: core/Namespace/_/payments}]}}\n",
-			policies: foundationDefaultPolicies + typedRule("CO-PLC-001", "payments-api", "required", "deploys-artifact", "from-workload", "payments-namespace", "      scope: {environments: [production]}\n") +
-				forbidRule("CO-CFG-001", "prod-manifests", "ci-scripts",
-					"configures-env-access, configures-env-set, configures-env-read, configures-helm-values, references-secret, references-configuration"),
+			policies: foundationDefaultPolicies + typedRule(&typedRuleSpec{id: "CO-PLC-001", subject: "payments-api", typ: "required", kind: "deploys-artifact", direction: "from-workload", target: "payments-namespace", extra: "      scope: {environments: [production]}\n"}) +
+				forbidRule(&forbidRuleSpec{id: "CO-CFG-001", subject: "prod-manifests", target: "ci-scripts", edges: "configures-env-access, configures-env-set, configures-env-read, configures-helm-values, references-secret, references-configuration"}),
 		}
 		f := foundationRun(t, spec)
 		run := f.run
@@ -912,9 +942,9 @@ func TestFoundationAcceptance(t *testing.T) {
 	t.Run("A07_negation_of_an_unknown_property", func(t *testing.T) {
 		spec := &foundationSpec{
 			index:    true,
-			bindings: foundationDefaultBindings + workloadBinding("bind-api", "payments-api", "production", "api", ""),
-			policies: typedRule("CO-SEL-001", "payments-api", "required", "uses-image", "from-workload", "", "      scope: {environments: [production]}\n      applies: {not: {protocol: https}}\n") +
-				typedRule("CO-SEL-003", "payments-api", "required", "uses-image", "from-workload", "", "      scope: {environments: [production]}\n      applies: {trustContext: internet}\n"),
+			bindings: foundationDefaultBindings + workloadBinding(&workloadBindingSpec{id: "bind-api", node: "payments-api", env: "production", name: "api"}),
+			policies: typedRule(&typedRuleSpec{id: "CO-SEL-001", subject: "payments-api", typ: "required", kind: "uses-image", direction: "from-workload", extra: "      scope: {environments: [production]}\n      applies: {not: {protocol: https}}\n"}) +
+				typedRule(&typedRuleSpec{id: "CO-SEL-003", subject: "payments-api", typ: "required", kind: "uses-image", direction: "from-workload", extra: "      scope: {environments: [production]}\n      applies: {trustContext: internet}\n"}),
 		}
 		f := foundationRun(t, spec)
 		run := f.run
@@ -956,8 +986,8 @@ func TestFoundationAcceptance(t *testing.T) {
 		// Two manifests of production declare the Deployment `reports`: k8s/prod/reports.yaml and k8s/overrides/reports.yaml.
 		spec := &foundationSpec{
 			index:    true,
-			bindings: foundationDefaultBindings + workloadBinding("bind-reports", "payments-reports", "production", "reports", "payments"),
-			policies: typedRule("CO-CNF-001", "payments-reports", "required", "uses-image", "from-workload", "", "      scope: {environments: [production]}\n"),
+			bindings: foundationDefaultBindings + workloadBinding(&workloadBindingSpec{id: "bind-reports", node: "payments-reports", env: "production", name: "reports", namespace: "payments"}),
+			policies: typedRule(&typedRuleSpec{id: "CO-CNF-001", subject: "payments-reports", typ: "required", kind: "uses-image", direction: "from-workload", extra: "      scope: {environments: [production]}\n"}),
 		}
 		f := foundationRun(t, spec)
 		run := f.run
@@ -1024,7 +1054,7 @@ func TestFoundationAcceptance(t *testing.T) {
 			bindings: foundationDefaultBindings +
 				"  - {id: bind-image-a, architectureRef: 'calm:node:payments-api', exclusive: false, match: {any: [{kind: image, repository: registry.example.com/payments/api}]}}\n" +
 				"  - {id: bind-image-b, architectureRef: 'calm:node:legacy-api', exclusive: false, match: {any: [{kind: image, repository: registry.example.com/payments/api}]}}\n",
-			policies: typedRule("CO-CNF-002", "payments-api", "required", "uses-image", "to-subject", "", "      scope: {environments: [production]}\n"),
+			policies: typedRule(&typedRuleSpec{id: "CO-CNF-002", subject: "payments-api", typ: "required", kind: "uses-image", direction: "to-subject", extra: "      scope: {environments: [production]}\n"}),
 		}
 		g := foundationRun(t, bindings)
 
@@ -1059,9 +1089,9 @@ func TestFoundationAcceptance(t *testing.T) {
 		spec := &foundationSpec{
 			index:     true,
 			workspace: strings.Replace(foundationWorkspace, "      include: [\"**\"]\n", "      include: [\"**\"]\n    - {name: ghost-docs, root: docs}\n", 1),
-			bindings:  foundationDefaultBindings + sourceRootBinding("bind-charts", "helm-charts", "charts/**") + sourceRootBinding("bind-ghost", "app-code", "@ghost-docs/**"),
-			policies: foundationDefaultPolicies + forbidRule("CO-GHOST-001", "app-code", "prod-manifests", "deploys") +
-				forbidRule("CO-GHOST-002", "app-code", "ci-scripts", "IMPORTS"),
+			bindings:  foundationDefaultBindings + sourceRootBinding(&sourceRootBindingSpec{id: "bind-charts", node: "helm-charts", glob: "charts/**"}) + sourceRootBinding(&sourceRootBindingSpec{id: "bind-ghost", node: "app-code", glob: "@ghost-docs/**"}),
+			policies: foundationDefaultPolicies + forbidRule(&forbidRuleSpec{id: "CO-GHOST-001", subject: "app-code", target: "prod-manifests", edges: "deploys"}) +
+				forbidRule(&forbidRuleSpec{id: "CO-GHOST-002", subject: "app-code", target: "ci-scripts", edges: "IMPORTS"}),
 		}
 		f := newFoundation(t, spec)
 		f.client = failingProjectClient{Client: f.client, project: "ghost-docs"}
@@ -1093,7 +1123,7 @@ func TestFoundationAcceptance(t *testing.T) {
 		// provider connection (the recording knows no `ghost-docs`) gives exit code 3.
 		blocked := newFoundation(t, &foundationSpec{
 			index: true, workspace: spec.workspace, bindings: spec.bindings,
-			policies: forbidRule("CO-DEP-002", "prod-manifests", "ci-scripts", "DEPLOYS") + forbidRule("CO-GHOST-001", "app-code", "prod-manifests", "deploys"),
+			policies: forbidRule(&forbidRuleSpec{id: "CO-DEP-002", subject: "prod-manifests", target: "ci-scripts", edges: "DEPLOYS"}) + forbidRule(&forbidRuleSpec{id: "CO-GHOST-001", subject: "app-code", target: "prod-manifests", edges: "deploys"}),
 		})
 		blocked.client = failingProjectClient{Client: blocked.client, project: "ghost-docs"}
 
@@ -1135,7 +1165,8 @@ func TestFoundationAcceptance(t *testing.T) {
 		}{
 			{"1.2", diag.INT008, 2},
 			{"1.3", "", -1},
-			{"1.4", diag.INT003, 2},
+			{"1.4", "", -1},
+			{"1.5", diag.INT003, 2},
 		} {
 			files := map[string]string{
 				"architecture/infra.calm.json": strings.Replace(foundationArchitectureText, "release/1.2/meta/calm.json", "release/"+tc.release+"/meta/calm.json", 1),
@@ -1184,8 +1215,8 @@ func TestFoundationAcceptance(t *testing.T) {
 		// finding in scripts/deploy.sh, next to the seeded token.
 		spec := &foundationSpec{
 			index:    true,
-			bindings: foundationDefaultBindings + workloadBinding("bind-api", "payments-api", "production", "api", ""),
-			policies: foundationDefaultPolicies + forbidRule("CO-ENV-001", "payments-api", "prod-manifests", "configures-env-set"),
+			bindings: foundationDefaultBindings + workloadBinding(&workloadBindingSpec{id: "bind-api", node: "payments-api", env: "production", name: "api"}),
+			policies: foundationDefaultPolicies + forbidRule(&forbidRuleSpec{id: "CO-ENV-001", subject: "payments-api", target: "prod-manifests", edges: "configures-env-set"}),
 		}
 		f := newFoundation(t, spec)
 
@@ -1396,7 +1427,7 @@ func TestFoundationAcceptance(t *testing.T) {
 		// The script is bound by its qualified name: its file path is the one the provider gives.
 		spec := &foundationSpec{
 			index: true,
-			bindings: sourceRootBinding("bind-prod-manifests", "prod-manifests", "k8s/prod/**") +
+			bindings: sourceRootBinding(&sourceRootBindingSpec{id: "bind-prod-manifests", node: "prod-manifests", glob: "k8s/prod/**"}) +
 				"  - {id: bind-ci-scripts, architectureRef: 'calm:node:ci-scripts', match: {any: [{qualifiedName: scripts.deploy}]}}\n",
 		}
 		f := newFoundation(t, spec)
@@ -1471,10 +1502,10 @@ func TestFoundationAcceptance(t *testing.T) {
 		// IMPORTS token examines code imports only; a rule with the includes-infrastructure token sees the module import.
 		spec := &foundationSpec{
 			index: true,
-			bindings: foundationDefaultBindings + sourceRootBinding("bind-tf-root", "terraform-root", "terraform/*.tf") +
-				sourceRootBinding("bind-tf-module", "terraform-module", "terraform/modules/**"),
-			policies: forbidRule("CO-IMP-001", "terraform-root", "terraform-module", "IMPORTS") +
-				forbidRule("CO-IMP-002", "terraform-root", "terraform-module", "includes-infrastructure"),
+			bindings: foundationDefaultBindings + sourceRootBinding(&sourceRootBindingSpec{id: "bind-tf-root", node: "terraform-root", glob: "terraform/*.tf"}) +
+				sourceRootBinding(&sourceRootBindingSpec{id: "bind-tf-module", node: "terraform-module", glob: "terraform/modules/**"}),
+			policies: forbidRule(&forbidRuleSpec{id: "CO-IMP-001", subject: "terraform-root", target: "terraform-module", edges: "IMPORTS"}) +
+				forbidRule(&forbidRuleSpec{id: "CO-IMP-002", subject: "terraform-root", target: "terraform-module", edges: "includes-infrastructure"}),
 		}
 		f := foundationRun(t, spec)
 		run := f.run
@@ -1629,7 +1660,7 @@ func TestFoundationAcceptance(t *testing.T) {
 
 	t.Run("A43_a_rule_uses_deploys", func(t *testing.T) {
 		// The chart is bound, as in deploys_rule_test.go, so that no binding gap is left on the chart.
-		f := foundationRun(t, &foundationSpec{index: true, bindings: foundationDefaultBindings + sourceRootBinding("bind-charts", "helm-charts", "charts/**")})
+		f := foundationRun(t, &foundationSpec{index: true, bindings: foundationDefaultBindings + sourceRootBinding(&sourceRootBindingSpec{id: "bind-charts", node: "helm-charts", glob: "charts/**"})})
 		run := f.run
 
 		// Result: the rules with the `deploys` token (deploys, DEPLOYS) give violation and pass, never unknown for provider

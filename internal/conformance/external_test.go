@@ -9,41 +9,11 @@ import (
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/exceptions"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
 const advisoryMode = policy.EnforcementAdvisory
-
-func claimPlan(id string, edit func(*policy.RulePlan)) policy.RulePlan {
-	return plan(policy.Predicate{
-		Family: policy.FamilyAssuranceClaim, Maturity: policy.MaturityAdvisory,
-		AssuranceClaim: &policy.ClaimRequirement{ID: id},
-	}, func(p *policy.RulePlan) {
-		p.RuleID, p.Severity, p.Traversal.EdgeKinds = "ASR-T-001", policy.SeverityWarning, nil
-		if edit != nil {
-			edit(p)
-		}
-	})
-}
-
-func accessPlan() policy.RulePlan {
-	return plan(policy.Predicate{
-		Family: policy.FamilyEffectiveAccess, Maturity: policy.MaturityAdvisory,
-		EffectiveAccess: &policy.EffectiveAccess{Dimension: policy.DimensionNetwork, Expect: policy.ExpectDenied, Ports: []int{22}},
-	}, func(p *policy.RulePlan) {
-		p.RuleID, p.Traversal.EdgeKinds = "ASR-T-002", nil
-		p.Subjects, p.Targets = []string{"billing"}, []string{"ledger"}
-	})
-}
-
-func checkPlan() policy.RulePlan {
-	return plan(policy.Predicate{
-		Family: policy.FamilyCheckResult, Maturity: policy.MaturityAdvisory,
-		CheckResult: &policy.CheckResultRequirement{Check: "unit-tests", Environment: "production"},
-	}, func(p *policy.RulePlan) {
-		p.RuleID, p.Traversal.EdgeKinds = "ASR-T-003", nil
-	})
-}
 
 func evaluateExternal(t *testing.T, external *conformance.ExternalEvaluation, cfg conformance.EnforcementConfig, plans ...policy.RulePlan) conformance.EvaluateOutput {
 	t.Helper()
@@ -80,7 +50,7 @@ func TestExternalRulePassesWhenEveryOutcomePasses(t *testing.T) {
 
 	out := evaluateExternal(t, fake(
 		conformance.ExternalOutcome{Subject: "production", Environment: "production", Verdict: conformance.VerdictPass},
-	), conformance.EnforcementConfig{}, claimPlan("complete-resource-set", nil))
+	), conformance.EnforcementConfig{}, testutil.ClaimRulePlan("complete-resource-set", nil))
 
 	got := rule(t, &out, "ASR-T-001")
 	extRequire(t, "verdict", got.Verdict, conformance.VerdictPass)
@@ -120,13 +90,13 @@ func assertDriftFindingText(t *testing.T, finding *conformance.Finding, observed
 	t.Helper()
 
 	for _, text := range observed {
-		extWantContains(t, "observed", finding.Observed, text)
+		extWantObservedContains(t, finding, text)
 	}
 
 	extWantText(t, "expected", finding.Expected)
 	extWantText(t, "message", finding.Message)
 	extWant(t, "next action", finding.NextAction, "fix implementation")
-	extWant(t, "owner", extOwner(finding.Owner), "team-billing")
+	extWant(t, "owner", extOwner(finding), "team-billing")
 }
 
 func TestExternalViolationGivesOneTypedFindingForTheOutcome(t *testing.T) {
@@ -145,7 +115,7 @@ func TestExternalViolationGivesOneTypedFindingForTheOutcome(t *testing.T) {
 
 	pass := conformance.ExternalOutcome{Subject: "billing", Environment: "production", Occurrence: "sidecar", Verdict: conformance.VerdictPass}
 
-	out := evaluateExternal(t, fake(pass, outcome), conformance.EnforcementConfig{}, claimPlan("runtime-drift", func(p *policy.RulePlan) { p.Severity = policy.SeverityError }))
+	out := evaluateExternal(t, fake(pass, outcome), conformance.EnforcementConfig{}, testutil.ClaimRulePlan("runtime-drift", func(p *policy.RulePlan) { p.Severity = policy.SeverityError }))
 
 	got := rule(t, &out, "ASR-T-001")
 	extRequire(t, "verdict", got.Verdict, conformance.VerdictViolation)
@@ -178,7 +148,7 @@ func TestExternalUnknownKeepsItsReasonAndExplainsItInAFinding(t *testing.T) {
 		Reason: conformance.ReasonEnforcementNotDeclared, Detail: "network policy enforcement is not declared",
 	}
 
-	out := evaluateExternal(t, fake(outcome), conformance.EnforcementConfig{}, claimPlan("network-isolation", nil))
+	out := evaluateExternal(t, fake(outcome), conformance.EnforcementConfig{}, testutil.ClaimRulePlan("network-isolation", nil))
 
 	got := rule(t, &out, "ASR-T-001")
 	extRequire(t, "verdict", got.Verdict, conformance.VerdictUnknown)
@@ -193,7 +163,7 @@ func TestExternalUnknownKeepsItsReasonAndExplainsItInAFinding(t *testing.T) {
 	extWant(t, "next action", finding.NextAction, "fix analysis configuration")
 
 	// The same rule that ignores unknown results explains nothing, and the verdict stays unknown.
-	ignoring := claimPlan("network-isolation", func(p *policy.RulePlan) { p.EvidenceRequirements.OnUnknown = policy.UnknownIgnore })
+	ignoring := testutil.ClaimRulePlan("network-isolation", func(p *policy.RulePlan) { p.EvidenceRequirements.OnUnknown = policy.UnknownIgnore })
 	out = evaluateExternal(t, fake(outcome), conformance.EnforcementConfig{}, ignoring)
 
 	extWant(t, "ignoring rule verdict", rule(t, &out, "ASR-T-001").Verdict, conformance.VerdictUnknown)
@@ -226,7 +196,7 @@ func TestExternalRuleVerdictIsTheWorstOutcome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			out := evaluateExternal(t, fake(tc.outcomes...), conformance.EnforcementConfig{}, claimPlan("exact-lineage", nil))
+			out := evaluateExternal(t, fake(tc.outcomes...), conformance.EnforcementConfig{}, testutil.ClaimRulePlan("exact-lineage", nil))
 
 			extWant(t, "verdict", rule(t, &out, "ASR-T-001").Verdict, tc.want)
 			extWant(t, "findings", len(out.Findings), tc.findings)
@@ -239,7 +209,7 @@ func TestExternalUnknownWithoutAClosedReasonIsAnError(t *testing.T) {
 
 	for _, reason := range []conformance.UnknownReason{"", "stale"} {
 		out := evaluateExternal(t, fake(conformance.ExternalOutcome{Subject: "a", Verdict: conformance.VerdictUnknown, Reason: reason}),
-			conformance.EnforcementConfig{}, claimPlan("exact-lineage", nil))
+			conformance.EnforcementConfig{}, testutil.ClaimRulePlan("exact-lineage", nil))
 
 		got := rule(t, &out, "ASR-T-001")
 		extWant(t, "verdict for reason "+string(reason), got.Verdict, conformance.VerdictError)
@@ -275,17 +245,17 @@ func TestExternalRulesWithNoEvaluatorAreUnknownWithTheReasonOfTheirFamily(t *tes
 		want     conformance.UnknownReason
 		subjects int
 	}{
-		{"effective access", nil, accessPlan(), conformance.ReasonNoEvaluatorAvailable, 1},
-		{"check result", nil, checkPlan(), conformance.ReasonNoEvidenceSupplied, 1},
-		{"claim without any contract", nil, claimPlan("exact-lineage", nil), conformance.ReasonClaimNotEnabled, 1},
-		{"claim outside the registry", enabled, claimPlan("slsa-build-level-3", nil), conformance.ReasonClaimNotEnabled, 1},
-		{"claim that the loaded contracts do not enable", &conformance.ExternalEvaluation{Claims: mustRegistry(t)}, claimPlan("exact-lineage", nil), conformance.ReasonClaimNotEnabled, 1},
-		{"rendered claim", enabled, claimPlan("complete-resource-set", nil), conformance.ReasonRenderedEvidenceMissing, 1},
-		{"provenance claim", enabled, claimPlan("exact-lineage", nil), conformance.ReasonNoEvidenceSupplied, 1},
+		{"effective access", nil, testutil.AccessRulePlan(), conformance.ReasonNoEvaluatorAvailable, 1},
+		{"check result", nil, testutil.CheckRulePlan(), conformance.ReasonNoEvidenceSupplied, 1},
+		{"claim without any contract", nil, testutil.ClaimRulePlan("exact-lineage", nil), conformance.ReasonClaimNotEnabled, 1},
+		{"claim outside the registry", enabled, testutil.ClaimRulePlan("slsa-build-level-3", nil), conformance.ReasonClaimNotEnabled, 1},
+		{"claim that the loaded contracts do not enable", &conformance.ExternalEvaluation{Claims: mustRegistry(t)}, testutil.ClaimRulePlan("exact-lineage", nil), conformance.ReasonClaimNotEnabled, 1},
+		{"rendered claim", enabled, testutil.ClaimRulePlan("complete-resource-set", nil), conformance.ReasonRenderedEvidenceMissing, 1},
+		{"provenance claim", enabled, testutil.ClaimRulePlan("exact-lineage", nil), conformance.ReasonNoEvidenceSupplied, 1},
 		{"evaluator that answers false", &conformance.ExternalEvaluation{
 			Claims: claims.Default(),
 			Rule:   func(*policy.RulePlan) ([]conformance.ExternalOutcome, bool) { return nil, false },
-		}, claimPlan("runtime-drift", nil), conformance.ReasonNoEvidenceSupplied, 1},
+		}, testutil.ClaimRulePlan("runtime-drift", nil), conformance.ReasonNoEvidenceSupplied, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -311,10 +281,10 @@ func mustRegistry(t *testing.T) *claims.Registry {
 func TestAnEffectiveAccessRuleThatSelectsNothingIsNotApplicable(t *testing.T) {
 	t.Parallel()
 
-	noTargets := accessPlan()
+	noTargets := testutil.AccessRulePlan()
 	noTargets.Targets = []string{}
 
-	noSubjects := accessPlan()
+	noSubjects := testutil.AccessRulePlan()
 	noSubjects.Subjects = []string{}
 
 	for name, p := range map[string]policy.RulePlan{"no targets": noTargets, "no subjects": noSubjects} {
@@ -345,7 +315,7 @@ func TestExternalUnknownFollowsOnUnknownAndTheEnforcementMode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			p := checkPlan()
+			p := testutil.CheckRulePlan()
 			p.EvidenceRequirements.OnUnknown = tc.onUnknown
 
 			out := evaluateExternal(t, nil, tc.cfg, p)
@@ -368,7 +338,7 @@ func TestExternalViolationGatesOnlyWhereItsEnvironmentIsMandatory(t *testing.T) 
 		{Pack: "p", Mode: workspace.ModeAdvisory},
 	}}
 
-	p := claimPlan("runtime-drift", func(p *policy.RulePlan) { p.Severity = policy.SeverityError })
+	p := testutil.ClaimRulePlan("runtime-drift", func(p *policy.RulePlan) { p.Severity = policy.SeverityError })
 
 	staging := evaluateExternal(t, fake(violationIn("staging")), cfg, p)
 	extWant(t, "exit code of an advisory environment", conformance.ComputeExitCode(staging.RuleResults, staging.Findings, diag.SeverityError), diag.OK)
@@ -394,7 +364,7 @@ func TestExternalFamiliesAreTypedForEnforcement(t *testing.T) {
 
 	rolled := conformance.EnforcementConfig{Rollback: &conformance.RunRollback{}}
 
-	for _, p := range []policy.RulePlan{accessPlan(), checkPlan(), claimPlan("exact-lineage", nil)} {
+	for _, p := range []policy.RulePlan{testutil.AccessRulePlan(), testutil.CheckRulePlan(), testutil.ClaimRulePlan("exact-lineage", nil)} {
 		def := cfg.Resolve(&p, "production")
 		extWant(t, string(p.Predicate.Family)+": default mode", def.Mode, policy.EnforcementAdvisory)
 		extWant(t, string(p.Predicate.Family)+": default source", def.Source, conformance.SourceDefault)

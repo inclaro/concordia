@@ -94,12 +94,16 @@ type Classifier struct {
 func (c Classifier) Plan(ref RuleRef) *policy.RulePlan {
 	for i := range c.Plans {
 		plan := &c.Plans[i]
-		if plan.RuleID == ref.Rule && plan.Pack.ID == ref.PackID && plan.Pack.Version == ref.PackVersion {
+		if planMatchesRef(plan, ref) {
 			return plan
 		}
 	}
 
 	return nil
+}
+
+func planMatchesRef(plan *policy.RulePlan, ref RuleRef) bool {
+	return [3]string{plan.RuleID, plan.Pack.ID, plan.Pack.Version} == [3]string{ref.Rule, ref.PackID, ref.PackVersion}
 }
 
 // Mandatory says whether the plan is mandatory: its severity is at or above `check.failOn` and its effective

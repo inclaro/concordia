@@ -2,27 +2,30 @@
 # Install Concordia from a public GitHub release of inclaro/concordia, then install the pinned
 # codebase-memory-mcp (CBM) build with `concordia cbm install`.
 #
-# Needs: bash, curl, and tar. cosign is optional and recommended.
+# Needs: bash, curl, tar, and cosign unless --allow-unverified is given.
 set -euo pipefail
 
 repository=inclaro/concordia
 version=
 dir=
 stage=
+partial=
+allow_unverified=false
 
 usage() {
   cat <<'EOF'
-Usage: install.sh [--version <tag>] [--dir <dir>]
+Usage: install.sh [--version <tag>] [--dir <dir>] [--allow-unverified]
 
 Installs Concordia from a public GitHub release of inclaro/concordia, then runs `concordia cbm install`.
 
   --version <tag>  Release tag, for example v1.2.3. Default: the latest release.
   --dir <dir>      Install directory for concordia and codebase-memory-mcp. Default: ~/.local/bin.
+  --allow-unverified  Allow checksum-only installation when cosign is not on the PATH.
   -h, --help       Show this help.
 
 Needs curl and tar. No GitHub login is needed.
-When cosign is on the PATH, the installer verifies the signature of the checksum file. Without cosign it checks
-the checksum only and prints a warning.
+Cosign is required to verify the signature of the checksum file.
+Without cosign, --allow-unverified permits checksum-only installation with a warning.
 
 Concordia never replaces a different codebase-memory-mcp build. When another build is found, the installer
 reports it and exits with a non-zero code after Concordia is installed.
@@ -35,6 +38,9 @@ fail() {
 }
 
 cleanup() {
+  if [[ -n $partial ]]; then
+    rm -f "$partial"
+  fi
   if [[ -n $stage ]]; then
     rm -rf "$stage"
   fi
@@ -53,6 +59,10 @@ while [[ $# -gt 0 ]]; do
       dir=$2
       shift 2
       ;;
+    --allow-unverified)
+      allow_unverified=true
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -67,6 +77,10 @@ done
 if [[ -z $dir ]]; then
   [[ -n ${HOME:-} ]] || fail 'HOME is not set; use --dir'
   dir=$HOME/.local/bin
+fi
+
+if ! command -v cosign >/dev/null 2>&1 && [[ $allow_unverified != true ]]; then
+  fail 'cosign is required to verify the release; install cosign or pass --allow-unverified'
 fi
 
 command -v curl >/dev/null 2>&1 || fail 'curl is required'
@@ -102,6 +116,7 @@ if [[ -z $version ]]; then
 fi
 tag=$version
 [[ $tag == v* ]] || tag=v$tag
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || fail "invalid version: $tag"
 archive=concordia_${tag#v}_${goos}_${goarch}.tar.gz
 checksums=concordia_checksums.txt
 signature=$checksums.sigstore.json
@@ -130,8 +145,10 @@ expected=$(awk -v name="$archive" '$2 == name {print $1}' "$stage/$checksums")
 mkdir -p "$stage/extract" "$dir"
 tar -xzf "$stage/$archive" -C "$stage/extract" concordia
 [[ -f $stage/extract/concordia ]] || fail "$archive does not contain concordia"
-install -m 0755 "$stage/extract/concordia" "$dir/.concordia.new"
-mv -f "$dir/.concordia.new" "$dir/concordia"
+partial=$(mktemp "$dir/.concordia.XXXXXX")
+install -m 0755 "$stage/extract/concordia" "$partial"
+mv -f "$partial" "$dir/concordia"
+partial=
 printf 'Installed concordia %s to %s\n' "$tag" "$dir/concordia"
 
 # The pinned CBM build and its checks live in the Go command only.

@@ -2,6 +2,8 @@ package assessment_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -157,51 +159,58 @@ func loadInvalidFieldCases(t *testing.T) []loadInvalidCase {
 	return []loadInvalidCase{
 		{
 			name:  "missing field",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "environment: production\n", ""),
+			files: edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "environment: production\n", repl: ""}),
 			part:  "environment",
 			line:  2,
 		},
 		{
 			// Scenario: Unknown key.
 			name:  "unknown key",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "outcome: satisfactory\n", "outcome: satisfactory\nsigned-off: true\n"),
+			files: edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "outcome: satisfactory\n", repl: "outcome: satisfactory\nsigned-off: true\n"}),
 			part:  "signed-off",
 			line:  2,
 		},
 		{
 			name:  "unknown key inside the subject",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "  summary: Public", "  approved: yes\n  summary: Public"),
+			files: edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "  summary: Public", repl: "  approved: yes\n  summary: Public"}),
 			part:  "approved",
 			line:  12,
 		},
 		{
 			// Scenario: Unknown assumption reference.
 			name:  "unknown assumption reference",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "assumptions: [ASM-EDGE-1]", "assumptions: [ASM-EDGE-1, ASM-NOPE-9]"),
+			files: edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "assumptions: [ASM-EDGE-1]", repl: "assumptions: [ASM-EDGE-1, ASM-NOPE-9]"}),
 			part:  "ASM-NOPE-9",
 			line:  2,
 		},
 		{
 			name: "assumption with neither selector nor evidence",
-			files: edit(t, edgeFiles(), "assessments/assumptions/ASM-EDGE-1.yaml", `selectors:
+			files: edit(t, edgeFiles(), textEdit{
+				file: "assessments/assumptions/ASM-EDGE-1.yaml",
+				old: `selectors:
   - kind: public-entry-point
     selector:
       calmNodes: [api-gateway]
-`, ""),
+`,
+				repl: "",
+			}),
 			part: "neither selectors nor evidence",
 			line: 1,
 		},
 		{
 			// Scenario: SEC-03 unknown kind.
 			name: "unknown dependency kind",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "kind: public-entry-point\n      selector",
-				"kind: firewall-rule\n      selector"),
+			files: edit(t, edgeFiles(), textEdit{
+				file: "assessments/ASM-EDGE/v1.yaml",
+				old:  "kind: public-entry-point\n      selector",
+				repl: "kind: firewall-rule\n      selector",
+			}),
 			part: "/subject/dependencies/0/kind",
 			line: 14,
 		},
 		{
 			name:  "authored outcome outside the enum",
-			files: edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "outcome: satisfactory", "outcome: fine"),
+			files: edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "outcome: satisfactory", repl: "outcome: fine"}),
 			part:  "/outcome",
 			line:  21,
 		},
@@ -267,11 +276,59 @@ func TestEveryDependencyKindIsAccepted(t *testing.T) {
 		fmt.Fprintf(&deps, "    - kind: %s\n      selector: {identity: x}\n", kind)
 	}
 
-	text := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml",
-		"    - kind: public-entry-point\n      selector:\n        calmNodes: [api-gateway]\n", deps.String())
+	text := edit(t, edgeFiles(), textEdit{
+		file: "assessments/ASM-EDGE/v1.yaml",
+		old:  "    - kind: public-entry-point\n      selector:\n        calmNodes: [api-gateway]\n",
+		repl: deps.String(),
+	})
 
 	if _, err := loadEdge(t, text); err != nil {
 		t.Fatalf("Load: %v", err)
+	}
+}
+
+func TestLoadRejectsMultipleDependencyEnvironments(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		file    string
+		pointer string
+	}{
+		{"assessment", "assessments/ASM-EDGE/v1.yaml", "/subject/dependencies/0/selector/environment"},
+		{"assumption", "assessments/assumptions/ASM-EDGE-1.yaml", "/selectors/0/selector/environment"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			indent := "      "
+			if tc.name == "assessment" {
+				indent = "        "
+			}
+
+			files := edit(t, edgeFiles(), textEdit{
+				file: tc.file,
+				old:  "selector:\n" + indent + "calmNodes: [api-gateway]",
+				repl: "selector:\n" + indent + "environment: [production, staging]",
+			})
+			_, err := loadEdge(t, files)
+
+			failure := wantDiag(t, err, diag.ASM001,
+				"a dependency selector names more than one environment; give one environment")
+
+			src := failure.Diagnostic.Source
+			if src == nil {
+				t.Fatal("diagnostic has no source")
+			}
+
+			if src.Pointer != tc.pointer {
+				t.Errorf("pointer = %s, want %s", src.Pointer, tc.pointer)
+			}
+
+			if src.Line == 0 {
+				t.Error("diagnostic has no source line")
+			}
+		})
 	}
 }
 
@@ -291,7 +348,7 @@ func TestDependencyKindsEqualTheTrustVocabulary(t *testing.T) {
 func TestLoadAllReportsEveryProblem(t *testing.T) {
 	t.Parallel()
 
-	files := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "environment: production\n", "")
+	files := edit(t, edgeFiles(), textEdit{file: "assessments/ASM-EDGE/v1.yaml", old: "environment: production\n", repl: ""})
 	files["assessments/ASM-LATENCY/v1.yaml"] = strings.Replace(qualityAssessment, "outcome: inconclusive", "outcome: nope", 1)
 
 	set, errs := assessment.LoadAll(workspace(t, files), []string{"assessments"})
@@ -358,5 +415,32 @@ func TestLoadIsDeterministic(t *testing.T) {
 	if fmt.Sprintf("%+v", first.Files) != fmt.Sprintf("%+v", second.Files) ||
 		first.Assessments[0].Digest != second.Assessments[0].Digest {
 		t.Error("two loads of the same tree differ")
+	}
+}
+
+func TestLoadRefusesOutsidePaths(t *testing.T) {
+	t.Parallel()
+
+	parent := workspace(t, edgeFiles())
+	root := filepath.Join(parent, "workspace")
+
+	if err := os.Mkdir(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(filepath.Join(parent, "assessments"), filepath.Join(root, "outside")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ name, path string }{
+		{name: "traversal", path: "../assessments"},
+		{name: "symlink", path: "outside"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := assessment.Load(root, []string{tc.path})
+			_ = wantDiag(t, err, diag.ASM001, "assessment path not found: "+tc.path)
+		})
 	}
 }

@@ -44,7 +44,7 @@ func TestBaselineRoundTrip(t *testing.T) {
 
 	// Brownfield: the file bytes do not change when dispositions are applied.
 	before := fileHash(t, path)
-	res := exceptions.ApplyDispositions([]exceptions.Key{finding(1), finding(2), finding(3), finding(4)}, &read, nil, time.Now(), nil)
+	res := exceptions.ApplyDispositions(&exceptions.DispositionInput{Findings: []exceptions.Key{finding(1), finding(2), finding(3), finding(4)}, Baseline: &read, Now: time.Now()})
 
 	if active := activeIndexes(res.Assignments); !slices.Equal(active, []int{3}) {
 		t.Errorf("active findings = %v, want only the 4th", active)
@@ -153,7 +153,7 @@ func goodBaseline() map[string]any {
 
 // firstBaselineEntry gives the first entry of the findings of a baseline document.
 func firstBaselineEntry(m map[string]any) map[string]any {
-	return m["findings"].([]any)[0].(map[string]any) //nolint:forcetypeassert,errcheck // the test builds this value.
+	return m["findings"].([]any)[0].(map[string]any) //nolint:errcheck // the test builds this value.
 }
 
 // baselineMutations change a good baseline document so that it does not parse.
@@ -161,19 +161,21 @@ func baselineMutations() map[string]func(m map[string]any) {
 	entry := firstBaselineEntry
 
 	return map[string]func(m map[string]any){
-		"wrong version":        func(m map[string]any) { m["schemaVersion"] = "2.0" },
-		"no createdFrom":       func(m map[string]any) { delete(m, "createdFrom") },
-		"no sourceRevision":    func(m map[string]any) { delete(m["createdFrom"].(map[string]any), "sourceRevision") }, //nolint:forcetypeassert,errcheck // the test builds this value.
-		"number revision":      func(m map[string]any) { m["createdFrom"].(map[string]any)["sourceRevision"] = 1.0 },   //nolint:forcetypeassert,errcheck // the test builds this value.
-		"findings not a list":  func(m map[string]any) { m["findings"] = "x" },
-		"entry not an object":  func(m map[string]any) { m["findings"] = []any{"x"} },
-		"empty owner":          func(m map[string]any) { entry(m)["owner"] = "" },
-		"no reason":            func(m map[string]any) { delete(entry(m), "reason") },
-		"fingerprint format":   func(m map[string]any) { entry(m)["fingerprint"] = "sha256:abc" },
-		"expiresAt not string": func(m map[string]any) { entry(m)["expiresAt"] = 1.0 },
-		"expiresAt null":       func(m map[string]any) { entry(m)["expiresAt"] = nil },
+		"wrong version":           func(m map[string]any) { m["schemaVersion"] = "2.0" },
+		"no createdFrom":          func(m map[string]any) { delete(m, "createdFrom") },
+		"no sourceRevision":       func(m map[string]any) { delete(m["createdFrom"].(map[string]any), "sourceRevision") }, //nolint:errcheck // the test builds this value.
+		"number revision":         func(m map[string]any) { m["createdFrom"].(map[string]any)["sourceRevision"] = 1.0 },   //nolint:errcheck // the test builds this value.
+		"findings not a list":     func(m map[string]any) { m["findings"] = "x" },
+		"entry not an object":     func(m map[string]any) { m["findings"] = []any{"x"} },
+		"empty owner":             func(m map[string]any) { entry(m)["owner"] = "" },
+		"no reason":               func(m map[string]any) { delete(entry(m), "reason") },
+		"fingerprint format":      func(m map[string]any) { entry(m)["fingerprint"] = "sha256:abc" },
+		"expiresAt not string":    func(m map[string]any) { entry(m)["expiresAt"] = 1.0 },
+		"expiresAt null":          func(m map[string]any) { entry(m)["expiresAt"] = nil },
+		"expiresAt invalid date":  func(m map[string]any) { entry(m)["expiresAt"] = "2026-13-45" },
+		"expiresAt trailing text": func(m map[string]any) { entry(m)["expiresAt"] = "2026-07-01extra" },
 		"duplicate": func(m map[string]any) {
-			m["findings"] = append(m["findings"].([]any), entry(m)) //nolint:forcetypeassert,errcheck // the test builds this value.
+			m["findings"] = append(m["findings"].([]any), entry(m)) //nolint:errcheck // the test builds this value.
 		},
 	}
 }

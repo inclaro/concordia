@@ -140,7 +140,10 @@ func TestDerivePlacementWorkloadInNamespace(t *testing.T) {
 	plCheckFactNative(t, fact)
 
 	// The native fact is untouched and a declared Namespace gives no synthesized entity.
-	if len(result.Edges) != 2 || !slices.ContainsFunc(result.Edges, func(e *observation.EvidenceEdge) bool { return e.ID == "e1" && e.Kind == observation.KindUsesImage }) {
+	hasUsesImage := slices.ContainsFunc(result.Edges, func(e *observation.EvidenceEdge) bool {
+		return e.ID == "e1" && e.Kind == observation.KindUsesImage
+	})
+	if len(result.Edges) != 2 || !hasUsesImage {
 		t.Errorf("edges = %+v", result.Edges)
 	}
 
@@ -216,6 +219,22 @@ func TestDerivePlacementEveryWorkloadKind(t *testing.T) {
 	}
 }
 
+func requireSharedEnvPlacements(t *testing.T, result *observation.EvidenceQueryResult) (prod, staging *observation.EvidenceEdge) {
+	t.Helper()
+
+	byEnv := map[string]*observation.EvidenceEdge{}
+	for _, f := range plPlacements(result) {
+		byEnv[f.Environment] = f
+	}
+
+	prod, staging = byEnv["production"], byEnv["staging"]
+	if prod == nil || staging == nil {
+		t.Fatalf("facts = %+v", byEnv)
+	}
+
+	return prod, staging
+}
+
 func TestDerivePlacementSharedBaseFileGivesOneFactForEachEnvironment(t *testing.T) {
 	t.Parallel()
 
@@ -229,18 +248,10 @@ func TestDerivePlacementSharedBaseFileGivesOneFactForEachEnvironment(t *testing.
 		t.Fatalf("added = %d", added)
 	}
 
-	byEnv := map[string]*observation.EvidenceEdge{}
-	for _, f := range plPlacements(result) {
-		byEnv[f.Environment] = f
-	}
-
-	prod, staging := byEnv["production"], byEnv["staging"]
-	if prod == nil || staging == nil {
-		t.Fatalf("facts = %+v", byEnv)
-	}
+	prod, staging := requireSharedEnvPlacements(t, result)
 
 	if got := [2]string{prod.From, staging.From}; got != [2]string{"cbm:p:1", "cbm:p:1@staging"} {
-		t.Fatalf("facts = %+v", byEnv)
+		t.Fatalf("facts = %+v, %+v", prod, staging)
 	}
 
 	if staging.ID != prod.ID+"@staging" {

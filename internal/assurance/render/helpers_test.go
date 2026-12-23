@@ -12,7 +12,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/digest"
 	"github.com/inclaro/concordia/internal/procexec"
@@ -90,7 +92,7 @@ func fakeRenderer(t *testing.T, body string) (string, render.Pin) {
 }
 
 // locator gives a Locator that finds the given programs and nothing else.
-func locator(found map[string]string) render.Locator {
+func locator(found map[string]string) renderer.Locator {
 	return func(name string) (string, error) {
 		if p, ok := found[name]; ok {
 			return p, nil
@@ -137,7 +139,7 @@ func (r *recorder) renders() [][]string {
 }
 
 // forbidden is a Runner that fails the test when it is called.
-func forbidden(t *testing.T) render.Runner {
+func forbidden(t *testing.T) renderer.Runner {
 	t.Helper()
 
 	return func(_ context.Context, name string, args []string, _ procexec.Options) (procexec.Result, error) {
@@ -193,15 +195,82 @@ func kustomizeSource(env, path string) *workspace.RenderSource {
 	return &workspace.RenderSource{Environment: env, Tool: workspace.RenderToolKustomize, Path: path}
 }
 
-// fakeOptions renders src with a fake renderer for its tool.
-func fakeOptions(t *testing.T, root string, src *workspace.RenderSource, body string, run render.Runner) *render.Options {
+type fakeRenderSpec struct {
+	src  *workspace.RenderSource
+	run  renderer.Runner
+	root string
+	body string
+}
+
+// fakeOptions renders spec.src with a fake renderer for its tool.
+func fakeOptions(t *testing.T, spec fakeRenderSpec) *render.Options {
 	t.Helper()
 
-	exe, pin := fakeRenderer(t, body)
+	exe, pin := fakeRenderer(t, spec.body)
 
 	return &render.Options{
-		Root: root, Source: *src, Run: run,
-		Pins: render.Pins{src.Tool: pin}, Locate: locator(map[string]string{src.Tool: exe}),
+		Root: spec.root, Source: *spec.src, Run: spec.run,
+		Pins: render.Pins{spec.src.Tool: pin}, Locate: locator(map[string]string{spec.src.Tool: exe}),
+	}
+}
+
+func mustRender(t *testing.T, opts *render.Options) *render.Result {
+	t.Helper()
+
+	res, err := render.Render(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+
+	return res
+}
+
+func renderTwice(t *testing.T, opts *render.Options) (first, second *render.Result) {
+	t.Helper()
+
+	return mustRender(t, opts), mustRender(t, opts)
+}
+
+func requireRealHelm(t *testing.T) (string, renderer.Identity) {
+	t.Helper()
+
+	exe := realTool(t, "helm")
+	if exe == "" {
+		t.Skip("helm is not installed")
+	}
+
+	id, err := renderer.Identify(context.Background(), nil, "helm", exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return exe, id
+}
+
+func expectToolchainPRV003(t *testing.T, err error) diag.Diagnostic {
+	t.Helper()
+
+	de := diagError(t, err)
+	if de.Diagnostic.Code != diag.PRV003 || de.ExitCode != diag.Toolchain {
+		t.Fatalf("got %s exit %d, want CO-PRV-003 exit 5", de.Diagnostic.Code, de.ExitCode)
+	}
+
+	return de.Diagnostic
+}
+
+func expectFailedEmptyResult(t *testing.T, res *render.Result) {
+	t.Helper()
+
+	if res.Coverage != assurance.CoverageFailed {
+		t.Errorf("coverage = %s, want failed", res.Coverage)
+	}
+
+	if len(res.Resources) != 0 {
+		t.Errorf("resources = %d, want 0", len(res.Resources))
+	}
+
+	if res.OutputDigest != "" {
+		t.Errorf("outputDigest = %q, want empty", res.OutputDigest)
 	}
 }
 

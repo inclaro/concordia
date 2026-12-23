@@ -111,7 +111,11 @@ func (c *TrustContract) TrustsBuilder(id string) bool {
 	}
 
 	for _, builder := range c.Builders {
-		if id == builder || (!strings.Contains(builder, "@") && strings.HasPrefix(id, builder+"@")) {
+		if id == builder {
+			return true
+		}
+
+		if !strings.Contains(builder, "@") && strings.HasPrefix(id, builder+"@") {
 			return true
 		}
 	}
@@ -149,7 +153,7 @@ type Statement struct {
 func NewStatement(loaded *statement.Loaded, verification statement.Verification, ctx assurance.Context, cfg *workspace.Assurance) (Statement, error) {
 	slsa, err := statement.ParseSLSA(&loaded.Statement, verification)
 	if err != nil {
-		return Statement{}, err //nolint:wrapcheck // the reader names the predicate type that is wrong.
+		return Statement{}, err
 	}
 
 	var age time.Duration

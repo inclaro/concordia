@@ -14,6 +14,9 @@ import (
 // decision-governance fetch, which also needs the decision files that no edge touches.
 const nativeSupersedes = "SUPERSEDES"
 
+// nativeDiagramArrow selects diagram evidence, including nodes that no arrow touches.
+const nativeDiagramArrow = "DIAGRAM_ARROW"
+
 // nodePropertyColumns are the node properties that the adapter keeps
 // verbatim on the observed node, by label: the decision metadata (O12), the
 // diagram identity, and the object key of a resource (O2).
@@ -21,7 +24,7 @@ var nodePropertyColumns = map[string][]string{
 	LabelDecision:       {"adr_id", "title", "status", "status_text", "date", "deciders", "superseded_by"},
 	LabelDiagram:        {"diagram_kind", "format"},
 	LabelDiagramElement: {"element_id", "element_kind"},
-	"Resource":          {"obj_key"},
+	"Resource":          {propObjKey},
 }
 
 // nodeNameLabels are the labels whose `name` column the adapter keeps too. The
@@ -44,17 +47,13 @@ func (f *edgeFetch) presentLabels() map[string]bool {
 }
 
 // fetchDiagramNodes adds all `Diagram` and `DiagramElement` nodes of the graph
-// to the collected nodes when the fetch collected a `DiagramElement`. No edge
+// to the collected nodes for a diagram-arrow fetch. No edge
 // of the graph ends at a `Diagram` node, and an element without an arrow ends
 // no `DIAGRAM_ARROW`, so the edge queries never collect them; without them
 // the `diagram_kind` and `format` of a diagram block, and the elements that no
 // arrow touches, are not in the evidence. The row count of each label is
 // checked against the count of the schema.
 func (f *edgeFetch) fetchDiagramNodes(ctx context.Context) error {
-	if !f.presentLabels()[LabelDiagramElement] {
-		return nil
-	}
-
 	for _, label := range []string{LabelDiagram, LabelDiagramElement} {
 		if err := f.fetchLabelNodes(ctx, label); err != nil {
 			return err
@@ -176,7 +175,7 @@ func nodeNameProperty(label string, row []any) string {
 // applyNodeProperties keeps the properties of one row on its collected node.
 // A row of a node that no query collected is ignored.
 func (f *edgeFetch) applyNodeProperties(label string, row []any) error {
-	nodeID := observedID(f.ref.Project, stringOf(cell(row, 0)))
+	nodeID := observedID(nativeNodeRef{project: f.ref.Project, nativeID: stringOf(cell(row, 0))})
 
 	node, ok := f.nodes[nodeID]
 	if !ok {

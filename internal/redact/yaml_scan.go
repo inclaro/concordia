@@ -29,57 +29,88 @@ func byteOffset(text string, column int) int {
 	return offset
 }
 
-// scalarEnd finds the end of the single-line or quoted scalar that starts at the position from.
-// A quoted scalar can span lines. ok is false when no end is found.
-func scalarEnd(lines []bufLine, from position, style yaml.Style, flow bool) (position, bool) {
-	switch {
-	case style&yaml.DoubleQuotedStyle != 0:
-		return quotedEnd(lines, from, '"')
-	case style&yaml.SingleQuotedStyle != 0:
-		return quotedEnd(lines, from, '\'')
-	}
-
-	text := lines[from.line].text
-	end := plainEnd(text, from.byte, flow)
-
-	return position{line: from.line, byte: len(strings.TrimRight(text[:end], " \t"))}, true
+// scalarSpec identifies the start position, YAML style, and flow context of a scalar to scan.
+type scalarSpec struct {
+	from  position
+	style yaml.Style
+	flow  bool
 }
 
-// plainEnd gives the offset where the plain scalar that starts at start ends: at a comment, or
+// quoteSearch identifies the start position and opening quote byte of a quoted scalar.
+type quoteSearch struct {
+	from  position
+	quote byte
+}
+
+// plainScanner scans a single-line plain YAML scalar.
+type plainScanner struct {
+	text  string
+	start int
+	pos   int
+	flow  bool
+}
+
+// quoteScanner scans one line for the closing quote of a YAML quoted scalar.
+type quoteScanner struct {
+	text  string
+	pos   int
+	quote byte
+}
+
+// scalarEnd finds the end of the single-line or quoted scalar described by spec.
+// A quoted scalar can span lines. ok is false when no end is found.
+func scalarEnd(lines []bufLine, spec scalarSpec) (position, bool) {
+	switch {
+	case spec.style&yaml.DoubleQuotedStyle != 0:
+		return quotedEnd(lines, quoteSearch{from: spec.from, quote: '"'})
+	case spec.style&yaml.SingleQuotedStyle != 0:
+		return quotedEnd(lines, quoteSearch{from: spec.from, quote: '\''})
+	}
+
+	text := lines[spec.from.line].text
+	scanner := plainScanner{text: text, start: spec.from.byte, flow: spec.flow}
+	end := scanner.end()
+
+	return position{line: spec.from.line, byte: len(strings.TrimRight(text[:end], " \t"))}, true
+}
+
+// end gives the offset where the plain scalar ends: at a comment, or
 // in a flow collection at the next separator or closing bracket.
-func plainEnd(text string, start int, flow bool) int {
-	for i := start; i < len(text); i++ {
-		if endsPlain(text, i, start, flow) {
-			return i
+func (s *plainScanner) end() int {
+	for s.pos = s.start; s.pos < len(s.text); s.pos++ {
+		if s.endsHere() {
+			return s.pos
 		}
 	}
 
-	return len(text)
+	return len(s.text)
 }
 
-// endsPlain says whether the plain scalar that starts at start ends at offset i.
-func endsPlain(text string, i, start int, flow bool) bool {
-	if isCommentStart(text, i, start) {
+func (s *plainScanner) endsHere() bool {
+	if s.isCommentStart() {
 		return true
 	}
 
-	return flow && isFlowEnd(text[i])
+	return s.flow && s.isFlowEnd()
 }
 
-// isCommentStart says whether a comment begins at offset i: a hash after a space or tab.
-func isCommentStart(text string, i, start int) bool {
-	return text[i] == '#' && i > start && isBlank(text[i-1])
+func (s *plainScanner) isCommentStart() bool {
+	return s.text[s.pos] == '#' && s.pos > s.start && isBlank(s.text[s.pos-1])
 }
 
-// isFlowEnd says whether the character ends a plain scalar in a flow collection.
-func isFlowEnd(c byte) bool { return c == ',' || c == '}' || c == ']' }
+func (s *plainScanner) isFlowEnd() bool {
+	c := s.text[s.pos]
 
-// quotedEnd gives the position after the closing quote of the quoted scalar that opens at from.
-func quotedEnd(lines []bufLine, from position, quote byte) (position, bool) {
-	col := from.byte + 1
+	return c == ',' || c == '}' || c == ']'
+}
 
-	for cur := from.line; cur < len(lines); cur++ {
-		if end, ok := closingQuote(lines[cur].text, col, quote); ok {
+// quotedEnd gives the position after the closing quote of the quoted scalar described by search.
+func quotedEnd(lines []bufLine, search quoteSearch) (position, bool) {
+	col := search.from.byte + 1
+
+	for cur := search.from.line; cur < len(lines); cur++ {
+		scanner := quoteScanner{text: lines[cur].text, pos: col, quote: search.quote}
+		if end, ok := scanner.closingOffset(); ok {
 			return position{line: cur, byte: end}, true
 		}
 
@@ -89,26 +120,26 @@ func quotedEnd(lines []bufLine, from position, quote byte) (position, bool) {
 	return position{}, false
 }
 
-// closingQuote gives the offset after the closing quote in the line, from offset i on. A double-quoted
+// closingOffset gives the offset after the closing quote in the line, from q.pos on. A double-quoted
 // scalar escapes with a backslash, a single-quoted one doubles the quote.
-func closingQuote(text string, i int, quote byte) (int, bool) {
-	for i < len(text) {
+func (q *quoteScanner) closingOffset() (int, bool) {
+	for q.pos < len(q.text) {
 		switch {
-		case quote == '"' && text[i] == '\\':
-			i += 2
-		case isDoubledQuote(text, i, quote):
-			i += 2
-		case text[i] == quote:
-			return i + 1, true
+		case q.quote == '"' && q.text[q.pos] == '\\':
+			q.pos += 2
+		case q.isDoubled():
+			q.pos += 2
+		case q.text[q.pos] == q.quote:
+			return q.pos + 1, true
 		default:
-			i++
+			q.pos++
 		}
 	}
 
-	return i, false
+	return q.pos, false
 }
 
-// isDoubledQuote says whether offset i holds two single quotes: an escaped quote.
-func isDoubledQuote(text string, i int, quote byte) bool {
-	return quote == '\'' && text[i] == quote && i+1 < len(text) && text[i+1] == quote
+// isDoubled says whether q.pos holds two single quotes: an escaped quote.
+func (q *quoteScanner) isDoubled() bool {
+	return q.quote == '\'' && q.text[q.pos] == q.quote && q.pos+1 < len(q.text) && q.text[q.pos+1] == q.quote
 }

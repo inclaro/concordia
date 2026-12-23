@@ -2,7 +2,7 @@
 //
 //	mise run record-cbm
 //
-// Commerce: it copies test/fixtures/commerce to a fixed directory, commits it
+// Commerce: it copies test/fixtures/commerce to a unique temporary directory, commits it
 // with a fixed author and date, indexes it with the real codebase-memory-mcp,
 // and checks it. The responses go to
 // test/fixtures/cbm-recordings/commerce.json.
@@ -55,8 +55,6 @@ import (
 )
 
 const (
-	// repoDirName is the directory (below the temporary directory) of the recorded repository.
-	repoDirName = "concordia-record-commerce"
 	// fixtureDir and outputFile are relative to the module root.
 	fixtureDir = "test/fixtures/commerce"
 	outputFile = "test/fixtures/cbm-recordings/commerce.json"
@@ -102,24 +100,42 @@ var recorders = []recorder{
 	{name: "review", record: recordReview},
 }
 
+type runPlan struct {
+	root     string
+	selected []string
+}
+
 func run(ctx context.Context, selected []string) error {
 	root, err := moduleRoot()
 	if err != nil {
 		return err
 	}
 
-	for _, name := range selected {
+	plan := runPlan{root: root, selected: selected}
+	if err := plan.validate(); err != nil {
+		return err
+	}
+
+	return plan.execute(ctx)
+}
+
+func (p runPlan) validate() error {
+	for _, name := range p.selected {
 		if !slices.ContainsFunc(recorders, func(r recorder) bool { return r.name == name }) {
 			return fmt.Errorf("unknown fixture %q: use commerce, infra, views, adr or review", name)
 		}
 	}
 
-	for _, r := range recorders {
-		if len(selected) > 0 && !slices.Contains(selected, r.name) {
+	return nil
+}
+
+func (p runPlan) execute(ctx context.Context) error {
+	for _, entry := range recorders {
+		if len(p.selected) > 0 && !slices.Contains(p.selected, entry.name) {
 			continue
 		}
 
-		if err := r.record(ctx, root); err != nil {
+		if err := entry.record(ctx, p.root); err != nil {
 			return err
 		}
 	}
@@ -128,20 +144,35 @@ func run(ctx context.Context, selected []string) error {
 }
 
 func recordCommerce(ctx context.Context, root string) error {
-	repoDir := filepath.Join(os.TempDir(), repoDirName)
+	return recordFixture(ctx, root, &fixtureSpec{
+		fixture: fixtureDir, project: "concordia-fixture-commerce", message: "commerce fixture",
+		output: outputFile, record: recordCommands,
+	})
+}
 
-	if err := prepareRepo(ctx, filepath.Join(root, filepath.FromSlash(fixtureDir)), repoDir, "commerce fixture", nil); err != nil {
-		return err
+type fixtureSpec struct {
+	extra                             map[string]string
+	record                            func(context.Context, observation.Client, *sessionRepo) error
+	fixture, project, message, output string
+	remove                            []string
+}
+
+func processOptions() observation.ProcessOptions {
+	return observation.ProcessOptions{
+		Executable: cbmExecutable, Timeout: cbmTimeout, IndexTimeout: cbmIndexTimeout, Retries: cbmRetries,
 	}
+}
 
+func recordFixture(ctx context.Context, root string, spec *fixtureSpec) error {
+	repoDir, err := os.MkdirTemp("", "concordia-cbm-"+spec.project+"-")
+	if err != nil {
+		return fmt.Errorf("create fixture directory: %w", err)
+	}
 	defer func() { _ = os.RemoveAll(repoDir) }()
 
-	wsp, err := workspace.Load(filepath.Join(repoDir, cli.DefaultWorkspaceFile), "")
-	if err != nil {
-		return fmt.Errorf("load the recorded workspace: %w", err)
+	if err := prepareRepo(ctx, root, repoDir, spec); err != nil {
+		return err
 	}
-
-	project := wsp.Observation.Projects[0].Name
 
 	headSHA, err := workspace.NewCliGit(repoDir).Revision(ctx)
 	if err != nil {
@@ -152,24 +183,17 @@ func recordCommerce(ctx context.Context, root string) error {
 		return errors.New("no git revision after the commit")
 	}
 
-	raw := observation.NewProcessClient(observation.ProcessOptionsFrom(&wsp.Observation))
-
+	raw := observation.NewProcessClient(processOptions())
 	defer closeClient(raw)
 
-	// A project left by an earlier run must not change the first index call.
-	deleteProject(ctx, raw, project)
-
-	defer func() {
-		// The cleanup runs after an interrupt too.
-		deleteProject(context.WithoutCancel(ctx), raw, project)
-	}()
+	deleteProject(ctx, raw, spec.project)
+	defer func() { deleteProject(context.WithoutCancel(ctx), raw, spec.project) }()
 
 	sink := observation.NewMemorySink(headSHA)
+	client := observation.NewRecordingClient(raw, sink)
 
-	// The commands of record start their own CBM process: end this one first.
-	closeClient(raw)
-
-	if err := record(ctx, repoDir, sink); err != nil {
+	repo := &sessionRepo{dir: repoDir, project: spec.project, headSHA: headSHA}
+	if err := spec.record(ctx, client, repo); err != nil {
 		return err
 	}
 
@@ -180,14 +204,35 @@ func recordCommerce(ctx context.Context, root string) error {
 		return fmt.Errorf("encode the recording: %w", err)
 	}
 
-	output := filepath.Join(root, filepath.FromSlash(outputFile))
-	if err = fsutil.WriteFileAtomic(output, data); err != nil {
+	output := filepath.Join(root, filepath.FromSlash(spec.output))
+	if err := fsutil.WriteFileAtomic(output, data); err != nil {
 		return fmt.Errorf("write the recording: %w", err)
 	}
 
 	_, _ = fmt.Fprintf(os.Stdout, "recorded %d call(s) at %s -> %s\n", len(recording.Calls), headSHA, output)
 
 	return nil
+}
+
+func recordAdapter(ctx context.Context, client observation.Client, repo *sessionRepo) error {
+	version, err := client.Version(ctx)
+	if err != nil {
+		return fmt.Errorf("cbm version: %w", err)
+	}
+
+	return recordSession(ctx, client, repo, version)
+}
+
+func recordAdapterCommands(ctx context.Context, client observation.Client, repo *sessionRepo) error {
+	if err := recordAdapter(ctx, client, repo); err != nil {
+		return err
+	}
+
+	return recordCommands(ctx, client, repo)
+}
+
+func recordCommands(ctx context.Context, client observation.Client, repo *sessionRepo) error {
+	return record(ctx, repo.dir, client)
 }
 
 // moduleRoot finds the directory of go.mod above the working directory.
@@ -211,29 +256,59 @@ func moduleRoot() (string, error) {
 	}
 }
 
+type fixtureRepo struct {
+	spec *fixtureSpec
+	dir  string
+}
+
 // prepareRepo copies the fixture to repoDir (a fresh directory), writes the
 // extra files (path relative to repoDir, content) and commits everything.
-func prepareRepo(ctx context.Context, fixture, repoDir, message string, extra map[string]string) error {
-	if err := os.RemoveAll(repoDir); err != nil {
-		return fmt.Errorf("remove %s: %w", repoDir, err)
-	}
-
+func prepareRepo(ctx context.Context, root, repoDir string, spec *fixtureSpec) error {
+	fixture := filepath.Join(root, filepath.FromSlash(spec.fixture))
 	if err := os.CopyFS(repoDir, os.DirFS(fixture)); err != nil {
 		return fmt.Errorf("copy the fixture: %w", err)
 	}
 
-	for name, content := range extra {
-		if err := os.WriteFile(filepath.Join(repoDir, filepath.FromSlash(name)), []byte(content), extraFileMode); err != nil {
+	repo := fixtureRepo{dir: repoDir, spec: spec}
+
+	if err := repo.writeExtra(); err != nil {
+		return err
+	}
+
+	if err := repo.removeFiles(); err != nil {
+		return err
+	}
+
+	return repo.commit(ctx)
+}
+
+func (r fixtureRepo) writeExtra() error {
+	for name, content := range r.spec.extra {
+		if err := os.WriteFile(filepath.Join(r.dir, filepath.FromSlash(name)), []byte(content), extraFileMode); err != nil {
 			return fmt.Errorf("write %s: %w", name, err)
 		}
 	}
 
+	return nil
+}
+
+func (r fixtureRepo) removeFiles() error {
+	for _, name := range r.spec.remove {
+		if err := os.Remove(filepath.Join(r.dir, filepath.FromSlash(name))); err != nil {
+			return fmt.Errorf("remove %s: %w", name, err)
+		}
+	}
+
+	return nil
+}
+
+func (r fixtureRepo) commit(ctx context.Context) error {
 	for _, args := range [][]string{
 		{"init", flagQuiet, "--initial-branch=main"},
 		{"add", "-A"},
-		{"-c", "commit.gpgsign=false", "commit", flagQuiet, "-m", message},
+		{"-c", "commit.gpgsign=false", "commit", flagQuiet, "-m", r.spec.message},
 	} {
-		if err := git(ctx, repoDir, args...); err != nil {
+		if err := git(ctx, r.dir, args...); err != nil {
 			return err
 		}
 	}
@@ -283,12 +358,11 @@ type step struct {
 	ok   []int
 }
 
-// record runs `index` and `check` in repoDir with the real CBM. The client of
-// each command is the real client wrapped in a RecordingClient on sink.
-func record(ctx context.Context, repoDir string, sink *observation.MemorySink) error {
+// record runs index and check with the shared recording client.
+func record(ctx context.Context, repoDir string, client observation.Client) error {
 	deps := cli.Deps{
-		NewClient: func(wsp *workspace.Workspace, app *cli.Context) observation.Client {
-			return observation.NewRecordingClient(cli.DefaultClient(wsp, app), sink)
+		NewClient: func(_ *workspace.Workspace, _ *cli.Context) observation.Client {
+			return client
 		},
 		PollInterval: pollInterval,
 	}
@@ -310,7 +384,11 @@ func record(ctx context.Context, repoDir string, sink *observation.MemorySink) e
 			Cwd:    repoDir,
 		}
 
-		code := cli.Run(ctx, slices.Concat(global, entry.args), &stdio, deps, cli.BuildInfo{Version: "record-cbm"})
+		code := cli.Run(ctx, slices.Concat(global, entry.args), &cli.RunOptions{
+			IO:    &stdio,
+			Deps:  deps,
+			Build: cli.BuildInfo{Version: "record-cbm"},
+		})
 		if !slices.Contains(entry.ok, code) {
 			return fmt.Errorf("concordia %s exited with code %d", entry.name, code)
 		}

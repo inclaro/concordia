@@ -64,11 +64,19 @@ func TestResolveSubjectsUnknownIDs(t *testing.T) {
 			_, err := adr.ResolveSubjects(subjectModel(), governs(ref("calm:node:orders"), ref(r)))
 			de := wantDiag(t, err, diag.ADR003)
 
-			if !strings.Contains(de.Diagnostic.Message, named) || de.Diagnostic.Source.Line != 5 || de.Diagnostic.Source.URI != "r.yaml" {
+			if !matchesUnknownSubjectDiag(&de.Diagnostic, named) {
 				t.Errorf("diagnostic %+v does not name %q at r.yaml:5", de.Diagnostic, named)
 			}
 		})
 	}
+}
+
+func matchesUnknownSubjectDiag(d *diag.Diagnostic, named string) bool {
+	if d.Source.Line != 5 || d.Source.URI != "r.yaml" {
+		return false
+	}
+
+	return strings.Contains(d.Message, named)
 }
 
 func TestResolveSubjectsSelectors(t *testing.T) {

@@ -1,3 +1,4 @@
+import json
 import subprocess
 
 import pytest
@@ -179,3 +180,95 @@ def test_apply_mutation_with_a_stale_base_leaves_repo_clean(git_repo, tmp_path):
     assert head(git_repo) == before
     assert not (git_repo / "pkg").exists()
     assert (git_repo / "keep.txt").read_text() == "drifted\n"
+
+
+def _intercept_concordia(monkeypatch, app):
+    """Run real git commands, intercept concordia commands, and return the recorded concordia argvs."""
+    seen = []
+    real_run = runner.run
+
+    def fake(argv, cwd=None, timeout=runner.DEFAULT_TIMEOUT, env=None):
+        if argv and argv[0] == "concordia":
+            seen.append(list(argv))
+            if "index" in argv:
+                diag = app / "build" / "concordia"
+                diag.mkdir(parents=True, exist_ok=True)
+                (diag / "coverage.json").write_text('{"files": {"covered": 2, "total": 2}}')
+                (diag / "index-result.json").write_text('{"notIndexedCount": 0, "parsePartialCount": 0}')
+            if "check" in argv:
+                results = app / runner.RESULTS_PATH
+                results.parent.mkdir(parents=True, exist_ok=True)
+                results.write_text('{"schemaVersion": "1.1"}')
+            return runner.Completed(0, "", "")
+        return real_run(argv, cwd=cwd, timeout=timeout, env=env)
+
+    monkeypatch.setattr(runner, "run", fake)
+    return seen
+
+
+def test_context_skips_redundant_index_and_records_diagnostics(git_repo, tmp_path, monkeypatch):
+    (git_repo / ".gitignore").write_text("build/\n")
+    subprocess.run(["git", "add", ".gitignore"], cwd=git_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "gitignore build"], cwd=git_repo, check=True)
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("CONCORDIA_BENCH_LOGS", str(logs))
+    seen = _intercept_concordia(monkeypatch, git_repo)
+    ctx = runner.Context("r", app=git_repo)
+
+    ctx.concordia_run(runner.CheckRun(offline=True, index_check="first"))
+    ctx.concordia_run(runner.CheckRun(offline=True, index_check="second"))
+    ctx.concordia_check(True)
+
+    assert seen == [
+        ["concordia", "--offline", "index"],
+        ["concordia", "--offline", "check", "--no-color"],
+        ["concordia", "--offline", "check", "--no-color"],
+        ["concordia", "--offline", "check", "--no-color"],
+    ]
+    diag_lines = (logs / "artifacts" / "index-diagnostics.jsonl").read_text(encoding="utf-8").splitlines()
+    entries = [json.loads(line) for line in diag_lines]
+    assert [e["check"] for e in entries] == ["first", "second"]
+    assert all(e["indexExit"] == 0 and e["files"] == {"covered": 2, "total": 2} for e in entries)
+
+
+def test_context_reindexes_after_mutation_and_revert(git_repo, tmp_path, monkeypatch):
+    (git_repo / ".gitignore").write_text("build/\n")
+    subprocess.run(["git", "add", ".gitignore"], cwd=git_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "gitignore build"], cwd=git_repo, check=True)
+    home = tmp_path / "home"
+    make_mutation(home)
+    seen = _intercept_concordia(monkeypatch, git_repo)
+    ctx = runner.Context("r", app=git_repo, home=home)
+
+    ctx.concordia_check(True)
+    before, files = ctx.apply_mutation("m")
+    ctx.concordia_check(True)
+    ctx.revert(before, files)
+    ctx.concordia_check(True)
+    ctx.concordia_check(True)
+
+    assert [argv for argv in seen if "index" in argv] == [
+        ["concordia", "--offline", "index"],
+        ["concordia", "--offline", "index"],
+        ["concordia", "--offline", "index"],
+    ]
+
+
+def test_context_does_not_reuse_index_for_env_or_different_offline(git_repo, monkeypatch):
+    (git_repo / ".gitignore").write_text("build/\n")
+    subprocess.run(["git", "add", ".gitignore"], cwd=git_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "gitignore build"], cwd=git_repo, check=True)
+    seen = _intercept_concordia(monkeypatch, git_repo)
+    ctx = runner.Context("r", app=git_repo)
+
+    ctx.concordia_run(runner.CheckRun(offline=True))
+    ctx.concordia_run(runner.CheckRun(offline=False))
+    ctx.concordia_run(runner.CheckRun(offline=False, env={"EXTRA": "1"}))
+    ctx.concordia_run(runner.CheckRun(offline=False))
+
+    assert [argv for argv in seen if "index" in argv] == [
+        ["concordia", "--offline", "index"],
+        ["concordia", "index"],
+        ["concordia", "index"],
+        ["concordia", "index"],
+    ]

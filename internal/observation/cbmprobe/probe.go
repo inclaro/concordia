@@ -33,6 +33,8 @@ const (
 
 	// maxRows is the largest max_rows of one page that CBM 0.12 accepts.
 	maxRows = 99_998
+	// maxQueryPages bounds queries even when CBM keeps issuing new cursors.
+	maxQueryPages = 10_000
 	// outputBudget is max_output_tokens of a query: CBM cuts a page at this budget.
 	outputBudget = 10_000_000
 	schemaPage   = 200
@@ -61,6 +63,24 @@ func IndexArgs(repoPath, project string) map[string]any {
 	return map[string]any{"repo_path": repoPath, "mode": IndexMode, "name": project}
 }
 
+type probeTarget struct {
+	client  observation.Client
+	project string
+}
+
+type cypherQuery struct {
+	text string
+}
+
+type cursorState struct {
+	seen  map[string]struct{}
+	pages int
+}
+
+type queryRow []any
+
+type rowColumn int
+
 // Index indexes a repository and waits until the project is ready.
 func Index(ctx context.Context, client observation.Client, repoPath, project string) (IndexResult, error) {
 	result, err := observation.CallAs[IndexResult](ctx, client, "index_repository", IndexArgs(repoPath, project))
@@ -72,7 +92,7 @@ func Index(ctx context.Context, client observation.Client, repoPath, project str
 		return IndexResult{}, errors.New("index_repository reported an error")
 	}
 
-	if waitErr := waitReady(ctx, client, project); waitErr != nil {
+	if waitErr := waitReady(ctx, probeTarget{client: client, project: project}); waitErr != nil {
 		return IndexResult{}, waitErr
 	}
 
@@ -80,14 +100,14 @@ func Index(ctx context.Context, client observation.Client, repoPath, project str
 }
 
 // waitReady polls `index_status` until the project is ready, the wait times out or ctx ends.
-func waitReady(ctx context.Context, client observation.Client, project string) error {
+func waitReady(ctx context.Context, target probeTarget) error {
 	deadline := time.Now().Add(indexTimeout)
 
 	for {
 		status, err := observation.CallAs[struct {
 			Status string `json:"status"`
-		}](ctx, client, "index_status", map[string]any{
-			argProject: project, observation.ArgFormat: observation.FormatJSON, "verbose": true,
+		}](ctx, target.client, "index_status", map[string]any{
+			argProject: target.project, observation.ArgFormat: observation.FormatJSON, "verbose": true,
 		})
 		if err != nil {
 			return fmt.Errorf("index_status: %w", err)
@@ -98,7 +118,7 @@ func waitReady(ctx context.Context, client observation.Client, project string) e
 		}
 
 		if time.Now().After(deadline) {
-			return fmt.Errorf("project %s is not ready: status %q", project, status.Status)
+			return fmt.Errorf("project %s is not ready: status %q", target.project, status.Status)
 		}
 
 		select {
@@ -251,16 +271,17 @@ type schemaPageResult struct {
 // Read reads the schema, all nodes and all edges of a ready project.
 func Read(ctx context.Context, client observation.Client, project string) (*Graph, error) {
 	graph := &Graph{byID: map[string]*Node{}}
+	target := probeTarget{client: client, project: project}
 
-	if err := readSchema(ctx, client, project, graph); err != nil {
+	if err := readSchema(ctx, target, graph); err != nil {
 		return nil, err
 	}
 
-	if err := readNodes(ctx, client, project, graph); err != nil {
+	if err := readNodes(ctx, target, graph); err != nil {
 		return nil, err
 	}
 
-	if err := readEdges(ctx, client, project, graph); err != nil {
+	if err := readEdges(ctx, target, graph); err != nil {
 		return nil, err
 	}
 
@@ -268,8 +289,8 @@ func Read(ctx context.Context, client observation.Client, project string) (*Grap
 }
 
 // readNodes runs the node query and adds every node to the graph.
-func readNodes(ctx context.Context, client observation.Client, project string, graph *Graph) error {
-	rows, err := runQuery(ctx, client, project, nodeQuery)
+func readNodes(ctx context.Context, target probeTarget, graph *Graph) error {
+	rows, err := runQuery(ctx, target, cypherQuery{text: nodeQuery})
 	if err != nil {
 		return err
 	}
@@ -288,14 +309,14 @@ func readNodes(ctx context.Context, client observation.Client, project string, g
 }
 
 // readEdges runs the edge query of every edge type of the schema and adds every edge to the graph.
-func readEdges(ctx context.Context, client observation.Client, project string, graph *Graph) error {
+func readEdges(ctx context.Context, target probeTarget, graph *Graph) error {
 	for _, edgeType := range graph.EdgeTypes {
-		rows, err := runQuery(ctx, client, project, fmt.Sprintf(edgeQuery, edgeType.Type))
+		rows, err := runQuery(ctx, target, cypherQuery{text: fmt.Sprintf(edgeQuery, edgeType.Type)})
 		if err != nil {
 			return err
 		}
 
-		if addErr := addEdges(graph, edgeType.Type, rows); addErr != nil {
+		if addErr := addEdges(graph, edgeType, rows); addErr != nil {
 			return addErr
 		}
 	}
@@ -304,7 +325,7 @@ func readEdges(ctx context.Context, client observation.Client, project string, g
 }
 
 // addEdges decodes the rows of one edge type and adds the edges to the graph.
-func addEdges(graph *Graph, edgeType string, rows [][]any) error {
+func addEdges(graph *Graph, edgeType SchemaEdgeType, rows [][]any) error {
 	for _, row := range rows {
 		edge, err := decodeEdge(graph, edgeType, row)
 		if err != nil {
@@ -317,10 +338,10 @@ func addEdges(graph *Graph, edgeType string, rows [][]any) error {
 	return nil
 }
 
-func readSchema(ctx context.Context, client observation.Client, project string, graph *Graph) error {
+func readSchema(ctx context.Context, target probeTarget, graph *Graph) error {
 	for offset := 0; ; {
-		page, err := observation.CallAs[schemaPageResult](ctx, client, "get_graph_schema", map[string]any{
-			argProject:            project,
+		page, err := observation.CallAs[schemaPageResult](ctx, target.client, "get_graph_schema", map[string]any{
+			argProject:            target.project,
 			observation.ArgFormat: observation.FormatJSON,
 			"diagnostics":         "full",
 			"limit":               schemaPage,
@@ -346,21 +367,22 @@ func readSchema(ctx context.Context, client observation.Client, project string, 
 }
 
 // runQuery runs a query and follows the cursor of every cut page.
-func runQuery(ctx context.Context, client observation.Client, project, cypher string) ([][]any, error) {
+func runQuery(ctx context.Context, target probeTarget, query cypherQuery) ([][]any, error) {
 	args := map[string]any{
-		argProject:            project,
-		argQuery:              cypher,
+		argProject:            target.project,
+		argQuery:              query.text,
 		observation.ArgFormat: observation.FormatJSON,
 		"max_rows":            maxRows,
 		"max_output_tokens":   outputBudget,
 	}
+	state := cursorState{seen: map[string]struct{}{}}
 
 	var rows [][]any
 
-	for {
-		page, err := observation.CallAs[queryPage](ctx, client, "query_graph", args)
+	for state.pages = 1; ; state.pages++ {
+		page, err := observation.CallAs[queryPage](ctx, target.client, "query_graph", args)
 		if err != nil {
-			return nil, fmt.Errorf("query_graph %q: %w", cypher, err)
+			return nil, fmt.Errorf("query_graph %q: %w", query.text, err)
 		}
 
 		rows = append(rows, page.Rows...)
@@ -369,27 +391,33 @@ func runQuery(ctx context.Context, client observation.Client, project, cypher st
 			return rows, nil
 		}
 
-		if cursorStalls(page, args) {
-			return nil, fmt.Errorf("query_graph %q: the result is cut and the cursor does not advance", cypher)
+		if cursorStalls(&page, &state) {
+			return nil, fmt.Errorf("query_graph %q: the result is cut and the cursor does not advance", query.text)
 		}
+
+		state.seen[page.NextCursor] = struct{}{}
 
 		args = maps.Clone(args)
 		args["cursor"] = page.NextCursor
 	}
 }
 
-// cursorStalls reports whether a cut page gives no way to the next page: the cursor is empty, the
-// page has no rows, or the cursor is the one the call used.
-func cursorStalls(page queryPage, args map[string]any) bool {
-	return page.NextCursor == "" || len(page.Rows) == 0 || page.NextCursor == args["cursor"]
+// cursorStalls reports whether a cut page has exhausted safe continuation.
+func cursorStalls(page *queryPage, state *cursorState) bool {
+	_, repeated := state.seen[page.NextCursor]
+	missing := page.NextCursor == "" || len(page.Rows) == 0
+	exhausted := repeated || state.pages == maxQueryPages
+
+	return missing || exhausted
 }
 
-func cellText(row []any, i int) string {
-	if i >= len(row) || row[i] == nil {
+func cellText(row queryRow, col rowColumn) string {
+	idx := int(col)
+	if idx >= len(row) || row[idx] == nil {
 		return ""
 	}
 
-	switch v := row[i].(type) {
+	switch v := row[idx].(type) {
 	case string:
 		return v
 	default:
@@ -397,8 +425,8 @@ func cellText(row []any, i int) string {
 	}
 }
 
-func cellInt(row []any, i int) int {
-	n, err := strconv.Atoi(cellText(row, i))
+func cellInt(row queryRow, col rowColumn) int {
+	n, err := strconv.Atoi(cellText(row, col))
 	if err != nil {
 		return 0
 	}
@@ -407,8 +435,10 @@ func cellInt(row []any, i int) int {
 }
 
 // decodeProps reads a `properties(x)` cell: a JSON object in a string.
-func decodeProps(text string) (map[string]any, error) {
+func decodeProps(row queryRow, col rowColumn) (map[string]any, error) {
+	text := cellText(row, col)
 	props := map[string]any{}
+
 	if text == "" {
 		return props, nil
 	}
@@ -425,7 +455,7 @@ func decodeProps(text string) (map[string]any, error) {
 
 // Columns of the node query, in order.
 const (
-	nodeColID = iota
+	nodeColID rowColumn = iota
 	nodeColLabels
 	nodeColName
 	nodeColQualifiedName
@@ -434,14 +464,21 @@ const (
 	nodeColProps
 )
 
-func decodeNode(row []any) (*Node, error) {
+// Columns of the edge query, in order.
+const (
+	edgeColFrom rowColumn = iota
+	edgeColTo
+	edgeColProps
+)
+
+func decodeNode(row queryRow) (*Node, error) {
 	var labels []string
 
 	if err := json.Unmarshal([]byte(cellText(row, nodeColLabels)), &labels); err != nil {
 		return nil, fmt.Errorf("decode labels %q: %w", cellText(row, nodeColLabels), err)
 	}
 
-	props, err := decodeProps(cellText(row, nodeColProps))
+	props, err := decodeProps(row, nodeColProps)
 	if err != nil {
 		return nil, err
 	}
@@ -457,16 +494,16 @@ func decodeNode(row []any) (*Node, error) {
 	}, nil
 }
 
-func decodeEdge(graph *Graph, edgeType string, row []any) (*Edge, error) {
-	from, to := graph.byID[cellText(row, 0)], graph.byID[cellText(row, 1)]
+func decodeEdge(graph *Graph, edgeType SchemaEdgeType, row queryRow) (*Edge, error) {
+	from, to := graph.byID[cellText(row, edgeColFrom)], graph.byID[cellText(row, edgeColTo)]
 	if from == nil || to == nil {
-		return nil, fmt.Errorf("%s edge %s -> %s: a node is not in the graph", edgeType, cellText(row, 0), cellText(row, 1))
+		return nil, fmt.Errorf("%s edge %s -> %s: a node is not in the graph", edgeType.Type, cellText(row, edgeColFrom), cellText(row, edgeColTo))
 	}
 
-	props, err := decodeProps(cellText(row, 2))
+	props, err := decodeProps(row, edgeColProps)
 	if err != nil {
 		return nil, err
 	}
 
-	return &Edge{Type: edgeType, From: from, To: to, Props: props}, nil
+	return &Edge{Type: edgeType.Type, From: from, To: to, Props: props}, nil
 }

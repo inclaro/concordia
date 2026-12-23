@@ -2,6 +2,7 @@ package assessment
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -103,8 +104,9 @@ func (s *source) validate(want string) error {
 
 	if errs := schema.Validate(s.doc); len(errs) > 0 {
 		first := errs[0]
+		path := cmp.Or(first.InstancePath, "the document root")
 
-		return invalid(s.file, first.Message+" at "+orRoot(first.InstancePath), first.InstancePath, nodeAt(s.node, first.InstancePath))
+		return invalid(s.file, first.Message+" at "+path, first.InstancePath, nodeAt(s.node, first.InstancePath))
 	}
 
 	return nil
@@ -137,12 +139,10 @@ func (s *source) location() Location {
 // at gives a diagnostic location for a pointer inside the document.
 func (s *source) at(pointer string) *yaml.Node { return nodeAt(s.node, pointer) }
 
-func orRoot(pointer string) string {
-	if pointer == "" {
-		return "the document root"
-	}
-
-	return pointer
+// yamlStep is one lookup step along a JSON Pointer in a YAML node tree.
+type yamlStep struct {
+	node *yaml.Node
+	seg  string
 }
 
 // nodeAt finds the node at a JSON Pointer; when the pointer leaves the tree, the deepest node found.
@@ -153,7 +153,7 @@ func nodeAt(root *yaml.Node, pointer string) *yaml.Node {
 	}
 
 	for seg := range strings.SplitSeq(strings.TrimPrefix(pointer, "/"), "/") {
-		next := childNode(cur, seg)
+		next := childNode(yamlStep{node: cur, seg: seg})
 		if next == nil {
 			return cur
 		}
@@ -165,7 +165,8 @@ func nodeAt(root *yaml.Node, pointer string) *yaml.Node {
 }
 
 // childNode gives the child of a mapping (by key) or sequence (by index) node, or nil.
-func childNode(node *yaml.Node, seg string) *yaml.Node {
+func childNode(step yamlStep) *yaml.Node {
+	node := step.node
 	for node != nil && node.Kind == yaml.AliasNode {
 		node = node.Alias
 	}
@@ -174,22 +175,24 @@ func childNode(node *yaml.Node, seg string) *yaml.Node {
 		return nil
 	}
 
+	resolved := yamlStep{node: node, seg: step.seg}
+
 	if node.Kind == yaml.MappingNode {
-		return mappingChild(node, seg)
+		return mappingChild(resolved)
 	}
 
 	if node.Kind == yaml.SequenceNode {
-		return sequenceChild(node, seg)
+		return sequenceChild(resolved)
 	}
 
 	return nil
 }
 
 // mappingChild gives the value of the key seg in a mapping node, or nil.
-func mappingChild(node *yaml.Node, seg string) *yaml.Node {
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		if node.Content[i].Value == seg {
-			return node.Content[i+1]
+func mappingChild(step yamlStep) *yaml.Node {
+	for i := 0; i+1 < len(step.node.Content); i += 2 {
+		if step.node.Content[i].Value == step.seg {
+			return step.node.Content[i+1]
 		}
 	}
 
@@ -197,17 +200,17 @@ func mappingChild(node *yaml.Node, seg string) *yaml.Node {
 }
 
 // sequenceChild gives the item at the index seg in a sequence node, or nil.
-func sequenceChild(node *yaml.Node, seg string) *yaml.Node {
-	idx, err := strconv.Atoi(seg)
+func sequenceChild(step yamlStep) *yaml.Node {
+	idx, err := strconv.Atoi(step.seg)
 	if err != nil {
 		return nil
 	}
 
-	if idx < 0 || idx >= len(node.Content) {
+	if idx < 0 || idx >= len(step.node.Content) {
 		return nil
 	}
 
-	return node.Content[idx]
+	return step.node.Content[idx]
 }
 
 // ParseAssessment parses and validates one assessment document (schema, authored state, duplicate evidence
@@ -235,15 +238,11 @@ func buildAssessment(src *source) (*Assessment, error) {
 		result.State = StateDraft
 	}
 
-	if !result.State.Authorable() {
-		return nil, authoredState(src, &result)
-	}
-
-	if err := uniqueEvidence(src, result.Evidence, "/evidence"); err != nil {
+	if err := checkAssessmentContent(src, &result); err != nil {
 		return nil, err
 	}
 
-	if err := checkMovedDispositions(src, result.Dispositions); err != nil {
+	if err := checkEnvironmentFacet(src, depList{deps: result.Subject.Dependencies, pointer: "/subject/dependencies"}); err != nil {
 		return nil, err
 	}
 
@@ -259,6 +258,18 @@ func buildAssessment(src *source) (*Assessment, error) {
 	return &result, nil
 }
 
+func checkAssessmentContent(src *source, result *Assessment) error {
+	if !result.State.Authorable() {
+		return authoredState(src, result)
+	}
+
+	if err := uniqueEvidence(src, result.Evidence); err != nil {
+		return err
+	}
+
+	return checkMovedDispositions(src, result.Dispositions)
+}
+
 // checkMovedDispositions fails with CO-ASM-001 when a `moved` disposition names its own identity.
 func checkMovedDispositions(src *source, dispositions []Disposition) error {
 	for i, disp := range dispositions {
@@ -266,6 +277,24 @@ func checkMovedDispositions(src *source, dispositions []Disposition) error {
 			pointer := "/dispositions/" + strconv.Itoa(i) + "/movedTo"
 
 			return invalid(src.file, "a disposition `moved` must name another identity", pointer, src.at(pointer))
+		}
+	}
+
+	return nil
+}
+
+type depList struct {
+	pointer string
+	deps    []Dependency
+}
+
+// checkEnvironmentFacet fails with CO-ASM-001 when a dependency selector gives more than one environment.
+func checkEnvironmentFacet(src *source, list depList) error {
+	for i := range list.deps {
+		if len(list.deps[i].Selector[facetEnvironment]) > 1 {
+			at := list.pointer + "/" + strconv.Itoa(i) + "/selector/environment"
+
+			return invalid(src.file, "a dependency selector names more than one environment; give one environment", at, src.at(at))
 		}
 	}
 
@@ -290,12 +319,12 @@ func lineOf(node *yaml.Node) int {
 }
 
 // uniqueEvidence fails with CO-ASM-001 when two evidence items have the same id.
-func uniqueEvidence(src *source, list []Evidence, pointer string) error {
+func uniqueEvidence(src *source, list []Evidence) error {
 	seen := map[string]bool{}
 
 	for i, e := range list {
 		if seen[e.ID] {
-			at := pointer + "/" + strconv.Itoa(i) + "/id"
+			at := "/evidence/" + strconv.Itoa(i) + "/id"
 
 			return invalid(src.file, fmt.Sprintf("evidence id %q is declared twice", e.ID), at, src.at(at))
 		}
@@ -317,15 +346,8 @@ func ParseAssumption(file string, text []byte) (*Assumption, error) {
 }
 
 func buildAssumption(src *source) (*Assumption, error) {
-	// The schema also requires one of the two, but its message for an anyOf is not helpful.
-	if src.kind() == KindAssumption {
-		_, hasSelectors := src.doc["selectors"]
-		_, hasEvidence := src.doc["evidence"]
-
-		if !hasSelectors && !hasEvidence {
-			return nil, invalid(src.file, fmt.Sprintf("assumption %v declares neither selectors nor evidence", src.doc["id"]),
-				"", src.node)
-		}
+	if err := checkAssumptionBasis(src); err != nil {
+		return nil, err
 	}
 
 	if err := src.validate(KindAssumption); err != nil {
@@ -337,7 +359,11 @@ func buildAssumption(src *source) (*Assumption, error) {
 		return nil, err
 	}
 
-	if err := uniqueEvidence(src, result.Evidence, "/evidence"); err != nil {
+	if err := uniqueEvidence(src, result.Evidence); err != nil {
+		return nil, err
+	}
+
+	if err := checkEnvironmentFacet(src, depList{deps: result.Selectors, pointer: "/selectors"}); err != nil {
 		return nil, err
 	}
 
@@ -351,6 +377,23 @@ func buildAssumption(src *source) (*Assumption, error) {
 	}
 
 	return &result, nil
+}
+
+func checkAssumptionBasis(src *source) error {
+	// The schema also requires one of the two, but its message for an anyOf is not helpful.
+	if src.kind() != KindAssumption {
+		return nil
+	}
+
+	_, hasSelectors := src.doc["selectors"]
+	_, hasEvidence := src.doc["evidence"]
+
+	if !hasSelectors && !hasEvidence {
+		return invalid(src.file, fmt.Sprintf("assumption %v declares neither selectors nor evidence", src.doc["id"]),
+			"", src.node)
+	}
+
+	return nil
 }
 
 // VersionDigest gives the version digest of an assessment document: "sha256:<hex>" of the canonical JSON of the

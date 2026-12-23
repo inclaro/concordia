@@ -12,7 +12,7 @@ import (
 // deployment actions.
 
 // edgesPropEq gives the edges of one type whose property has the value.
-func (s *infraSnapshot) edgesPropEq(edgeType, prop, value string) []*cbmprobe.Edge {
+func (s *infraSnapshot) edgesPropEq(edgeType infraEdgeType, prop, value string) []*cbmprobe.Edge {
 	return s.edgesWhere(edgeType, func(e *cbmprobe.Edge) bool { return e.Prop(prop) == value })
 }
 
@@ -35,26 +35,31 @@ func requireInfraO5ReferenceUsage(t *testing.T, snap *infraSnapshot) {
 	requireInfraO5CodeUsage(t, snap)
 }
 
+func checkInfraO5UsageEdge(t *testing.T, e *cbmprobe.Edge, seen map[string]bool) {
+	t.Helper()
+
+	ref := e.Prop("ref")
+	if want, ok := infraO5WantKind[ref]; ok {
+		requireProp(t, "target kind of "+ref, e.To.Prop("kind"), want)
+
+		seen[ref] = true
+	}
+
+	if ref == "image" {
+		requireProp(t, "image target label", e.To.Label(), infraLabelImage)
+
+		seen[ref] = true
+	}
+}
+
 // requireInfraO5TargetKinds checks that the reference mode is `ref` and the endpoint kind is the kind of the target
 // node, and that every mode occurs.
 func requireInfraO5TargetKinds(t *testing.T, snap *infraSnapshot) {
 	t.Helper()
 
 	seen := map[string]bool{}
-
 	for _, e := range snap.graph.EdgesOf(infraEdgeUsage) {
-		ref := e.Prop("ref")
-		if want, ok := infraO5WantKind[ref]; ok {
-			requireProp(t, "target kind of "+ref, e.To.Prop("kind"), want)
-
-			seen[ref] = true
-		}
-
-		if ref == "image" {
-			requireProp(t, "image target label", e.To.Label(), infraLabelImage)
-
-			seen[ref] = true
-		}
+		checkInfraO5UsageEdge(t, e, seen)
 	}
 
 	for ref := range infraO5WantKind {
@@ -316,22 +321,25 @@ func requireInfraO7WildcardRoute(t *testing.T, snap *infraSnapshot) {
 	requireProp(t, "wildcard kind", wildEdges[0].Prop("kind"), "httproute")
 }
 
+func countInfraResourceKind(snap *infraSnapshot, kind string) int {
+	n := 0
+
+	for _, node := range snap.graph.NodesOf(infraKindResource) {
+		if node.Prop("kind") == kind {
+			n++
+		}
+	}
+
+	return n
+}
+
 // requireInfraO7SharedRoute checks that two environments with the same host and path share one Route node; the
 // Ingress Resource is the scoped identity.
 func requireInfraO7SharedRoute(t *testing.T, snap *infraSnapshot, toService []*cbmprobe.Edge) {
 	t.Helper()
 
 	requireCount(t, "Route nodes of the shared host", len(snap.graph.NodesOf("Route")), 2)
-
-	ingresses := 0
-
-	for _, n := range snap.graph.NodesOf(infraKindResource) {
-		if n.Prop("kind") == "Ingress" {
-			ingresses++
-		}
-	}
-
-	requireCount(t, "Ingress Resource nodes behind the Route nodes", ingresses, 2)
+	requireCount(t, "Ingress Resource nodes behind the Route nodes", countInfraResourceKind(snap, "Ingress"), 2)
 
 	for _, e := range toService {
 		if e.To.Prop("kind") != "Service" {

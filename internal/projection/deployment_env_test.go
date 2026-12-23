@@ -18,9 +18,37 @@ import (
 	"github.com/inclaro/concordia/internal/projection"
 )
 
+func TestDeploymentEnvironmentsRetainCycles(t *testing.T) {
+	t.Parallel()
+
+	mdl := model([]intent.NodeDeclaration{node("a", "network"), node("b", "network")},
+		rel("ab", intent.RelDeployedIn, func(r *intent.RelationshipDeclaration) {
+			r.Container, r.Targets = "a", []string{"b"}
+		}),
+		rel("ba", intent.RelDeployedIn, func(r *intent.RelationshipDeclaration) {
+			r.Container, r.Targets = "b", []string{"a"}
+		}),
+	)
+	dsl, _ := renderEnvs(t, mdl, &projection.DSLOptions{Views: map[projection.ViewKind]bool{projection.ViewDeployment: true}})
+
+	block := envBlock(dsl, "Default")
+	for _, name := range []string{"A", "B"} {
+		if strings.Count(string(block), `deploymentNode "`+name+`"`) != 1 {
+			t.Errorf("want one deployment node %s in:\n%s", name, block)
+		}
+	}
+}
+
+type (
+	dslOutput     string
+	testEnvID     string
+	testContainer string
+	testWorkload  string
+)
+
 // placementModel declares: system `sys` composed of service `a`, and `a` deployed in `cluster-a`. `cluster-b` is a
 // second deployment target that CALM does not use.
-func placementModel(declared bool) *intent.ArchitectureModel {
+func placementModel(declared modelDecl) *intent.ArchitectureModel {
 	rels := []intent.RelationshipDeclaration{
 		rel("r0", intent.RelComposedOf, func(r *intent.RelationshipDeclaration) {
 			r.Container = "sys"
@@ -34,7 +62,7 @@ func placementModel(declared bool) *intent.ArchitectureModel {
 		r.Description = "calls"
 	}))
 
-	if declared {
+	if declared.withDeployedIn {
 		rels = append(rels, rel("d1", intent.RelDeployedIn, func(r *intent.RelationshipDeclaration) {
 			r.Container = "cluster-a"
 			r.Targets = []string{"a"}
@@ -49,18 +77,27 @@ func placementModel(declared bool) *intent.ArchitectureModel {
 	)
 }
 
-func record(env, container, workload string) deployment.Placement {
-	return deployment.Placement{Node: "a", Container: container, Environment: env, Workload: workload, HostingTarget: "ns/" + container}
+type modelDecl struct {
+	withDeployedIn bool
 }
 
-func placedInCoverage(env string, status observation.CoverageStatus) observation.PredicateCoverage {
+var (
+	declaredPlacement   = modelDecl{withDeployedIn: true}
+	undeclaredPlacement = modelDecl{withDeployedIn: false}
+)
+
+func record(env testEnvID, container testContainer, workload testWorkload) deployment.Placement {
+	return deployment.Placement{Node: "a", Container: string(container), Environment: string(env), Workload: string(workload), HostingTarget: "ns/" + string(container)}
+}
+
+func placedInCoverage(env testEnvID, status observation.CoverageStatus) observation.PredicateCoverage {
 	return observation.PredicateCoverage{
-		Predicate: string(observation.KindPlacedIn), Scope: observation.CoverageScope{Environment: env}, Status: status,
+		Predicate: string(observation.KindPlacedIn), Scope: observation.CoverageScope{Environment: string(env)}, Status: status,
 		LossModes: []observation.LossMode{}, Reasons: []string{},
 	}
 }
 
-func completeIn(envs ...string) []observation.PredicateCoverage {
+func completeIn(envs ...testEnvID) []observation.PredicateCoverage {
 	out := make([]observation.PredicateCoverage, len(envs))
 	for i, env := range envs {
 		out[i] = placedInCoverage(env, observation.CoverageComplete)
@@ -69,7 +106,7 @@ func completeIn(envs ...string) []observation.PredicateCoverage {
 	return out
 }
 
-func renderEnvs(t *testing.T, mdl *intent.ArchitectureModel, opts *projection.DSLOptions) (string, []diag.Diagnostic) {
+func renderEnvs(t *testing.T, mdl *intent.ArchitectureModel, opts *projection.DSLOptions) (dslOutput, []diag.Diagnostic) {
 	t.Helper()
 
 	var diagnostics []diag.Diagnostic
@@ -81,26 +118,26 @@ func renderEnvs(t *testing.T, mdl *intent.ArchitectureModel, opts *projection.DS
 		t.Fatal(err)
 	}
 
-	return dsl, diagnostics
+	return dslOutput(dsl), diagnostics
 }
 
 // envBlock gives the lines of the deploymentEnvironment block of env, "" when the DSL has none.
-func envBlock(dsl, env string) string {
-	_, rest, found := strings.Cut(dsl, "    deploymentEnvironment "+projection.DSLString(env)+" {\n")
+func envBlock(dsl dslOutput, env testEnvID) dslOutput {
+	_, rest, found := strings.Cut(string(dsl), "    deploymentEnvironment "+projection.DSLString(string(env))+" {\n")
 	if !found {
 		return ""
 	}
 
 	block, _, _ := strings.Cut(rest, "\n    }\n")
 
-	return block
+	return dslOutput(block)
 }
 
 var instanceTagPattern = regexp.MustCompile(`(?:containerInstance|softwareSystemInstance) (\w+) \{\n\s*tags "([^"]+)"`)
 
 // instanceTags gives "ident status" for each instance of the block, in order.
-func instanceTags(block string) []string {
-	matches := instanceTagPattern.FindAllStringSubmatch(block, -1)
+func instanceTags(block dslOutput) []string {
+	matches := instanceTagPattern.FindAllStringSubmatch(string(block), -1)
 	out := make([]string, 0, len(matches))
 
 	for _, m := range matches {
@@ -149,7 +186,7 @@ func deploymentEnvTestDeploymentView() map[projection.ViewKind]bool {
 }
 
 // deploymentEnvTestSortedTags gives the sorted instance tags of the block of env.
-func deploymentEnvTestSortedTags(dsl, env string) []string {
+func deploymentEnvTestSortedTags(dsl dslOutput, env testEnvID) []string {
 	got := instanceTags(envBlock(dsl, env))
 	slices.Sort(got)
 
@@ -166,18 +203,18 @@ func deploymentEnvTestWantTags(t *testing.T, label string, got []string, want ..
 }
 
 // deploymentEnvTestWantContains reports each want that the DSL lacks.
-func deploymentEnvTestWantContains(t *testing.T, what, dsl string, wants ...string) {
+func deploymentEnvTestWantContains(t *testing.T, what string, dsl dslOutput, wants ...string) {
 	t.Helper()
 
 	for _, want := range wants {
-		if !strings.Contains(dsl, want) {
+		if !strings.Contains(string(dsl), want) {
 			t.Errorf("%s lacks %s:\n%s", what, want, dsl)
 		}
 	}
 }
 
 // deploymentEnvTestRender renders with the options and fails the test on error.
-func deploymentEnvTestRender(t *testing.T, mdl *intent.ArchitectureModel, run *projection.RunView, opts *projection.DSLOptions) string {
+func deploymentEnvTestRender(t *testing.T, mdl *intent.ArchitectureModel, run *projection.RunView, opts *projection.DSLOptions) dslOutput {
 	t.Helper()
 
 	dsl, err := projection.ToStructurizrDSL(mdl, run, *opts)
@@ -185,43 +222,43 @@ func deploymentEnvTestRender(t *testing.T, mdl *intent.ArchitectureModel, run *p
 		t.Fatal(err)
 	}
 
-	return dsl
+	return dslOutput(dsl)
 }
 
 // deploymentEnvTestBlocksInOrder: both environments have a block, and first precedes second.
-func deploymentEnvTestBlocksInOrder(dsl, first, second string) bool {
+func deploymentEnvTestBlocksInOrder(dsl dslOutput, first, second testEnvID) bool {
 	if envBlock(dsl, first) == "" || envBlock(dsl, second) == "" {
 		return false
 	}
 
-	return strings.Index(dsl, "deploymentEnvironment "+projection.DSLString(first)) <=
-		strings.Index(dsl, "deploymentEnvironment "+projection.DSLString(second))
+	return strings.Index(string(dsl), "deploymentEnvironment "+projection.DSLString(string(first))) <=
+		strings.Index(string(dsl), "deploymentEnvironment "+projection.DSLString(string(second)))
 }
 
 // deploymentEnvTestDefaultIsPlain: the DSL has the Default environment, no instance tags and no status styles.
-func deploymentEnvTestDefaultIsPlain(dsl string) bool {
-	if !strings.Contains(dsl, `deploymentEnvironment "Default" {`) {
+func deploymentEnvTestDefaultIsPlain(dsl dslOutput) bool {
+	if !strings.Contains(string(dsl), `deploymentEnvironment "Default" {`) {
 		return false
 	}
 
-	return len(instanceTags(dsl)) == 0 && !strings.Contains(dsl, `element "concordia:`)
+	return len(instanceTags(dsl)) == 0 && !strings.Contains(string(dsl), `element "concordia:`)
 }
 
 // deploymentEnvTestViewRendered: the deployment view of env is written.
-func deploymentEnvTestViewRendered(dsl, env string) bool {
-	return strings.Contains(dsl, "deployment * "+projection.DSLString(env))
+func deploymentEnvTestViewRendered(dsl dslOutput, env testEnvID) bool {
+	return strings.Contains(string(dsl), "deployment * "+projection.DSLString(string(env)))
 }
 
 // deploymentEnvTestOmitted: neither the block nor the view of env is written.
-func deploymentEnvTestOmitted(dsl, env string) bool {
+func deploymentEnvTestOmitted(dsl dslOutput, env testEnvID) bool {
 	return envBlock(dsl, env) == "" && !deploymentEnvTestViewRendered(dsl, env)
 }
 
 // deploymentEnvTestBoundGapRendered: the block has the hosting target of a gap and its unknown instance, the view is
 // written and no environment is skipped.
-func deploymentEnvTestBoundGapRendered(dsl string, diagnostics []diag.Diagnostic) bool {
+func deploymentEnvTestBoundGapRendered(dsl dslOutput, diagnostics []diag.Diagnostic) bool {
 	block := envBlock(dsl, "prod")
-	if !strings.Contains(block, `deploymentNode "Namespace/orders"`) || !slices.Equal(instanceTags(block), []string{"gu_a unknown"}) {
+	if !strings.Contains(string(block), `deploymentNode "Namespace/orders"`) || !slices.Equal(instanceTags(block), []string{"gu_a unknown"}) {
 		return false
 	}
 
@@ -246,7 +283,7 @@ func TestDeploymentEnvironments(t *testing.T) {
 func deploymentEnvTestTwoEnvironments(t *testing.T) {
 	t.Helper()
 
-	dsl, diagnostics := renderEnvs(t, placementModel(true), &projection.DSLOptions{
+	dsl, diagnostics := renderEnvs(t, placementModel(declaredPlacement), &projection.DSLOptions{
 		Environments: []string{"staging", "prod"},
 		Placements:   deploymentEnvTestPlaced(record("staging", "cluster-a", "Deployment/a"), record("prod", "cluster-a", "Deployment/a")),
 	})
@@ -255,16 +292,16 @@ func deploymentEnvTestTwoEnvironments(t *testing.T) {
 		t.Errorf("want prod then staging:\n%s", dsl)
 	}
 
-	if strings.Contains(dsl, `"Default"`) || len(skips(diagnostics)) != 0 {
+	if strings.Contains(string(dsl), `"Default"`) || len(skips(diagnostics)) != 0 {
 		t.Errorf("unexpected Default environment or diagnostics %v:\n%s", codes(diagnostics), dsl)
 	}
 
-	for _, env := range []string{"prod", "staging"} {
-		deploymentEnvTestWantTags(t, env+" instances", instanceTags(envBlock(dsl, env)), "gu_a conforming")
+	for _, env := range []testEnvID{"prod", "staging"} {
+		deploymentEnvTestWantTags(t, string(env)+" instances", instanceTags(envBlock(dsl, env)), "gu_a conforming")
 	}
 
 	for _, want := range []string{`deployment * "prod" "deployment-prod" {`, `deployment * "staging" "deployment-staging" {`, `element "concordia:violating" {`} {
-		if !strings.Contains(dsl, want) {
+		if !strings.Contains(string(dsl), want) {
 			t.Errorf("DSL lacks %s", want)
 		}
 	}
@@ -273,7 +310,7 @@ func deploymentEnvTestTwoEnvironments(t *testing.T) {
 func deploymentEnvTestSameNames(t *testing.T) {
 	t.Helper()
 
-	dsl, _ := renderEnvs(t, placementModel(true), &projection.DSLOptions{
+	dsl, _ := renderEnvs(t, placementModel(declaredPlacement), &projection.DSLOptions{
 		Environments: []string{"prod", "staging"}, Coverage: completeIn("prod", "staging"),
 		// Only staging holds the workload; prod holds a workload of the same name in a wrong target.
 		Placements: deploymentEnvTestPlaced(record("staging", "cluster-a", "Deployment/orders"), record("prod", "cluster-b", "Deployment/orders")),
@@ -287,7 +324,7 @@ func deploymentEnvTestSameNames(t *testing.T) {
 func deploymentEnvTestUnresolvedEnvironment(t *testing.T) {
 	t.Helper()
 
-	dsl, _ := renderEnvs(t, placementModel(true), &projection.DSLOptions{
+	dsl, _ := renderEnvs(t, placementModel(declaredPlacement), &projection.DSLOptions{
 		Environments: []string{"prod"}, Coverage: completeIn("prod"),
 		Placements: deploymentEnvTestGaps(deployment.PlacementGap{
 			Reason: deployment.ReasonEnvironmentUnresolved, Side: deployment.SideWorkload, Node: "a", Identity: "Deployment/a",
@@ -315,16 +352,16 @@ func deploymentEnvTestAsBuilt(t *testing.T) {
 func deploymentEnvTestAgree(t *testing.T) {
 	t.Helper()
 
-	dsl, _ := renderEnvs(t, placementModel(true), &projection.DSLOptions{
+	dsl, _ := renderEnvs(t, placementModel(declaredPlacement), &projection.DSLOptions{
 		Environments: []string{"prod"}, Placements: deploymentEnvTestPlaced(record("prod", "cluster-a", "Deployment/a")),
 	})
 
 	block := envBlock(dsl, "prod")
-	if got := instanceTags(block); !slices.Equal(got, []string{"gu_a conforming"}) || strings.Count(block, `deploymentNode "CLUSTER-A"`) != 1 {
+	if got := instanceTags(block); !slices.Equal(got, []string{"gu_a conforming"}) || strings.Count(string(block), `deploymentNode "CLUSTER-A"`) != 1 {
 		t.Errorf("block:\n%s", block)
 	}
 
-	if !strings.Contains(block, `tags "concordia:deployment,concordia:conforming"`) {
+	if !strings.Contains(string(block), `tags "concordia:deployment,concordia:conforming"`) {
 		t.Errorf("the deployment target has no status tag:\n%s", block)
 	}
 }
@@ -332,13 +369,13 @@ func deploymentEnvTestAgree(t *testing.T) {
 func deploymentEnvTestObservedOnly(t *testing.T) {
 	t.Helper()
 
-	dsl, diagnostics := renderEnvs(t, placementModel(false), &projection.DSLOptions{
+	dsl, diagnostics := renderEnvs(t, placementModel(undeclaredPlacement), &projection.DSLOptions{
 		Views: deploymentEnvTestDeploymentView(), Environments: []string{"prod"},
 		Placements: deploymentEnvTestPlaced(record("prod", "cluster-a", "Deployment/a")),
 	})
 
 	block := envBlock(dsl, "prod")
-	if got := instanceTags(block); !slices.Equal(got, []string{"gu_a observed-only"}) || !strings.Contains(block, `deploymentNode "CLUSTER-A"`) {
+	if got := instanceTags(block); !slices.Equal(got, []string{"gu_a observed-only"}) || !strings.Contains(string(block), `deploymentNode "CLUSTER-A"`) {
 		t.Errorf("block:\n%s", block)
 	}
 
@@ -350,7 +387,7 @@ func deploymentEnvTestObservedOnly(t *testing.T) {
 func deploymentEnvTestThreeReplicas(t *testing.T) {
 	t.Helper()
 
-	dsl, _ := renderEnvs(t, placementModel(true), &projection.DSLOptions{
+	dsl, _ := renderEnvs(t, placementModel(declaredPlacement), &projection.DSLOptions{
 		Environments: []string{"prod"}, Coverage: completeIn("prod"),
 		Placements: deploymentEnvTestPlaced(
 			record("prod", "cluster-a", "Deployment/a-1"), record("prod", "cluster-a", "Deployment/a-2"),
@@ -360,7 +397,7 @@ func deploymentEnvTestThreeReplicas(t *testing.T) {
 
 	deploymentEnvTestWantTags(t, "instances", deploymentEnvTestSortedTags(dsl, "prod"), "gu_a conforming", "gu_a conforming", "gu_a violating")
 
-	if !strings.Contains(envBlock(dsl, "prod"), `tags "concordia:deployment,concordia:violating"`) {
+	if !strings.Contains(string(envBlock(dsl, "prod")), `tags "concordia:deployment,concordia:violating"`) {
 		t.Errorf("the target of the off replica is not violating")
 	}
 }
@@ -373,9 +410,9 @@ func deploymentEnvTestPackDisabled(t *testing.T) {
 		Environments: []string{"prod"}, Placements: deploymentEnvTestPlaced(record("prod", "cluster-a", "Deployment/a")),
 	}
 
-	plain := deploymentEnvTestRender(t, placementModel(true), nil, opts)
+	plain := deploymentEnvTestRender(t, placementModel(declaredPlacement), nil, opts)
 	run := &projection.RunView{Rules: []conformance.RuleResult{{Subjects: []string{"a"}, Verdict: conformance.VerdictViolation}}}
-	withRules := deploymentEnvTestRender(t, placementModel(true), run, opts)
+	withRules := deploymentEnvTestRender(t, placementModel(declaredPlacement), run, opts)
 
 	deploymentEnvTestWantTags(t, "instances", instanceTags(envBlock(plain, "prod")), "gu_a conforming")
 
@@ -400,7 +437,7 @@ func TestDeploymentSkip(t *testing.T) {
 func deploymentEnvTestSkipObserved(t *testing.T) {
 	t.Helper()
 
-	dsl, diagnostics := renderEnvs(t, placementModel(false), &projection.DSLOptions{
+	dsl, diagnostics := renderEnvs(t, placementModel(undeclaredPlacement), &projection.DSLOptions{
 		Views: deploymentEnvTestDeploymentView(), Environments: []string{"prod"},
 		Placements: deploymentEnvTestPlaced(record("prod", "cluster-a", "Deployment/a")),
 	})
@@ -413,7 +450,7 @@ func deploymentEnvTestSkipObserved(t *testing.T) {
 func deploymentEnvTestSkipNoPlacement(t *testing.T) {
 	t.Helper()
 
-	dsl, diagnostics := renderEnvs(t, placementModel(false), &projection.DSLOptions{
+	dsl, diagnostics := renderEnvs(t, placementModel(undeclaredPlacement), &projection.DSLOptions{
 		Views: deploymentEnvTestDeploymentView(), Environments: []string{"staging", "prod"},
 		Placements: deploymentEnvTestPlaced(record("prod", "cluster-a", "Deployment/a")),
 	})
@@ -430,7 +467,7 @@ func deploymentEnvTestSkipNoPlacement(t *testing.T) {
 func deploymentEnvTestSkipBoundGap(t *testing.T) {
 	t.Helper()
 
-	dsl, diagnostics := renderEnvs(t, placementModel(false), &projection.DSLOptions{
+	dsl, diagnostics := renderEnvs(t, placementModel(undeclaredPlacement), &projection.DSLOptions{
 		Views: deploymentEnvTestDeploymentView(), Environments: []string{"prod"},
 		Placements: deploymentEnvTestGaps(deployment.PlacementGap{
 			Environment: "prod", Reason: deployment.ReasonBindingGap, Side: deployment.SideHostingTarget, Node: "a", Identity: "Namespace/orders",
@@ -445,14 +482,14 @@ func deploymentEnvTestSkipBoundGap(t *testing.T) {
 func deploymentEnvTestSkipNoHostingTarget(t *testing.T) {
 	t.Helper()
 
-	dsl, _ := renderEnvs(t, placementModel(false), &projection.DSLOptions{
+	dsl, _ := renderEnvs(t, placementModel(undeclaredPlacement), &projection.DSLOptions{
 		Environments: []string{"prod"},
 		Placements: deploymentEnvTestGaps(deployment.PlacementGap{
 			Environment: "prod", Reason: deployment.ReasonAmbiguousBinding, Side: deployment.SideWorkload, Node: "a", Identity: "Deployment/shared",
 		}),
 	})
 
-	if !strings.Contains(envBlock(dsl, "prod"), `deploymentNode "unresolved hosting target"`) {
+	if !strings.Contains(string(envBlock(dsl, "prod")), `deploymentNode "unresolved hosting target"`) {
 		t.Errorf("DSL:\n%s", dsl)
 	}
 }
@@ -460,7 +497,7 @@ func deploymentEnvTestSkipNoHostingTarget(t *testing.T) {
 func deploymentEnvTestSkipUnboundGap(t *testing.T) {
 	t.Helper()
 
-	dsl, diagnostics := renderEnvs(t, placementModel(false), &projection.DSLOptions{
+	dsl, diagnostics := renderEnvs(t, placementModel(undeclaredPlacement), &projection.DSLOptions{
 		Views: deploymentEnvTestDeploymentView(), Environments: []string{"prod"},
 		Placements: deploymentEnvTestGaps(deployment.PlacementGap{
 			Environment: "prod", Reason: deployment.ReasonBindingGap, Side: deployment.SideWorkload, Identity: "Deployment/x",
@@ -475,8 +512,8 @@ func deploymentEnvTestSkipUnboundGap(t *testing.T) {
 func deploymentEnvTestSkipNoEnvironments(t *testing.T) {
 	t.Helper()
 
-	dsl, diagnostics := renderEnvs(t, placementModel(false), &projection.DSLOptions{Views: deploymentEnvTestDeploymentView()})
-	if strings.Contains(dsl, "deployment *") || len(skips(diagnostics)) == 0 {
+	dsl, diagnostics := renderEnvs(t, placementModel(undeclaredPlacement), &projection.DSLOptions{Views: deploymentEnvTestDeploymentView()})
+	if strings.Contains(string(dsl), "deployment *") || len(skips(diagnostics)) == 0 {
 		t.Errorf("diagnostics %v:\n%s", codes(diagnostics), dsl)
 	}
 }
@@ -484,7 +521,7 @@ func deploymentEnvTestSkipNoEnvironments(t *testing.T) {
 // deploymentEnvTestStatusCase is one placement-status scenario: the instance tags expected in env.
 type deploymentEnvTestStatusCase struct {
 	name     string
-	env      string
+	env      testEnvID
 	set      deployment.PlacementSet
 	coverage []observation.PredicateCoverage
 	want     []string
@@ -562,7 +599,7 @@ func TestPlacementStatusTags(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			dsl, _ := renderEnvs(t, placementModel(true), &projection.DSLOptions{
+			dsl, _ := renderEnvs(t, placementModel(declaredPlacement), &projection.DSLOptions{
 				Environments: []string{"prod", "staging"}, Placements: test.set, Coverage: test.coverage,
 			})
 
@@ -589,12 +626,17 @@ func deploymentEnvTestRunView(disposition exceptions.Disposition) *projection.Ru
 	}
 }
 
+type waiverRenderSpec struct {
+	disposition exceptions.Disposition
+	committed   bool
+}
+
 // deploymentEnvTestRenderWaiver renders the placement model with a run of the disposition.
-func deploymentEnvTestRenderWaiver(t *testing.T, disposition exceptions.Disposition, committed bool) string {
+func deploymentEnvTestRenderWaiver(t *testing.T, spec waiverRenderSpec) dslOutput {
 	t.Helper()
 
-	return deploymentEnvTestRender(t, placementModel(true), deploymentEnvTestRunView(disposition), &projection.DSLOptions{
-		Committed: committed, Environments: []string{"prod"}, Coverage: completeIn("prod"),
+	return deploymentEnvTestRender(t, placementModel(declaredPlacement), deploymentEnvTestRunView(spec.disposition), &projection.DSLOptions{
+		Committed: spec.committed, Environments: []string{"prod"}, Coverage: completeIn("prod"),
 		Placements: deploymentEnvTestPlaced(record("prod", "cluster-b", "Deployment/a")),
 		ViewIDs:    map[projection.ViewKind]string{projection.ViewDeployment: "prod-deployment"},
 	})
@@ -605,15 +647,15 @@ func deploymentEnvTestRenderWaiver(t *testing.T, disposition exceptions.Disposit
 func TestWaiverExpiryLeavesTheCommittedDSLIdentical(t *testing.T) {
 	t.Parallel()
 
-	waived := deploymentEnvTestRenderWaiver(t, exceptions.DispositionWaived, true)
-	expired := deploymentEnvTestRenderWaiver(t, exceptions.DispositionExpiredWaiver, true)
+	waived := deploymentEnvTestRenderWaiver(t, waiverRenderSpec{disposition: exceptions.DispositionWaived, committed: true})
+	expired := deploymentEnvTestRenderWaiver(t, waiverRenderSpec{disposition: exceptions.DispositionExpiredWaiver, committed: true})
 
 	if waived != expired {
 		t.Errorf("a waiver expiry changes the committed DSL:\nwaived:\n%s\nexpired:\n%s", waived, expired)
 	}
 
 	for _, absent := range []string{"concordia.status", "concordia.findings", "sha256:aa"} {
-		if strings.Contains(waived, absent) {
+		if strings.Contains(string(waived), absent) {
 			t.Errorf("committed DSL has run state %q", absent)
 		}
 	}
@@ -621,7 +663,8 @@ func TestWaiverExpiryLeavesTheCommittedDSLIdentical(t *testing.T) {
 	deploymentEnvTestWantContains(t, "committed DSL", waived,
 		`gu_a -> gu_b "[conforming] calls"`, `gu_b -> gu_a "[observed-only] observed only"`, `deployment * "prod" "prod-deployment" {`)
 
-	if deploymentEnvTestRenderWaiver(t, exceptions.DispositionWaived, false) == deploymentEnvTestRenderWaiver(t, exceptions.DispositionExpiredWaiver, false) {
+	if deploymentEnvTestRenderWaiver(t, waiverRenderSpec{disposition: exceptions.DispositionWaived, committed: false}) ==
+		deploymentEnvTestRenderWaiver(t, waiverRenderSpec{disposition: exceptions.DispositionExpiredWaiver, committed: false}) {
 		t.Error("the ad-hoc DSL ignores the disposition")
 	}
 }
@@ -632,10 +675,10 @@ var (
 )
 
 // deploymentEnvTestTagSet gives the first group of each match of the pattern in the text, as a set.
-func deploymentEnvTestTagSet(pattern *regexp.Regexp, text string) map[string]bool {
+func deploymentEnvTestTagSet(pattern *regexp.Regexp, text dslOutput) map[string]bool {
 	set := map[string]bool{}
 
-	for _, m := range pattern.FindAllStringSubmatch(text, -1) {
+	for _, m := range pattern.FindAllStringSubmatch(string(text), -1) {
 		set[m[1]] = true
 	}
 
@@ -658,7 +701,7 @@ func deploymentEnvTestDocumentedTags(t *testing.T) map[string]bool {
 
 	section, _, _ = strings.Cut(section, "\n## ")
 
-	return deploymentEnvTestTagSet(deploymentEnvTestDocRow, section)
+	return deploymentEnvTestTagSet(deploymentEnvTestDocRow, dslOutput(section))
 }
 
 // TestDocumentedStatusTagsAreTheStatusConstants: every status tag of the placement table in the how-to is one of the
@@ -668,7 +711,7 @@ func TestDocumentedStatusTagsAreTheStatusConstants(t *testing.T) {
 
 	documented := deploymentEnvTestDocumentedTags(t)
 
-	dsl, _ := renderEnvs(t, placementModel(true), &projection.DSLOptions{Environments: []string{"prod"}})
+	dsl, _ := renderEnvs(t, placementModel(declaredPlacement), &projection.DSLOptions{Environments: []string{"prod"}})
 	styled := deploymentEnvTestTagSet(deploymentEnvTestStyleRow, dsl)
 
 	if len(styled) != 5 || !maps.Equal(documented, styled) {

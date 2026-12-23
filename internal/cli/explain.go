@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/inclaro/concordia/internal/bundle/export"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/conformance"
 	"github.com/inclaro/concordia/internal/diag"
@@ -48,7 +49,7 @@ func newExplainCmd(host *Host) *cobra.Command {
 	cmd.Flags().StringVar(&opts.finding, "finding", "", "explain one finding (full fingerprint or unique hex prefix)")
 	cmd.Flags().BoolVar(&opts.source, "source", false, "show 2 lines of source before and after each location (read from the working tree)")
 	cmd.Flags().StringVar(&opts.results, "results", "", "results file (default: the JSON output of the workspace)")
-	addChoiceFlag(cmd, false, &opts.path, "path", "evidence paths to show", pathShortest, pathAll)
+	addChoiceFlag(cmd, choiceFlag{target: &opts.path, name: "path", usage: "evidence paths to show", choices: []string{pathShortest, pathAll}})
 
 	return cmd
 }
@@ -154,8 +155,8 @@ func explainFormat(app *Context) (string, error) {
 		format = reporting.FormatPretty
 	}
 
-	if format != reporting.FormatPretty && format != reporting.FormatJSON {
-		return "", diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("unsupported format '%s' for explain (pretty, json)", format)))
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return "", err
 	}
 
 	return format, nil
@@ -166,7 +167,7 @@ type explainReport struct {
 	run        *conformance.Run
 	rule       *conformance.RuleResult
 	decisions  map[string]*decisionExplanation
-	contexts   map[string][]sourceContext
+	contexts   map[string][]export.SourceContext
 	selected   []*conformance.Finding
 	withSource bool
 }
@@ -189,7 +190,7 @@ func explainHandler(ctx context.Context, app *Context, ruleID string, opts *expl
 
 	decisions, contexts, records := explainParts(run, root, selected, opts.source)
 	if opts.source {
-		root.report(app)
+		reportPathRefusals(app, root.TakeRefusals())
 	}
 
 	reportRedactions(app, uniqueRecords(records))

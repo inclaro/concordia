@@ -11,6 +11,7 @@ import (
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
+	"github.com/inclaro/concordia/internal/testutil"
 )
 
 // ---- 10.5: placement and the other reconciliation cases ----
@@ -23,8 +24,7 @@ func placement() (*world, policy.RulePlan) {
 		ID: "r-1", Kind: intent.RelDeployedIn, Container: "ns-prod", Targets: []string{"billing"}, Pointer: "/relationships/r-1",
 	})
 
-	rule := typedRule("T-1", []string{"billing"}, policy.ObligationRequired, observation.KindDeploysArtifact, policy.DirectionFromWorkload,
-		func(s *policy.ObligationSpec) { s.Relation.Target = []string{"ns-prod"} })
+	rule := testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationRequired, Relation: policy.RelationSpec{Kind: observation.KindDeploysArtifact, Direction: policy.DirectionFromWorkload}}, func(s *policy.ObligationSpec) { s.Relation.Target = []string{"ns-prod"} })
 
 	return w, rule
 }
@@ -75,7 +75,7 @@ func checkPlacementAbsentIncompleteCoverage(t *testing.T) {
 	t.Helper()
 
 	w, rule := placement()
-	w.scope.Predicates = records(observation.CoveragePartial, observation.KindDeploysArtifact)
+	w.scope.Predicates = testutil.CoverageRecords(observation.CoveragePartial, observation.KindDeploysArtifact)
 	w.plans = []policy.RulePlan{rule}
 
 	requireUnknown(t, w.billingObligation(t, "production"), conformance.ReasonCoverageIncomplete)
@@ -230,10 +230,9 @@ func notAllowedRelationWorld() *world {
 		fact(observation.KindCallsService, "a", "b", nil),
 		fact(observation.KindConfiguredConnection, "a", "b", nil),
 	}
-	w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing"}, policy.ObligationAllowed, observation.KindCallsService, policy.DirectionFromSubject,
-		func(s *policy.ObligationSpec) {
-			s.Relation.Target, s.Scope.Environments = []string{"ledger"}, []string{}
-		})}
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationAllowed, Relation: policy.RelationSpec{Kind: observation.KindCallsService, Direction: policy.DirectionFromSubject}}, func(s *policy.ObligationSpec) {
+		s.Relation.Target, s.Scope.Environments = []string{"ledger"}, []string{}
+	})}
 
 	return w
 }
@@ -294,7 +293,7 @@ func allowAndForbidWorld() *world {
 
 // protocolRule makes a rule of billing for the calls to ledger that use the protocol.
 func protocolRule(id string, typ policy.ObligationType, protocol string) policy.RulePlan {
-	return typedRule(id, []string{"billing"}, typ, observation.KindCallsService, policy.DirectionFromSubject, func(s *policy.ObligationSpec) {
+	return testutil.TypedRulePlan(id, []string{"billing"}, &policy.ObligationSpec{Type: typ, Relation: policy.RelationSpec{Kind: observation.KindCallsService, Direction: policy.DirectionFromSubject}}, func(s *policy.ObligationSpec) {
 		s.Relation.Target, s.Scope.Environments = []string{"ledger"}, []string{}
 		s.Applies = policy.Match(policy.DimensionProtocol, protocol)
 	})
@@ -395,8 +394,7 @@ func TestInfrastructureFactsStayOutOfTheReconciliation(t *testing.T) { // POL-04
 	w.add(resource("route", "Ingress", "", "web"), "billing")
 	w.add(resource("svc", "Service", "", "ledger"), "ledger")
 	w.edges = []*observation.EvidenceEdge{fact(observation.KindRoutesTo, "route", "svc", nil)}
-	w.plans = []policy.RulePlan{typedRule("T-1", []string{"billing"}, policy.ObligationForbidden, observation.KindRoutesTo, policy.DirectionFromSubject,
-		func(s *policy.ObligationSpec) { s.Scope.Environments = []string{} })}
+	w.plans = []policy.RulePlan{testutil.TypedRulePlan("T-1", []string{"billing"}, &policy.ObligationSpec{Type: policy.ObligationForbidden, Relation: policy.RelationSpec{Kind: observation.KindRoutesTo, Direction: policy.DirectionFromSubject}}, func(s *policy.ObligationSpec) { s.Scope.Environments = []string{} })}
 
 	out := w.evaluate()
 

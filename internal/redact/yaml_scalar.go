@@ -25,7 +25,11 @@ func isQuotedStyle(style yaml.Style) bool {
 // isRedactableNode says whether val is a scalar that holds a value to redact: not null, not
 // a boolean, and not a value that is already a marker.
 func isRedactableNode(val *yaml.Node) bool {
-	if !isScalar(val) || val.Tag == nullTag || val.Tag == boolTag {
+	if !isScalar(val) {
+		return false
+	}
+
+	if val.Tag == nullTag || val.Tag == boolTag {
 		return false
 	}
 
@@ -80,7 +84,7 @@ func (p *yamlWalk) assignmentEdit(item *yaml.Node, property string, flow bool) (
 		return edit{}, false
 	}
 
-	end, ok := scalarEnd(p.buf.lines, position{line: line, byte: startByte}, item.Style, flow)
+	end, ok := scalarEnd(p.buf.lines, scalarSpec{from: position{line: line, byte: startByte}, style: item.Style, flow: flow})
 	if !ok || end.line != line {
 		return edit{}, false
 	}
@@ -113,6 +117,11 @@ func (p *yamlWalk) replaceSpan(val *yaml.Node, base int, repl redaction) {
 	}
 
 	from := position{line: line, byte: start}
+	if val.Anchor != "" {
+		from = p.scalarContentStart(from)
+		base = indentOf(p.buf.lines[line].text)
+	}
+
 	end, last := p.extent(val, from, base, repl.flow)
 
 	p.edits = append(p.edits, edit{line: line, start: start, end: end, class: repl.class, property: repl.property})
@@ -120,6 +129,23 @@ func (p *yamlWalk) replaceSpan(val *yaml.Node, base int, repl redaction) {
 	if last > line {
 		p.drops = append(p.drops, [2]int{line + 1, last + 1})
 	}
+}
+
+// scalarContentStart skips anchor and tag properties before scanning a quoted value.
+func (p *yamlWalk) scalarContentStart(from position) position {
+	text := p.buf.lines[from.line].text
+	for from.byte < len(text) && (text[from.byte] == '&' || text[from.byte] == '!') {
+		end := strings.IndexAny(text[from.byte:], " \t")
+		if end < 0 {
+			from.byte = len(text)
+			return from
+		}
+
+		from.byte += end
+		from.byte += len(text[from.byte:]) - len(strings.TrimLeft(text[from.byte:], " \t"))
+	}
+
+	return from
 }
 
 // extent gives the end offset in the first line and the last line of the scalar that starts at
@@ -132,7 +158,7 @@ func (p *yamlWalk) extent(val *yaml.Node, from position, base int, flow bool) (e
 		return len(text), p.continuation(from.line, base, true)
 	}
 
-	pos, ok := scalarEnd(p.buf.lines, from, val.Style, flow)
+	pos, ok := scalarEnd(p.buf.lines, scalarSpec{from: from, style: val.Style, flow: flow})
 
 	switch {
 	case !ok:

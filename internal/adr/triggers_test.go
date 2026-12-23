@@ -73,8 +73,10 @@ func triggerWantList(t *testing.T, what string, got, want []string) {
 // Scenario: Trigger on a deployment path.
 func TestTriggerDeployPathRaised(t *testing.T) {
 	reg, paths := triggerRegister()
-	got := adr.EvaluateTriggers(triggerDefs, &adr.ChangeSet{Base: "main", Files: []string{"deploy/orders.yaml", "src/a.go"}},
-		triggerBase(), nil, triggerBase(), reg, paths)
+	got := adr.EvaluateTriggers(&adr.TriggerInput{
+		Triggers: triggerDefs, Change: &adr.ChangeSet{Base: "main", Files: []string{"deploy/orders.yaml", "src/a.go"}},
+		Base: triggerBase(), Current: triggerBase(), Register: reg, DecisionPaths: paths,
+	})
 
 	triggerWant(t, "result count", len(got), 2)
 	triggerWant(t, "first result (sorted by ID)", got[0].ID, "TRG-BOUNDARY")
@@ -92,8 +94,10 @@ func TestTriggerDeployPathRaised(t *testing.T) {
 // Scenario: Trigger on a relationship change.
 func TestTriggerRelationshipAddedNamesRelationship(t *testing.T) {
 	reg, paths := triggerRegister()
-	got := adr.EvaluateTriggers(triggerDefs[1:], &adr.ChangeSet{Files: []string{"architecture/a.json"}},
-		triggerBase(), nil, triggerCurrent(), reg, paths)
+	got := adr.EvaluateTriggers(&adr.TriggerInput{
+		Triggers: triggerDefs[1:], Change: &adr.ChangeSet{Files: []string{"architecture/a.json"}},
+		Base: triggerBase(), Current: triggerCurrent(), Register: reg, DecisionPaths: paths,
+	})
 
 	triggerWant(t, "raised", got[0].Raised, true)
 	triggerWantList(t, "raised by", got[0].RaisedBy, []string{"relationship-added:orders-to-db"})
@@ -103,8 +107,10 @@ func TestTriggerRelationshipAddedNamesRelationship(t *testing.T) {
 // Scenario: Internal edit does not raise a trigger.
 func TestTriggerInternalEditRaisesNothing(t *testing.T) {
 	reg, paths := triggerRegister()
-	got := adr.EvaluateTriggers(triggerDefs, &adr.ChangeSet{Files: []string{"internal/x.go"}},
-		triggerBase(), nil, triggerBase(), reg, paths)
+	got := adr.EvaluateTriggers(&adr.TriggerInput{
+		Triggers: triggerDefs, Change: &adr.ChangeSet{Files: []string{"internal/x.go"}},
+		Base: triggerBase(), Current: triggerBase(), Register: reg, DecisionPaths: paths,
+	})
 
 	for _, r := range got {
 		triggerWant(t, r.ID+" raised", r.Raised, false)
@@ -119,11 +125,15 @@ func TestTriggerCustomCategory(t *testing.T) {
 	reg, paths := triggerRegister()
 	trig := []workspace.ADRTrigger{{ID: "TRG-TEAM", Category: "team-topology", Paths: []string{"owners/**"}}}
 
-	unsat := adr.EvaluateTriggers(trig, &adr.ChangeSet{Files: []string{"owners/CODEOWNERS"}}, nil, nil, nil, reg, paths)
+	unsat := adr.EvaluateTriggers(&adr.TriggerInput{
+		Triggers: trig, Change: &adr.ChangeSet{Files: []string{"owners/CODEOWNERS"}}, Register: reg, DecisionPaths: paths,
+	})
 	triggerWant(t, "unsatisfied result", unsat[0].Result, "violation")
 	triggerWant(t, "unsatisfied category", unsat[0].Category, "team-topology")
 
-	sat := adr.EvaluateTriggers(trig, &adr.ChangeSet{Files: []string{"docs/adr/0002.md", "owners/CODEOWNERS"}}, nil, nil, nil, reg, paths)
+	sat := adr.EvaluateTriggers(&adr.TriggerInput{
+		Triggers: trig, Change: &adr.ChangeSet{Files: []string{"docs/adr/0002.md", "owners/CODEOWNERS"}}, Register: reg, DecisionPaths: paths,
+	})
 	triggerWant(t, "satisfied result", sat[0].Result, "pass")
 	triggerWantList(t, "satisfied by", sat[0].SatisfiedBy, []string{"ADR-2"})
 }
@@ -134,15 +144,21 @@ func TestTriggerSatisfiedAndUnsatisfied(t *testing.T) {
 	reg, paths := triggerRegister()
 
 	// A changed ADR of another category does not satisfy.
-	other := adr.EvaluateTriggers(triggerDefs[:1], &adr.ChangeSet{Files: []string{"deploy/a.yaml", "docs/adr/0002.md"}}, nil, nil, nil, reg, paths)
+	other := adr.EvaluateTriggers(&adr.TriggerInput{
+		Triggers: triggerDefs[:1], Change: &adr.ChangeSet{Files: []string{"deploy/a.yaml", "docs/adr/0002.md"}}, Register: reg, DecisionPaths: paths,
+	})
 	triggerWant(t, "other category result", other[0].Result, "violation")
 	triggerWant(t, "other category reason", other[0].Reason, string(adr.ReasonTriggerUnsatisfied))
 
 	// The category's decision exists but did not change.
-	unchanged := adr.EvaluateTriggers(triggerDefs[:1], &adr.ChangeSet{Files: []string{"deploy/a.yaml"}}, nil, nil, nil, reg, paths)
+	unchanged := adr.EvaluateTriggers(&adr.TriggerInput{
+		Triggers: triggerDefs[:1], Change: &adr.ChangeSet{Files: []string{"deploy/a.yaml"}}, Register: reg, DecisionPaths: paths,
+	})
 	triggerWant(t, "unchanged result", unchanged[0].Result, "violation")
 
-	sat := adr.EvaluateTriggers(triggerDefs[:1], &adr.ChangeSet{Files: []string{"deploy/a.yaml", "docs/adr/0001.md"}}, nil, nil, nil, reg, paths)
+	sat := adr.EvaluateTriggers(&adr.TriggerInput{
+		Triggers: triggerDefs[:1], Change: &adr.ChangeSet{Files: []string{"deploy/a.yaml", "docs/adr/0001.md"}}, Register: reg, DecisionPaths: paths,
+	})
 	triggerWant(t, "satisfied result", sat[0].Result, "pass")
 	triggerWantList(t, "satisfied by", sat[0].SatisfiedBy, []string{"ADR-1"})
 	triggerWant(t, "satisfied raised", sat[0].Raised, true)
@@ -150,7 +166,7 @@ func TestTriggerSatisfiedAndUnsatisfied(t *testing.T) {
 
 // Scenario: Run without a change set.
 func TestTriggerNoChangeSetNotApplicable(t *testing.T) {
-	got := adr.EvaluateTriggers(triggerDefs, nil, nil, nil, nil, nil, nil)
+	got := adr.EvaluateTriggers(&adr.TriggerInput{Triggers: triggerDefs})
 	triggerWant(t, "result count", len(got), 2)
 
 	for _, r := range got {
@@ -194,11 +210,17 @@ func TestTriggerBaseUnreadableUnknownForArchitectureOnly(t *testing.T) {
 	trig := append([]workspace.ADRTrigger{both}, triggerDefs...)
 
 	// No path matches: architecture triggers are unknown, the path-only trigger still passes.
-	got := adr.EvaluateTriggers(trig, &adr.ChangeSet{Files: []string{"src/a.go"}}, nil, errors.New("boom"), triggerCurrent(), reg, paths)
+	got := adr.EvaluateTriggers(&adr.TriggerInput{
+		Triggers: trig, Change: &adr.ChangeSet{Files: []string{"src/a.go"}}, BaseErr: errors.New("boom"),
+		Current: triggerCurrent(), Register: reg, DecisionPaths: paths,
+	})
 	wantUnreadableBaseResults(t, got)
 
 	// A path raise still decides.
-	got = adr.EvaluateTriggers(trig, &adr.ChangeSet{Files: []string{"deploy/a.yaml"}}, nil, errors.New("boom"), triggerCurrent(), reg, paths)
+	got = adr.EvaluateTriggers(&adr.TriggerInput{
+		Triggers: trig, Change: &adr.ChangeSet{Files: []string{"deploy/a.yaml"}}, BaseErr: errors.New("boom"),
+		Current: triggerCurrent(), Register: reg, DecisionPaths: paths,
+	})
 	wantPathRaiseDecides(t, got)
 }
 
@@ -210,7 +232,9 @@ func TestTriggerArchitectureNarrowing(t *testing.T) {
 	change := &adr.ChangeSet{Files: []string{"a"}}
 
 	run := func(trig workspace.ADRTrigger) []string {
-		return adr.EvaluateTriggers([]workspace.ADRTrigger{trig}, change, triggerBase(), nil, cur, reg, paths)[0].RaisedBy
+		return adr.EvaluateTriggers(&adr.TriggerInput{
+			Triggers: []workspace.ADRTrigger{trig}, Change: change, Base: triggerBase(), Current: cur, Register: reg, DecisionPaths: paths,
+		})[0].RaisedBy
 	}
 
 	if got := run(workspace.ADRTrigger{ID: "T", Category: "c", Architecture: []string{"node-added", "relationship-added"}, NodeTypes: []string{"database"}}); !slices.Equal(got, []string{"node-added:cache", "relationship-added:orders-to-cache"}) {
@@ -225,8 +249,10 @@ func TestTriggerArchitectureNarrowing(t *testing.T) {
 		t.Fatalf("node-removed: %v", got)
 	}
 
-	rem := adr.EvaluateTriggers([]workspace.ADRTrigger{{ID: "T", Category: "c", Architecture: []string{"relationship-removed", "node-removed"}}},
-		change, cur, nil, triggerBase(), reg, paths)[0].RaisedBy
+	rem := adr.EvaluateTriggers(&adr.TriggerInput{
+		Triggers: []workspace.ADRTrigger{{ID: "T", Category: "c", Architecture: []string{"relationship-removed", "node-removed"}}},
+		Change:   change, Base: cur, Current: triggerBase(), Register: reg, DecisionPaths: paths,
+	})[0].RaisedBy
 	if !slices.Equal(rem, []string{"node-removed:cache", "relationship-removed:orders-to-cache"}) {
 		t.Fatalf("removed: %v", rem)
 	}
@@ -307,7 +333,9 @@ func TestLoadBaseModelUsesWorkspaceTrustAndRevisionURLMapping(t *testing.T) {
 	trig := []workspace.ADRTrigger{{ID: "TRG-DATA", Category: "data-ownership", Architecture: []string{"relationship-added"}, NodeTypes: []string{"database"}}}
 	reg, paths := triggerRegister()
 
-	got := adr.EvaluateTriggers(trig, &adr.ChangeSet{Files: []string{baseSource}}, model, nil, triggerCurrent(), reg, paths)
+	got := adr.EvaluateTriggers(&adr.TriggerInput{
+		Triggers: trig, Change: &adr.ChangeSet{Files: []string{baseSource}}, Base: model, Current: triggerCurrent(), Register: reg, DecisionPaths: paths,
+	})
 	triggerWant(t, "result", got[0].Result, "violation")
 	triggerWantList(t, "raised by", got[0].RaisedBy, []string{"relationship-added:orders-to-db"})
 }

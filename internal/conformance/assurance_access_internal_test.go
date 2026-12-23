@@ -7,9 +7,13 @@ import (
 
 	"github.com/inclaro/concordia/internal/assurance"
 	checkverdict "github.com/inclaro/concordia/internal/assurance/checkresult/verdict"
+	"github.com/inclaro/concordia/internal/assurance/evaluate"
 	"github.com/inclaro/concordia/internal/assurance/evaluate/netpol"
 	"github.com/inclaro/concordia/internal/assurance/evidence"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
+	"github.com/inclaro/concordia/internal/binding"
+	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/policy"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -101,6 +105,90 @@ func TestDestinationPortsIncludeAProbeOutsideEveryRule(t *testing.T) {
 	}
 }
 
+// A UDP range on another workload must not hide the unnamed TCP probe that exposes an open destination.
+func TestDestinationPortsKeepTCPProbeWhenUDPRangeCoversEveryPort(t *testing.T) {
+	t.Parallel()
+
+	end := maxPortNumber
+	input := &netpol.Input{
+		Evidence:   evaluate.EvidenceRendered,
+		Namespaces: []netpol.Namespace{{Name: "shop", Coverage: assurance.CoverageComplete}},
+		Workloads: []netpol.Workload{
+			{Namespace: "shop", Name: "web"},
+			{Namespace: "shop", Name: "api", Labels: map[string]string{"app": "api"}},
+		},
+		Policies: []netpol.NetworkPolicy{
+			{
+				Metadata: evaluate.ObjectMeta{Namespace: "shop", Name: "udp-other"},
+				Spec: netpol.PolicySpec{
+					PodSelector: evaluate.LabelSelector{MatchLabels: map[string]string{"app": "other"}},
+					Ingress: []netpol.IngressRule{{Ports: []netpol.Port{
+						{Protocol: netpol.ProtocolUDP, Port: netpol.PortNumber(1), EndPort: &end},
+					}}},
+				},
+			},
+			{
+				Metadata: evaluate.ObjectMeta{Namespace: "shop", Name: "tcp-api"},
+				Spec: netpol.PolicySpec{
+					PodSelector: evaluate.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
+					Ingress:     []netpol.IngressRule{{Ports: []netpol.Port{{Protocol: netpol.ProtocolTCP}}}},
+				},
+			},
+		},
+	}
+	ports := destinationPorts(input, &input.Workloads[1])
+
+	want := []portKey{{netpol.ProtocolTCP, 1}, {netpol.ProtocolUDP, 1}, {netpol.ProtocolUDP, maxPortNumber}}
+	if !slices.Equal(ports, want) {
+		t.Errorf("ports = %v, want %v", ports, want)
+	}
+
+	ask := &accessAsk{
+		run:         &assuranceRun{},
+		model:       &envModel{},
+		plan:        &policy.RulePlan{Predicate: policy.Predicate{EffectiveAccess: &policy.EffectiveAccess{Dimension: policy.DimensionNetwork, Expect: policy.ExpectDenied}}},
+		declaration: &workspace.AssuranceEvaluator{Assumes: []string{workspace.AssumeNetworkPolicyEnforced}},
+	}
+	network := &networkAsker{ask: ask, input: input, evaluator: netpol.New(input)}
+	source := &render.Resource{ID: render.ResourceID{Namespace: "shop", Name: "web"}}
+	destination := &render.Resource{ID: render.ResourceID{Namespace: "shop", Name: "api"}}
+	probes := network.probeAll([]*render.Resource{source}, []*render.Resource{destination})
+
+	outcomes := ask.portOutcomes([2]string{"web", "api"}, probes)
+	if len(outcomes) != 1 || outcomes[0].Verdict != VerdictViolation {
+		t.Errorf("outcomes = %+v, want a violation through the unnamed TCP port", outcomes)
+	}
+}
+
+func TestDestinationPortsProbeEachProtocolIndependently(t *testing.T) {
+	t.Parallel()
+
+	input := &netpol.Input{Policies: []netpol.NetworkPolicy{{Spec: netpol.PolicySpec{
+		Ingress: []netpol.IngressRule{{Ports: []netpol.Port{
+			{Protocol: netpol.ProtocolUDP, Port: netpol.PortNumber(1)},
+		}}},
+		Egress: []netpol.EgressRule{{Ports: []netpol.Port{
+			{Protocol: netpol.ProtocolSCTP},
+		}}},
+	}}}}
+	destination := &netpol.Workload{Ports: []netpol.ContainerPort{
+		{Protocol: "udp", ContainerPort: 2},
+		{ContainerPort: 1},
+	}}
+	want := []portKey{
+		{netpol.ProtocolSCTP, 1},
+		{netpol.ProtocolTCP, 1},
+		{netpol.ProtocolTCP, 2},
+		{netpol.ProtocolUDP, 1},
+		{netpol.ProtocolUDP, 2},
+		{netpol.ProtocolUDP, 3},
+	}
+
+	if got := destinationPorts(input, destination); !slices.Equal(got, want) {
+		t.Errorf("ports = %v, want independent probes in protocol order %v", got, want)
+	}
+}
+
 // A failed source gives its declared namespace the coverage failed; a failed source with no declared namespace makes
 // every namespace of the environment unusable, because the missing documents may select or allow anything.
 func TestEnvModelCoverageOfAFailedSource(t *testing.T) {
@@ -183,9 +271,9 @@ func TestCheckOutcomesLeaveOutExcludedEnvironments(t *testing.T) {
 	plan := &policy.RulePlan{Predicate: policy.Predicate{CheckResult: &policy.CheckResultRequirement{Check: "unit-tests"}}}
 
 	environmentsOf := func(excluded ...string) []string {
-		c := &checker{assurance: &assuranceRun{ev: ev}, environments: RunEnvironments{Excluded: excluded}}
+		input := &assuranceIn{assurance: &assuranceRun{ev: ev}, environments: RunEnvironments{Excluded: excluded}}
 
-		outcomes, ok := c.checkOutcomes(plan)
+		outcomes, ok := checkOutcomes(input, plan)
 		if !ok {
 			t.Fatal("checkOutcomes gave no answer")
 		}
@@ -211,7 +299,7 @@ func TestCheckOutcomesLeaveOutExcludedEnvironments(t *testing.T) {
 	}
 }
 
-// The renderer digest of `assurance.rendered` keeps the one `sha256:` prefix that render.Identity carries, so the
+// The renderer digest of `assurance.rendered` keeps the one `sha256:` prefix that renderer.Identity carries, so the
 // entry matches the `rendererDigest` schema pattern.
 func TestRenderedEntryKeepsTheRendererDigest(t *testing.T) {
 	t.Parallel()
@@ -220,11 +308,15 @@ func TestRenderedEntryKeepsTheRendererDigest(t *testing.T) {
 
 	ev := &evidence.Evidence{Renders: []*render.Result{{
 		Environment: "production", Tool: "helm", Path: "deploy/chart", Coverage: assurance.CoverageComplete,
-		Renderer: &render.Identity{Name: "helm", Version: "v4.3.1", SHA256: sum},
+		Renderer: &renderer.Identity{Name: "helm", Version: "v4.3.1", SHA256: sum},
 	}}}
 
 	entries := renderedEntries(ev)
-	if len(entries) != 1 || entries[0].RendererDigest != sum || entries[0].ToolVersion != "v4.3.1" {
+	if len(entries) != 1 {
+		t.Fatalf("entries = %+v, want 1 entry", entries)
+	}
+
+	if entries[0].RendererDigest != sum || entries[0].ToolVersion != "v4.3.1" {
 		t.Fatalf("entries = %+v, want the renderer digest %s", entries, sum)
 	}
 }
@@ -233,17 +325,170 @@ func TestRenderedEntryKeepsTheRendererDigest(t *testing.T) {
 func TestToolchainListsEachRendererOnce(t *testing.T) {
 	t.Parallel()
 
-	helm := render.Identity{Name: "helm", Version: "v4.3.1", SHA256: "sha256:" + strings.Repeat("1", 64)}
-	kustomize := render.Identity{Name: "kustomize", Version: "v5.8.3", SHA256: "sha256:" + strings.Repeat("2", 64)}
+	helm := renderer.Identity{Name: "helm", Version: "v4.3.1", SHA256: "sha256:" + strings.Repeat("1", 64)}
+	kustomize := renderer.Identity{Name: "kustomize", Version: "v5.8.3", SHA256: "sha256:" + strings.Repeat("2", 64)}
 
 	ev := &evidence.Evidence{}
-	ev.Toolchain.Renderers = []render.Identity{kustomize, helm, helm}
+	ev.Toolchain.Renderers = []renderer.Identity{kustomize, helm, helm}
 
-	c := &checker{assurance: &assuranceRun{cfg: &workspace.Assurance{}, ev: ev, report: newAssuranceReport()}}
+	state := &assuranceRun{cfg: &workspace.Assurance{}, ev: ev, report: newAssuranceReport()}
 	run := &Run{}
-	c.applyAssurance(run)
+	applyAssurance(state, run)
 
-	if got := run.Toolchain.Assurance.Renderers; !slices.Equal(got, []render.Identity{helm, kustomize}) {
+	if got := run.Toolchain.Assurance.Renderers; !slices.Equal(got, []renderer.Identity{helm, kustomize}) {
 		t.Errorf("renderers = %+v, want helm then kustomize, once each", got)
+	}
+}
+
+func TestEnvModelMatchesInfraResourceBindings(t *testing.T) {
+	t.Parallel()
+
+	renders := []*render.Result{{
+		Environment: "production",
+		Coverage:    assurance.CoverageComplete,
+		Resources: []render.Resource{
+			{ID: render.ResourceID{Environment: "production", Group: "", Kind: "Secret", Namespace: "knative-serving", Name: "webhook-certs"}},
+			{ID: render.ResourceID{Environment: "production", Group: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "admin"}},
+		},
+	}}
+
+	model := newEnvModel("production", renders, &workspace.Assurance{})
+	bindings := []binding.Binding{
+		{
+			ID: "b-secret", ArchitectureRef: "webhook-certs",
+			Match: []binding.Match{{Kind: binding.MatchInfraResource, Environment: "production", Address: "core/Secret/knative-serving/webhook-certs"}},
+		},
+		{
+			ID: "b-role", ArchitectureRef: "admin-role",
+			Match: []binding.Match{{Kind: binding.MatchInfraResource, Environment: "production", Address: "rbac.authorization.k8s.io/ClusterRole/_/admin"}},
+		},
+	}
+
+	secrets := model.resourcesOf(bindings, "webhook-certs")
+	if len(secrets) != 1 || secrets[0].ID.Name != "webhook-certs" {
+		t.Fatalf("secrets = %+v, want webhook-certs", secrets)
+	}
+
+	roles := model.resourcesOf(bindings, "admin-role")
+	if len(roles) != 1 || roles[0].ID.Name != "admin" {
+		t.Fatalf("roles = %+v, want admin", roles)
+	}
+}
+
+func TestRenderedResourceNodesDeduplicateAndSatisfyRequired(t *testing.T) {
+	t.Parallel()
+
+	renders := []*render.Result{{
+		Environment: "production",
+		Coverage:    assurance.CoverageComplete,
+		Resources: []render.Resource{
+			{ID: render.ResourceID{Environment: "production", Group: "apps", Kind: "Deployment", Namespace: "airflow", Name: "scheduler"}, Location: "chart/templates/scheduler.yaml"},
+			{ID: render.ResourceID{Environment: "production", Group: "apps", Kind: "Deployment", Namespace: "airflow", Name: "webserver"}, Location: "chart/templates/webserver.yaml"},
+		},
+	}}
+
+	ev := &assuranceEvidence{renderedNodes: renderedResourceNodes(renders)}
+	existing := []observation.ObservedNode{{
+		ObservedID: "cbm:1", Label: "Resource", Environment: "production",
+		Properties: map[string]string{"obj_key": "apps/Deployment/airflow/scheduler"},
+	}}
+
+	missing := ev.missingRenderedNodes(existing)
+	if len(missing) != 1 || missing[0].Properties["obj_key"] != "apps/Deployment/airflow/webserver" {
+		t.Fatalf("missing = %+v, want only webserver", missing)
+	}
+
+	all := append(slices.Clone(existing), missing...)
+	b := []binding.Binding{{
+		ID: "b-web", ArchitectureRef: "webserver", Required: true, Cardinality: binding.CardinalityOne,
+		Match: []binding.Match{{Kind: binding.MatchWorkload, Environment: "production", APIGroup: "apps", ResourceKind: "Deployment", Namespace: "airflow", Name: "webserver"}},
+	}}
+
+	set := binding.Resolve(b, all, nil)
+	if set.MatchCounts["b-web"] != 1 {
+		t.Fatalf("match count for b-web = %d, want 1", set.MatchCounts["b-web"])
+	}
+
+	if len(set.CardinalityBreaches) != 0 {
+		t.Fatalf("cardinality breaches = %+v, want none", set.CardinalityBreaches)
+	}
+
+	if unbound := ev.unboundAssuranceNodes(&set, missing); unbound != 0 {
+		t.Errorf("unbound rendered = %d, want 0", unbound)
+	}
+}
+
+func TestRenderedResourceNodesReconcileUnresolvedProviderNamespace(t *testing.T) {
+	t.Parallel()
+
+	renders := []*render.Result{
+		{
+			Environment: "production",
+			Coverage:    assurance.CoverageComplete,
+			Resources: []render.Resource{
+				{ID: render.ResourceID{Environment: "production", Group: "apps", Kind: "Deployment", Namespace: "default", Name: "api"}, Location: "k8s/api.yaml"},
+				{ID: render.ResourceID{Environment: "production", Group: "apps", Kind: "Deployment", Namespace: "other", Name: "api"}, Location: "k8s/other/api.yaml"},
+			},
+		},
+		{
+			Environment: "staging",
+			Coverage:    assurance.CoverageComplete,
+			Resources: []render.Resource{
+				{ID: render.ResourceID{Environment: "staging", Group: "apps", Kind: "Deployment", Namespace: "default", Name: "api"}, Location: "k8s/staging/api.yaml"},
+			},
+		},
+	}
+
+	ev := &assuranceEvidence{renderedNodes: renderedResourceNodes(renders)}
+	existing := []observation.ObservedNode{{
+		ObservedID: "cbm:api", Label: labelResource, Environment: "production", FilePath: "k8s/api.yaml",
+		Properties: map[string]string{"obj_key": "apps/Deployment/?/api"},
+	}}
+
+	missing := ev.missingRenderedNodes(existing)
+	if len(missing) != 2 {
+		t.Fatalf("missing len = %d, want 2 (production/other and staging/default): %+v", len(missing), missing)
+	}
+
+	gotKeys := []string{
+		missing[0].Environment + ":" + missing[0].Properties["obj_key"],
+		missing[1].Environment + ":" + missing[1].Properties["obj_key"],
+	}
+	wantKeys := []string{
+		"production:apps/Deployment/other/api",
+		"staging:apps/Deployment/default/api",
+	}
+
+	if !slices.Equal(gotKeys, wantKeys) {
+		t.Fatalf("missing keys = %v, want %v", gotKeys, wantKeys)
+	}
+
+	// Verify a cardinality: one binding without namespace matches only the single provider node (no CO-BND-008).
+	bindings := []binding.Binding{
+		{
+			ID: "b-api", ArchitectureRef: "api", Required: true, Cardinality: binding.CardinalityOne,
+			Match: []binding.Match{{Kind: binding.MatchWorkload, Environment: "production", APIGroup: "apps", ResourceKind: "Deployment", Namespace: "", Name: "api"}},
+		},
+	}
+	onlyDefault := &assuranceEvidence{
+		renderedNodes: renderedResourceNodes([]*render.Result{{
+			Environment: "production",
+			Coverage:    assurance.CoverageComplete,
+			Resources:   []render.Resource{renders[0].Resources[0]},
+		}}),
+	}
+
+	defaultMissing := onlyDefault.missingRenderedNodes(existing)
+	if len(defaultMissing) != 0 {
+		t.Fatalf("defaultMissing = %+v, want none", defaultMissing)
+	}
+
+	set := binding.Resolve(bindings, append(slices.Clone(existing), defaultMissing...), nil)
+	if set.MatchCounts["b-api"] != 1 {
+		t.Fatalf("match count for b-api = %d, want 1", set.MatchCounts["b-api"])
+	}
+
+	if len(set.CardinalityBreaches) != 0 {
+		t.Fatalf("cardinality breaches = %+v, want none", set.CardinalityBreaches)
 	}
 }

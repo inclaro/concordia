@@ -87,7 +87,7 @@ func asrStabilityExitCases(t *testing.T) []asrStabilityExitCase {
 		},
 		{
 			name: "cosign missing", code: 5, diag: "CO-WRK-014", edit: func(*asrWorld) {},
-			env: []string{"COSIGN=", "PATH=" + pathWithout(t, "cosign")},
+			env: []string{"COSIGN=", "PATH=" + pathWithoutCosign(t)},
 		},
 	}
 }

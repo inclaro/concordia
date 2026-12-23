@@ -127,9 +127,36 @@ func newBuilder(ev *DecisionEvidence, lifecycle *Lifecycle, committed func(strin
 	return bld
 }
 
+// linkInput holds the fields needed to record a supersession link.
+type linkInput struct {
+	from string
+	to   string
+	line int
+	edge bool
+}
+
+// targetToken holds a raw `superseded_by` token and its normalized form for resolution.
+type targetToken struct {
+	holder *HistoryNode
+	raw    string
+	clean  string
+}
+
+// normalize removes markup, fragment, and leading `./` from a `superseded_by` token.
+func (t *targetToken) normalize() {
+	tgt := strings.Trim(t.raw, "`<>")
+	tgt, _, _ = strings.Cut(tgt, "#")
+
+	for strings.HasPrefix(tgt, "./") {
+		tgt = tgt[2:]
+	}
+
+	t.clean = tgt
+}
+
 // addNode adds a committed decision that no earlier decision of the same path has.
 func (b *builder) addNode(d *EvidenceDecision, lifecycle *Lifecycle, committed func(string) bool) {
-	if _, dup := b.idx[d.Path]; dup || !isCommittedPath(committed, d.Path) {
+	if _, dup := b.idx[d.Path]; dup || !isCommittedDecision(committed, d) {
 		return
 	}
 
@@ -139,13 +166,13 @@ func (b *builder) addNode(d *EvidenceDecision, lifecycle *Lifecycle, committed f
 	b.byLabel[d.Label] = append(b.byLabel[d.Label], d.Path)
 }
 
-// isCommittedPath says whether committed (nil: all) reports true for the path.
-func isCommittedPath(committed func(string) bool, p string) bool {
-	return committed == nil || committed(p)
+// isCommittedDecision says whether committed (nil: all) reports true for the decision's path.
+func isCommittedDecision(committed func(string) bool, d *EvidenceDecision) bool {
+	return committed == nil || committed(d.Path)
 }
 
-func (b *builder) addLink(from, to string, edge bool, line int) {
-	key := [2]string{from, to}
+func (b *builder) addLink(link linkInput) {
+	key := [2]string{link.from, link.to}
 
 	acc := b.links[key]
 	if acc == nil {
@@ -153,13 +180,13 @@ func (b *builder) addLink(from, to string, edge bool, line int) {
 		b.links[key] = acc
 	}
 
-	if edge {
+	if link.edge {
 		acc.edge = true
-		acc.line = line
+		acc.line = link.line
 	} else {
 		acc.meta = true
 		if !acc.edge {
-			acc.line = line
+			acc.line = link.line
 		}
 	}
 }
@@ -188,7 +215,7 @@ func (b *builder) collectEdge(edge *SupersedesEdge) {
 		return
 	}
 
-	b.addLink(edge.From, edge.To, true, edge.Line)
+	b.addLink(linkInput{from: edge.From, to: edge.To, edge: true, line: edge.Line})
 }
 
 // collectSupersededBy resolves the `superseded_by` value of a decision.
@@ -197,74 +224,63 @@ func (b *builder) collectSupersededBy(node *HistoryNode) {
 		return
 	}
 
-	tokens := splitTargets(node.Decision.SupersededBy)
+	tokens := splitSupersededBy(node)
 	if len(tokens) == 0 {
 		b.raw = append(b.raw, Anomaly{Kind: ReasonMissingTarget, Paths: []string{node.Path}, Value: node.Decision.SupersededBy})
 
 		return
 	}
 
-	for _, token := range tokens {
-		b.resolveTarget(node, token)
+	for _, raw := range tokens {
+		b.resolveTarget(&targetToken{holder: node, raw: raw})
 	}
 }
 
-// splitTargets splits a `superseded_by` value on commas, semicolons, and whitespace.
-func splitTargets(value string) []string {
-	return strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ';' || unicode.IsSpace(r) })
+// splitSupersededBy splits a decision's `superseded_by` value on commas, semicolons, and whitespace.
+func splitSupersededBy(node *HistoryNode) []string {
+	return strings.FieldsFunc(node.Decision.SupersededBy, func(r rune) bool { return r == ',' || r == ';' || unicode.IsSpace(r) })
 }
 
 // resolveTarget resolves one `superseded_by` token: a path relative to the holding decision, or (only for a
 // value that has no path separator and no extension) a canonical decision ID. The target is the successor.
-func (b *builder) resolveTarget(holder *HistoryNode, token string) {
+func (b *builder) resolveTarget(tok *targetToken) {
 	missing := func() {
-		b.raw = append(b.raw, Anomaly{Kind: ReasonMissingTarget, Paths: []string{holder.Path}, Value: token})
+		b.raw = append(b.raw, Anomaly{Kind: ReasonMissingTarget, Paths: []string{tok.holder.Path}, Value: tok.raw})
 	}
 
-	tgt := cleanSupersededByToken(token)
-	if tgt == "" || strings.HasPrefix(tgt, "/") {
+	tok.normalize()
+
+	if tok.clean == "" || strings.HasPrefix(tok.clean, "/") {
 		missing()
 
 		return
 	}
 
-	if !strings.Contains(tgt, "/") && path.Ext(tgt) == "" {
-		b.resolveID(holder, tgt, missing)
+	if !strings.Contains(tok.clean, "/") && path.Ext(tok.clean) == "" {
+		b.resolveID(tok, missing)
 
 		return
 	}
 
-	target, ok := b.relativeTarget(holder, tgt)
+	target, ok := b.relativeTarget(tok)
 	if !ok {
 		missing()
 
 		return
 	}
 
-	b.addLink(target, holder.Path, false, holder.Decision.Line)
-}
-
-// cleanSupersededByToken removes the markup, the fragment, and the leading `./` of a `superseded_by` token.
-func cleanSupersededByToken(token string) string {
-	tgt := strings.Trim(token, "`<>")
-	tgt, _, _ = strings.Cut(tgt, "#")
-
-	for strings.HasPrefix(tgt, "./") {
-		tgt = tgt[2:]
-	}
-
-	return tgt
+	b.addLink(linkInput{from: target, to: tok.holder.Path, line: tok.holder.Decision.Line})
 }
 
 // relativeTarget joins a path token to the directory of the holder, within the project of the holder. It says
 // whether the result leaves the repository or is no decision of the history.
-func (b *builder) relativeTarget(holder *HistoryNode, tgt string) (string, bool) {
+func (b *builder) relativeTarget(tok *targetToken) (string, bool) {
 	prefix := ""
-	if holder.Decision.Project != "" {
-		prefix = "@" + holder.Decision.Project + "/"
+	if tok.holder.Decision.Project != "" {
+		prefix = "@" + tok.holder.Decision.Project + "/"
 	}
 
-	joined := path.Join(path.Dir(strings.TrimPrefix(holder.Path, prefix)), tgt)
+	joined := path.Join(path.Dir(strings.TrimPrefix(tok.holder.Path, prefix)), tok.clean)
 	if joined == ".." || strings.HasPrefix(joined, "../") {
 		return "", false
 	}
@@ -276,11 +292,11 @@ func (b *builder) relativeTarget(holder *HistoryNode, tgt string) (string, bool)
 }
 
 // resolveID resolves a bare decision ID within the project of the holder.
-func (b *builder) resolveID(holder *HistoryNode, decisionID string, missing func()) {
+func (b *builder) resolveID(tok *targetToken, missing func()) {
 	var matches []string
 
-	for _, p := range b.byLabel[CanonicalID(decisionID)] {
-		if b.nodes[b.idx[p]].Decision.Project == holder.Decision.Project {
+	for _, p := range b.byLabel[CanonicalID(tok.clean)] {
+		if b.nodes[b.idx[p]].Decision.Project == tok.holder.Decision.Project {
 			matches = append(matches, p)
 		}
 	}
@@ -289,11 +305,11 @@ func (b *builder) resolveID(holder *HistoryNode, decisionID string, missing func
 	case 0:
 		missing()
 	case 1:
-		b.addLink(matches[0], holder.Path, false, holder.Decision.Line)
+		b.addLink(linkInput{from: matches[0], to: tok.holder.Path, line: tok.holder.Decision.Line})
 	default:
-		paths := append([]string{holder.Path}, matches...)
+		paths := append([]string{tok.holder.Path}, matches...)
 		slices.SortFunc(paths, canonjson.CompareUTF16)
-		b.raw = append(b.raw, Anomaly{Kind: ReasonDuplicateID, Paths: slices.Compact(paths), Value: CanonicalID(decisionID)})
+		b.raw = append(b.raw, Anomaly{Kind: ReasonDuplicateID, Paths: slices.Compact(paths), Value: CanonicalID(tok.clean)})
 	}
 }
 
@@ -360,7 +376,7 @@ func (b *builder) classifyEffect(key [2]string, succ *HistoryNode) {
 	case succ.Class == ClassPending:
 		b.effect[key] = EffectPending
 	case succ.Class == ClassInactive && succ.status() != StatusSuperseded:
-		b.raw = append(b.raw, Anomaly{Kind: ReasonContradictoryStatus, Paths: sortedPair(key[0], key[1])})
+		b.raw = append(b.raw, Anomaly{Kind: ReasonContradictoryStatus, Paths: sortedPair(key)})
 	}
 }
 
@@ -388,12 +404,13 @@ func (b *builder) flagDuplicateLabels() {
 	}
 }
 
-func sortedPair(a, c string) []string {
-	if canonjson.CompareUTF16(a, c) > 0 {
-		a, c = c, a
+func sortedPair(key [2]string) []string {
+	first, second := key[0], key[1]
+	if canonjson.CompareUTF16(first, second) > 0 {
+		first, second = second, first
 	}
 
-	return []string{a, c}
+	return []string{first, second}
 }
 
 // Applicability gives the applicability of a decision by path from the history: `ambiguous` (reason: the first

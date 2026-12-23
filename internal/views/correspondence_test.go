@@ -109,6 +109,65 @@ func correspondStandardDiagram(t *testing.T, v *views.Definition, declared, obs 
 	return views.Correspond(&views.CorrespondenceInput{View: v, Declared: declared, Observed: obs, Evidence: evidenceOf(t, []block{standardDiagram()})})
 }
 
+func TestCorrespondenceDeclaredOnlyIgnoresObservedRequirements(t *testing.T) {
+	t.Parallel()
+
+	v := diagramView(standardMapping, views.BasisDeclared)
+	declared, obs := projectionsOf(t, &v)
+	obs.Coverage.Required.Elements = append(obs.Coverage.Required.Elements, "observed-only")
+	got := correspondStandardDiagram(t, &v, declared, obs)
+	assertPasses(t, &got)
+}
+
+func TestCorrespondencePreservesDistinctAmbiguityCandidates(t *testing.T) {
+	t.Parallel()
+
+	v := diagramView(standardMapping, views.BasisObserved)
+	declared, obs := projectionsOf(t, &v)
+	obs.Ambiguous = []views.AmbiguousEntity{
+		{Entity: "shared", Candidates: []string{"b"}},
+		{Entity: "shared", Candidates: []string{"a"}},
+		{Entity: "shared", Candidates: []string{"b"}},
+	}
+	got := correspondStandardDiagram(t, &v, declared, obs)
+
+	var candidates []string
+
+	for _, reason := range got.Unknown {
+		if reason.Reason == views.ReasonAmbiguousBinding && reason.Subject == "shared" {
+			candidates = append(candidates, strings.Join(reason.Candidates, ","))
+		}
+	}
+
+	assertSliceEq(t, "distinct sorted candidates", candidates, []string{"a", "b"})
+}
+
+func TestCorrespondenceUnavailableBasisDoesNotInventExtras(t *testing.T) {
+	t.Parallel()
+
+	v := diagramView(standardMapping, views.BasisObserved)
+	b := standardDiagram()
+	b.elements = []string{"web", "orders"}
+	b.arrows = []string{"web>orders:HTTPS"}
+
+	got := views.Correspond(&views.CorrespondenceInput{View: &v, Evidence: evidenceOf(t, []block{b})})
+	for _, diff := range got.Differences {
+		assertEq(t, "extra difference", diff.Kind == views.DifferenceExtra, false)
+	}
+
+	assertEq(t, "status", got.Status, views.StatusUnknown)
+}
+
+func TestCorrespondenceWithoutSourceIsUnknown(t *testing.T) {
+	t.Parallel()
+
+	v := diagramView(standardMapping)
+	v.Source = nil
+	got := correspond(t, &v, nil)
+	assertEq(t, "status", got.Status, views.StatusUnknown)
+	assertSliceEq(t, "reasons", reasonsOf(&got), []string{views.ReasonStructureNotAvailable + "|" + v.ID})
+}
+
 // assertViolation checks that a result is a violation with the differences that it lists.
 func assertViolation(t *testing.T, got *views.CorrespondenceResult, want ...string) {
 	t.Helper()

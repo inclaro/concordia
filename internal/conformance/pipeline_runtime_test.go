@@ -199,7 +199,11 @@ func assertMultiProjectRun(t *testing.T, run *conformance.Run) {
 		t.Fatalf("projects %+v", projects)
 	}
 
-	if projects[0].Name != "demo" || projects[1].Name != "pay" || *projects[1].SourceRevision != "def456" {
+	if projects[0].Name != "demo" || projects[1].Name != "pay" {
+		t.Fatalf("projects %+v", projects)
+	}
+
+	if *projects[1].SourceRevision != "def456" {
 		t.Fatalf("projects %+v", projects)
 	}
 
@@ -257,6 +261,16 @@ func TestMIG06RollbackIsRecordedAndTypedRulesRunAsShadow(t *testing.T) {
 		o.Rules = []string{"CO-TYP-001"}
 	})
 
+	assertShadowRollbackRun(t, run)
+
+	rollback := run.Summary.Rollback
+	assertRollbackSummary(t, rollback)
+	assertRollbackOutputs(t, s.dir, run.Run.ID, rollback)
+}
+
+func assertShadowRollbackRun(t *testing.T, run *conformance.Run) {
+	t.Helper()
+
 	if len(run.Findings) != 1 {
 		t.Fatalf("findings = %+v, rules = %+v: the finding is kept as shadow", run.Findings, run.Rules)
 	}
@@ -268,9 +282,10 @@ func TestMIG06RollbackIsRecordedAndTypedRulesRunAsShadow(t *testing.T) {
 	if run.Summary.ExitCode != diag.OK || run.Summary.Verdict != conformance.VerdictViolation {
 		t.Fatalf("exit %d verdict %s: the violation is kept and does not gate", run.Summary.ExitCode, run.Summary.Verdict)
 	}
+}
 
-	rollback := run.Summary.Rollback
-	assertRollbackSummary(t, rollback)
+func assertRollbackOutputs(t *testing.T, dir, runID string, rollback *conformance.RunRollback) {
+	t.Helper()
 
 	var manifest struct {
 		Summary struct {
@@ -278,13 +293,13 @@ func TestMIG06RollbackIsRecordedAndTypedRulesRunAsShadow(t *testing.T) {
 		} `json:"summary"`
 	}
 
-	readJSON(t, filepath.Join(s.dir, ".concordia", "runs", run.Run.ID, "manifest.json"), &manifest)
+	readJSON(t, filepath.Join(dir, ".concordia", "runs", runID, "manifest.json"), &manifest)
 
 	if manifest.Summary.Rollback != *rollback {
 		t.Fatalf("manifest rollback = %+v, want %+v", manifest.Summary.Rollback, *rollback)
 	}
 
-	results := testutil.ReadFile(t, filepath.Join(s.dir, "build", "concordia", "results.json"))
+	results := testutil.ReadFile(t, filepath.Join(dir, "build", "concordia", "results.json"))
 	if !strings.Contains(results, `"enforcement": "shadow"`) || !strings.Contains(results, "new enforcement was disabled") {
 		t.Error("results.json keeps the shadow finding and the rollback")
 	}

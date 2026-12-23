@@ -278,7 +278,7 @@ func TestDoctorPrettyOutput(t *testing.T) {
 	res := doctorRun(t, initialized(t), nil)
 	requireExit0(t, &res)
 
-	if !strings.Contains(res.Stdout, "calm-schema     available    1.2,1.3\n") || !strings.Contains(res.Stdout, "structurizr     missing      optional: Structurizr CLI not found\n") {
+	if !strings.Contains(res.Stdout, "calm-schema     available    1.2,1.3,1.4\n") || !strings.Contains(res.Stdout, "structurizr     missing      optional: Structurizr CLI not found\n") {
 		t.Errorf("stdout = %q", res.Stdout)
 	}
 
@@ -339,6 +339,31 @@ func TestDoctorMissingOrIncompatibleCbmExits5(t *testing.T) {
 	res = runWith(t, &runConfig{Dir: dir, Deps: clientDeps(fakeCbm("2.0.0"), okProbe)}, "doctor", "--json")
 	if res.Code != 5 || capabilities(t, res.Stdout)["cbm"].Status != "incompatible" {
 		t.Fatalf("incompatible: exit code = %d, stdout = %q", res.Code, res.Stdout)
+	}
+}
+
+func TestDoctorMalformedLockExits5ButMissingLockExits0(t *testing.T) {
+	t.Parallel()
+
+	dir := initialized(t)
+
+	lockPath := filepath.Join(dir, ".concordia.lock")
+	if err := os.WriteFile(lockPath, []byte("lockVersion: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := doctorRun(t, dir, nil, "--json")
+	if res.Code != 5 || capabilities(t, res.Stdout)["lock"].Status != "incompatible" {
+		t.Errorf("malformed lock: exit code = %d, stdout = %q", res.Code, res.Stdout)
+	}
+
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+
+	res = doctorRun(t, dir, nil, "--json")
+	if res.Code != 0 || capabilities(t, res.Stdout)["lock"].Status != "degraded" {
+		t.Errorf("missing lock: exit code = %d, stdout = %q", res.Code, res.Stdout)
 	}
 }
 
@@ -478,7 +503,7 @@ func (idx claimContractIndex) isAdapter(id string) bool {
 	return idx.kinds[id] == "adapter" && idx.listsEnabledAndNotEnabled(id)
 }
 
-// requireClaimRegistry decodes the `claims` object of `doctor --json` and requires a digest and the thirteen claims.
+// requireClaimRegistry decodes the `claims` object of `doctor --json` and requires a digest and the fourteen claims.
 func requireClaimRegistry(t *testing.T, stdout string) *doctorClaims {
 	t.Helper()
 
@@ -487,7 +512,7 @@ func requireClaimRegistry(t *testing.T, stdout string) *doctorClaims {
 		t.Fatal(err)
 	}
 
-	if !strings.HasPrefix(doc.Claims.Digest, "sha256:") || len(doc.Claims.Claims) != 13 {
+	if !strings.HasPrefix(doc.Claims.Digest, "sha256:") || len(doc.Claims.Claims) != 14 {
 		t.Fatalf("registry = %+v", doc.Claims)
 	}
 
@@ -502,7 +527,7 @@ func TestDoctorJSONListsTheClaimContracts(t *testing.T) {
 
 	idx := indexClaimContracts(requireClaimRegistry(t, res.Stdout))
 
-	for _, id := range []string{"rendering", "plan", "provenance", "verification", "quality"} {
+	for _, id := range []string{"rendering", "plan", "provenance", "sarif", "verification", "quality"} {
 		if !idx.isAdapter(id) {
 			t.Errorf("contract %s: kind %q, %d enabled, not enabled %v", id, idx.kinds[id], idx.enabled[id], idx.notEnabled[id])
 		}

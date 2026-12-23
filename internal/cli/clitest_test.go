@@ -56,15 +56,19 @@ func runWith(t *testing.T, cfg *runConfig, args ...string) result {
 
 	var stdout, stderr bytes.Buffer
 
-	code := cli.Run(cfg.Ctx, args, &cli.IO{
-		Stdin:       strings.NewReader(cfg.Stdin),
-		Stdout:      &stdout,
-		Stderr:      &stderr,
-		Env:         cfg.Env,
-		Cwd:         cfg.Dir,
-		StdoutIsTTY: cfg.StdoutTTY,
-		StdinIsTTY:  cfg.StdinTTY,
-	}, cfg.Deps, cli.BuildInfo{Version: "dev", Revision: "test", Date: "test"})
+	code := cli.Run(cfg.Ctx, args, &cli.RunOptions{
+		IO: &cli.IO{
+			Stdin:       strings.NewReader(cfg.Stdin),
+			Stdout:      &stdout,
+			Stderr:      &stderr,
+			Env:         cfg.Env,
+			Cwd:         cfg.Dir,
+			StdoutIsTTY: cfg.StdoutTTY,
+			StdinIsTTY:  cfg.StdinTTY,
+		},
+		Deps:  cfg.Deps,
+		Build: cli.BuildInfo{Version: "dev", Revision: "test", Date: "test"},
+	})
 
 	return result{Code: code, Stdout: stdout.String(), Stderr: stderr.String()}
 }

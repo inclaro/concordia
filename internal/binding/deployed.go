@@ -173,7 +173,11 @@ func composeMatcher(sel *Match) matcher {
 	return matcher{
 		spec: specificity{tierComposeService, countSet(sel.Environment)},
 		test: func(n *observation.ObservedNode, _ []string) bool {
-			if n.Label != labelResource || n.FilePath != sel.File || !environmentOK(sel, n) {
+			if n.Label != labelResource || n.FilePath != sel.File {
+				return false
+			}
+
+			if !environmentOK(sel, n) {
 				return false
 			}
 
@@ -232,7 +236,11 @@ func imageMatcher(sel *Match) matcher {
 		spec: specificity{tier, countSet(sel.Environment)},
 		test: func(n *observation.ObservedNode, _ []string) bool {
 			repo, ok := imageRepositoryOf(n)
-			if !ok || repo != repository || !environmentOK(sel, n) {
+			if !ok || repo != repository {
+				return false
+			}
+
+			if !environmentOK(sel, n) {
 				return false
 			}
 
@@ -282,7 +290,11 @@ func ImageDigestNodes(edges []*observation.EvidenceEdge) []observation.ObservedN
 // is false when the edge is no occurrence or its image has no digest.
 func imageDigestNodeOf(edge *observation.EvidenceEdge) (observation.ObservedNode, bool) {
 	occurrence, ok, err := observation.ContainerOccurrenceOf(edge)
-	if err != nil || !ok || occurrence.Image.Digest == "" {
+	if err != nil || !ok {
+		return observation.ObservedNode{}, false
+	}
+
+	if occurrence.Image.Digest == "" {
 		return observation.ObservedNode{}, false
 	}
 

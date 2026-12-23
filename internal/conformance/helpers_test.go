@@ -35,13 +35,19 @@ func obs(qn, filePath string) *observation.ObservedNode {
 
 var edgeSeq atomic.Int64
 
-func edge(from, to *observation.ObservedNode) *observation.EvidenceEdge {
-	return edgeOf(from, to, observation.KindImports, observation.ConfidenceSyntactic, 3)
+type edgeSpec struct {
+	kind       observation.CanonicalEdgeKind
+	confidence observation.Confidence
+	line       int
 }
 
-func edgeOf(from, to *observation.ObservedNode, kind observation.CanonicalEdgeKind, confidence observation.Confidence, line int) *observation.EvidenceEdge {
+func edge(from, to *observation.ObservedNode) *observation.EvidenceEdge {
+	return edgeOf(from, to, edgeSpec{kind: observation.KindImports, confidence: observation.ConfidenceSyntactic, line: 3})
+}
+
+func edgeOf(from, to *observation.ObservedNode, spec edgeSpec) *observation.EvidenceEdge {
 	native := "CALLS"
-	if kind == observation.KindImports {
+	if spec.kind == observation.KindImports {
 		native = "IMPORTS"
 	}
 
@@ -49,39 +55,15 @@ func edgeOf(from, to *observation.ObservedNode, kind observation.CanonicalEdgeKi
 		ID:               "e" + strconv.FormatInt(edgeSeq.Add(1), 10),
 		From:             from.ObservedID,
 		To:               to.ObservedID,
-		Kind:             kind,
+		Kind:             spec.kind,
 		NativeKind:       native,
-		Confidence:       confidence,
-		ResolutionMethod: "cbm:" + string(kind),
-		SourceSpan:       &observation.SourceSpan{Path: from.FilePath, Line: line},
+		Confidence:       spec.confidence,
+		ResolutionMethod: "cbm:" + string(spec.kind),
+		SourceSpan:       &observation.SourceSpan{Path: from.FilePath, Line: spec.line},
 		Analyzer:         observation.AnalyzerDescriptor{Name: "t", Version: "0", AdapterSchema: "concordia-cbm/v2"},
 		GraphGeneration:  "g",
 		Properties:       map[string]string{},
 	}
-}
-
-func plan(predicate policy.Predicate, edit func(*policy.RulePlan)) policy.RulePlan { //nolint:gocritic // a test helper; the predicate is a small literal.
-	p := policy.RulePlan{
-		RuleID:   "R-1",
-		Name:     "rule",
-		Severity: policy.SeverityError,
-		Pack:     policy.PackRef{ID: "p", Version: "1"},
-		Subjects: []string{},
-		Targets:  []string{},
-		Traversal: policy.Traversal{
-			EdgeKinds:    []observation.CanonicalEdgeKind{observation.KindImports, observation.KindCalls},
-			MinimumDepth: 1, MaximumDepth: 1, Direction: "outbound",
-		},
-		Predicate:            predicate,
-		EvidenceRequirements: policy.EvidenceRequirements{MinimumConfidence: observation.ConfidenceSyntactic, MinimumCoverage: 0.9, OnUnknown: policy.UnknownFail},
-		UnsupportedEdgeKinds: []observation.CanonicalEdgeKind{},
-		Aggregation:          "edge",
-	}
-	if edit != nil {
-		edit(&p)
-	}
-
-	return p
 }
 
 var roots = map[string][]string{
@@ -110,7 +92,14 @@ type scenario struct {
 	exclude       []string
 }
 
-func build(s *scenario) *conformance.EvaluateInput {
+type observedIndex struct {
+	nodes         map[string]observation.ObservedNode
+	byObserved    map[string][]string
+	files         map[string]struct{}
+	observedFiles []string
+}
+
+func scenarioModel(s *scenario) *intent.ArchitectureModel {
 	nodes := s.nodes
 	if nodes == nil {
 		billing := node("billing")
@@ -118,59 +107,77 @@ func build(s *scenario) *conformance.EvaluateInput {
 		nodes = []intent.NodeDeclaration{billing, node("fulfillment"), node("ledger")}
 	}
 
-	model := &intent.ArchitectureModel{
+	return &intent.ArchitectureModel{
 		SourceURI: "architecture/a.calm.json", Digest: "sha256:0", SchemaVersion: "1.2",
 		Nodes: nodes, Relationships: s.relationships, Controls: []intent.ControlAttachment{}, Metadata: map[string]any{},
 	}
+}
 
-	byObserved := map[string][]string{}
-	files := map[string]struct{}{}
-	nodeMap := map[string]observation.ObservedNode{}
-	observedFiles := make([]string, 0, len(s.observed))
+func bindObservedNode(idx *observedIndex, o *observation.ObservedNode) {
+	for _, h := range fileToNode {
+		if strings.HasPrefix(o.FilePath, h[0]) {
+			idx.byObserved[o.ObservedID] = []string{h[1]}
 
-	for _, o := range s.observed {
-		nodeMap[o.ObservedID] = *o
-		files[o.FilePath] = struct{}{}
-		observedFiles = append(observedFiles, o.FilePath)
-
-		for _, h := range fileToNode {
-			if strings.HasPrefix(o.FilePath, h[0]) {
-				byObserved[o.ObservedID] = []string{h[1]}
-
-				break
-			}
+			return
 		}
 	}
+}
 
-	workspaceFiles := make([]string, 0, len(files)+len(s.extraFiles))
+func indexScenarioObserved(observed []*observation.ObservedNode) *observedIndex {
+	idx := &observedIndex{
+		nodes:         map[string]observation.ObservedNode{},
+		byObserved:    map[string][]string{},
+		files:         map[string]struct{}{},
+		observedFiles: make([]string, 0, len(observed)),
+	}
 
-	for f := range files {
+	for _, o := range observed {
+		idx.nodes[o.ObservedID] = *o
+		idx.files[o.FilePath] = struct{}{}
+		idx.observedFiles = append(idx.observedFiles, o.FilePath)
+		bindObservedNode(idx, o)
+	}
+
+	return idx
+}
+
+func scenarioWorkspaceFiles(s *scenario, idx *observedIndex) []string {
+	workspaceFiles := make([]string, 0, len(idx.files)+len(s.extraFiles))
+	for f := range idx.files {
 		workspaceFiles = append(workspaceFiles, f)
 	}
 
-	workspaceFiles = append(workspaceFiles, s.extraFiles...)
+	return append(workspaceFiles, s.extraFiles...)
+}
 
+func scenarioCoverageInputs(s *scenario, idx *observedIndex) conformance.CoverageInputs {
 	cbmFiles := s.cbmFiles
 	if cbmFiles == nil {
-		cbmFiles = observedFiles
+		cbmFiles = idx.observedFiles
 	}
+
+	return conformance.CoverageInputs{
+		WorkspaceFiles:  scenarioWorkspaceFiles(s, idx),
+		Include:         []string{"services/**", "packages/**"},
+		Exclude:         s.exclude,
+		CbmFiles:        cbmFiles,
+		DirtyFiles:      s.dirty,
+		Sizes:           s.sizes,
+		MinimumCoverage: 0.9,
+	}
+}
+
+func build(s *scenario) *conformance.EvaluateInput {
+	idx := indexScenarioObserved(s.observed)
 
 	return &conformance.EvaluateInput{
 		Plans:    s.plans,
 		Snapshot: conformance.Snapshot{Project: "p", GraphGeneration: "cbm:p:0"},
 		ReconcileInput: conformance.ReconcileInput{
-			Model:      model,
-			BindingSet: binding.Set{ByObserved: byObserved, MatchCounts: map[string]int{}},
-			Evidence:   conformance.EvidenceSet{Nodes: nodeMap, Edges: s.edges},
-			CoverageInputs: conformance.CoverageInputs{
-				WorkspaceFiles:  workspaceFiles,
-				Include:         []string{"services/**", "packages/**"},
-				Exclude:         s.exclude,
-				CbmFiles:        cbmFiles,
-				DirtyFiles:      s.dirty,
-				Sizes:           s.sizes,
-				MinimumCoverage: 0.9,
-			},
+			Model:              scenarioModel(s),
+			BindingSet:         binding.Set{ByObserved: idx.byObserved, MatchCounts: map[string]int{}},
+			Evidence:           conformance.EvidenceSet{Nodes: idx.nodes, Edges: s.edges},
+			CoverageInputs:     scenarioCoverageInputs(s, idx),
 			BindingRootsByNode: roots,
 			SupportedCanonicalKinds: []observation.CanonicalEdgeKind{
 				observation.KindImports, observation.KindCalls, observation.KindInherits, observation.KindContains, observation.KindDefines,

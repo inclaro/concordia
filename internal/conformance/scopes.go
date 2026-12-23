@@ -17,46 +17,6 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
-// IndexResultState is the index result of one project as the run found it.
-type IndexResultState struct {
-	// Record is the index result (excluded directories, files not indexed, partly parsed files).
-	Record  *observation.IndexRecord `json:"record,omitempty"`
-	Project string                   `json:"project"`
-	// Reason says why it is not available.
-	Reason string `json:"reason,omitempty"`
-	// Available is false when no index result is available to the run.
-	Available bool `json:"available"`
-}
-
-// RunLimits are the limits of a run and the ones that it went above.
-type RunLimits struct {
-	// Breaches are sorted by limit. Never nil.
-	Breaches   []LimitBreach    `json:"breaches"`
-	Configured workspace.Limits `json:"configured"`
-}
-
-// CrossCheckSummary says what the manifest cross-check read.
-type CrossCheckSummary struct {
-	// Environments are the environments whose sources were cross-checked.
-	Environments []string `json:"environments"`
-	// FilesSkipped are the templated files that the cross-check did not read (gap `unrendered-template`).
-	FilesSkipped []string `json:"filesSkipped"`
-	FilesChecked int      `json:"filesChecked"`
-}
-
-// RunCoverage is the coverage section of a run: the predicate records, the scopes that failed, the index results, the facts that no evaluation read,
-// the limits, and the manifest cross-check. It shows a failure on a scope that no rule uses.
-type RunCoverage struct {
-	Predicates    []observation.PredicateCoverage `json:"predicates"`
-	ScopeFailures []observation.ScopeFailure      `json:"scopeFailures"`
-	IndexResults  []IndexResultState              `json:"indexResults"`
-	SkipReasons   map[string]string               `json:"skipReasons"`
-	CrossCheck    CrossCheckSummary               `json:"crossCheck"`
-	Limits        RunLimits                       `json:"limits"`
-	// Skipped counts, over all fact kinds, the edges that no evaluation can read. Facts are never removed.
-	Skipped SkipCounts `json:"skipped"`
-}
-
 // NewRunCoverage gives a coverage section with no content and no nil collection.
 func NewRunCoverage() RunCoverage {
 	return RunCoverage{
@@ -138,28 +98,36 @@ func nodeProjects(loaded *binding.Loaded, wspace *workspace.Workspace, all []str
 
 	for i := range loaded.Bindings {
 		b := &loaded.Bindings[i]
-		if sets[b.ArchitectureRef] == nil {
-			sets[b.ArchitectureRef] = map[string]struct{}{}
-		}
-
-		for _, p := range bindingProjects(b, wspace, all) {
-			sets[b.ArchitectureRef][p] = struct{}{}
-		}
+		addProjectNames(sets, b.ArchitectureRef, bindingProjects(b, wspace, all))
 	}
 
 	out := make(map[string][]string, len(sets))
-
 	for id, set := range sets {
-		list := make([]string, 0, len(set))
-		for p := range set {
-			list = append(list, p)
-		}
-
-		slices.SortFunc(list, canonjson.CompareUTF16)
-		out[id] = list
+		out[id] = sortedProjectNames(set)
 	}
 
 	return out
+}
+
+func addProjectNames(sets map[string]map[string]struct{}, id string, projects []string) {
+	if sets[id] == nil {
+		sets[id] = map[string]struct{}{}
+	}
+
+	for _, p := range projects {
+		sets[id][p] = struct{}{}
+	}
+}
+
+func sortedProjectNames(set map[string]struct{}) []string {
+	list := make([]string, 0, len(set))
+	for p := range set {
+		list = append(list, p)
+	}
+
+	slices.SortFunc(list, canonjson.CompareUTF16)
+
+	return list
 }
 
 // withoutFailedDependents gives the bindings without the required ones whose evidence can come from a failed project:
@@ -215,11 +183,11 @@ func hostProjects(wspace *workspace.Workspace, env *workspace.Environment, proje
 }
 
 // attributeSelected gives the selected environments of a workspace path.
-func (c *checker) attributeSelected(wspace *workspace.Workspace, p string) []string {
+func attributeSelected(wspace *workspace.Workspace, selected []string, p string) []string {
 	var out []string
 
 	for _, id := range wspace.Attribute(p) {
-		if slices.Contains(c.environments.Selected, id) {
+		if slices.Contains(selected, id) {
 			out = append(out, id)
 		}
 	}
@@ -229,20 +197,36 @@ func (c *checker) attributeSelected(wspace *workspace.Workspace, p string) []str
 
 // readWorkspaceFile reads a workspace path of a selected project, confined to the project root.
 func readWorkspaceFile(state *frozen, path string) ([]byte, error) {
-	for i := range state.projects {
-		fp := &state.projects[i]
-		if fp.prefix != "" && strings.HasPrefix(path, fp.prefix) {
-			return readConfined(fp.root, strings.TrimPrefix(path, fp.prefix))
-		}
+	if root, rel, ok := matchPrefixedProject(state.projects, path); ok {
+		return readConfined(root, rel)
 	}
 
-	for i := range state.projects {
-		if state.projects[i].prefix == "" {
-			return readConfined(state.projects[i].root, path)
-		}
+	if root, ok := primaryProjectRoot(state.projects); ok {
+		return readConfined(root, path)
 	}
 
 	return nil, fmt.Errorf("%w: %s", os.ErrNotExist, path)
+}
+
+func matchPrefixedProject(projects []frozenProject, path string) (root, rel string, ok bool) {
+	for i := range projects {
+		fp := &projects[i]
+		if fp.prefix != "" && strings.HasPrefix(path, fp.prefix) {
+			return fp.root, strings.TrimPrefix(path, fp.prefix), true
+		}
+	}
+
+	return "", "", false
+}
+
+func primaryProjectRoot(projects []frozenProject) (string, bool) {
+	for i := range projects {
+		if projects[i].prefix == "" {
+			return projects[i].root, true
+		}
+	}
+
+	return "", false
 }
 
 func readConfined(root, rel string) ([]byte, error) {
@@ -266,11 +250,18 @@ type coverageInput struct {
 	evidence       *fetched
 	bindings       *binding.Loaded
 	workspaceFiles []string
+	selected       []string
+}
+
+type scopeOut struct {
+	indexInputs []InputRef
+	scope       ScopeContext
+	runCov      RunCoverage
 }
 
 // readIndexResults reads the index result record of each project. The records are kept by project, and the
 // coverage section and the inputs of the run show them (or the reason that they are not available).
-func (c *checker) readIndexResults(wspace *workspace.Workspace, state *frozen, runCov *RunCoverage) (scopes []observation.ProjectScope, records map[string]*observation.IndexRecord) {
+func readIndexResults(wspace *workspace.Workspace, state *frozen, runCov *RunCoverage) (scopes []observation.ProjectScope, records map[string]*observation.IndexRecord, refs []InputRef) {
 	scopes = make([]observation.ProjectScope, len(state.projects))
 	records = map[string]*observation.IndexRecord{}
 
@@ -288,47 +279,84 @@ func (c *checker) readIndexResults(wspace *workspace.Workspace, state *frozen, r
 		}
 
 		if ref, err := inputRef(wspace.Root, filepath.Join(wspace.Root, filepath.FromSlash(file))); err == nil {
-			c.indexInputs = append(c.indexInputs, ref)
+			refs = append(refs, ref)
 		}
 	}
 
 	slices.SortFunc(runCov.IndexResults, func(a, b IndexResultState) int { return canonjson.CompareUTF16(a.Project, b.Project) })
 
-	return scopes, records
+	return scopes, records, refs
 }
 
 // indexGaps gives the gaps of the index results: default-excluded directories under the sources of the selected
 // environments (with the CO-OBS-020 diagnostic and the `.cbmignore` hint), raster images, and partly parsed files.
-func (c *checker) indexGaps(wspace *workspace.Workspace, names []string, records map[string]*observation.IndexRecord) []observation.CoverageGap {
+func indexGaps(wspace *workspace.Workspace, selected, names []string, records map[string]*observation.IndexRecord) ([]observation.CoverageGap, []diag.Diagnostic) {
+	gaps, diagnostics := excludedDirectoryGaps(wspace, selected, names, records)
+	gaps = append(gaps, unattributedIndexGaps(wspace, selected, names, records)...)
+
+	return gaps, diagnostics
+}
+
+func excludedDirectoryGaps(wspace *workspace.Workspace, selected, names []string, records map[string]*observation.IndexRecord) ([]observation.CoverageGap, []diag.Diagnostic) {
 	var gaps []observation.CoverageGap
 
-	for _, envID := range c.environments.Selected {
+	var diagnostics []diag.Diagnostic
+
+	for _, envID := range selected {
 		env := environmentByID(wspace, envID)
 		if env == nil {
 			continue
 		}
 
-		for _, p := range names {
-			sources := sourcesOfProject(wspace, env, p)
-			found := observation.IndexGaps(records[p], []observation.EnvironmentSources{{ID: envID, Sources: sources}})
-
-			for i := range found {
-				gap := &found[i]
-				if gap.Reason != observation.LossDefaultExcludedDirectory {
-					continue
-				}
-
-				gaps = append(gaps, *gap)
-				c.diags = append(c.diags, diag.New(diag.OBS020, diag.Params{"environment": envID, "source": gap.Source, "directory": strings.TrimSuffix(gap.Path, "/"), "hint": gap.Hint}))
-			}
-		}
+		envGaps, envDiags := envExcludedDirGaps(wspace, env, names, records)
+		gaps = append(gaps, envGaps...)
+		diagnostics = append(diagnostics, envDiags...)
 	}
+
+	return gaps, diagnostics
+}
+
+func envExcludedDirGaps(wspace *workspace.Workspace, env *workspace.Environment, names []string, records map[string]*observation.IndexRecord) ([]observation.CoverageGap, []diag.Diagnostic) {
+	var gaps []observation.CoverageGap
+
+	var diagnostics []diag.Diagnostic
+
+	for _, p := range names {
+		sources := sourcesOfProject(wspace, env, p)
+		found := observation.IndexGaps(records[p], []observation.EnvironmentSources{{ID: env.ID, Sources: sources}})
+		pGaps, pDiags := defaultExcludedGaps(env.ID, found)
+		gaps = append(gaps, pGaps...)
+		diagnostics = append(diagnostics, pDiags...)
+	}
+
+	return gaps, diagnostics
+}
+
+func defaultExcludedGaps(envID string, found []observation.CoverageGap) ([]observation.CoverageGap, []diag.Diagnostic) {
+	var gaps []observation.CoverageGap
+
+	var diagnostics []diag.Diagnostic
+
+	for i := range found {
+		gap := &found[i]
+		if gap.Reason != observation.LossDefaultExcludedDirectory {
+			continue
+		}
+
+		gaps = append(gaps, *gap)
+		diagnostics = append(diagnostics, diag.New(diag.OBS020, diag.Params{"environment": envID, "source": gap.Source, "directory": strings.TrimSuffix(gap.Path, "/"), "hint": gap.Hint}))
+	}
+
+	return gaps, diagnostics
+}
+
+func unattributedIndexGaps(wspace *workspace.Workspace, selected, names []string, records map[string]*observation.IndexRecord) []observation.CoverageGap {
+	var gaps []observation.CoverageGap
 
 	for _, p := range names {
 		found := observation.IndexGaps(records[p], nil)
-
 		for i := range found {
-			gaps = append(gaps, c.attributedGaps(wspace, p, &found[i])...)
+			gaps = append(gaps, attributedGaps(wspace, selected, p, &found[i])...)
 		}
 	}
 
@@ -336,12 +364,12 @@ func (c *checker) indexGaps(wspace *workspace.Workspace, names []string, records
 }
 
 // manifestGaps runs the manifest cross-check and gives its gaps, with the facts that show a loss by themselves.
-func (c *checker) manifestGaps(input *coverageInput) ([]observation.CoverageGap, observation.CrossCheckResult) {
+func manifestGaps(input *coverageInput) ([]observation.CoverageGap, observation.CrossCheckResult) {
 	wspace, state := input.wspace, input.state
 
 	checked := observation.CrossCheck(&observation.CrossCheckInput{
 		Files:     input.workspaceFiles,
-		Attribute: func(p string) []string { return c.attributeSelected(wspace, p) },
+		Attribute: func(p string) []string { return attributeSelected(wspace, input.selected, p) },
 		Read:      func(p string) ([]byte, error) { return readWorkspaceFile(state, p) },
 		Evidence:  &input.evidence.result,
 	})
@@ -357,7 +385,7 @@ func (c *checker) manifestGaps(input *coverageInput) ([]observation.CoverageGap,
 	factGaps := observation.FactGaps(&input.evidence.result)
 
 	for i := range factGaps {
-		gaps = append(gaps, c.attributedGaps(wspace, projectOfPath(wspace, factGaps[i].Path), &factGaps[i])...)
+		gaps = append(gaps, attributedGaps(wspace, input.selected, projectOfPath(wspace, factGaps[i].Path), &factGaps[i])...)
 	}
 
 	return gaps, checked
@@ -366,15 +394,15 @@ func (c *checker) manifestGaps(input *coverageInput) ([]observation.CoverageGap,
 // buildScope reads the index results, runs the manifest cross-check, and computes the predicate coverage
 // of the run: the gaps (index result, cross-check, templates, facts), the scope failures, and the limits.
 // It adds the diagnostics of the gaps and of the limits to the run.
-func (c *checker) buildScope(input *coverageInput) (ScopeContext, RunCoverage) {
+func buildScope(input *coverageInput) (scopeOut, []diag.Diagnostic) {
 	wspace, state := input.wspace, input.state
 	names := state.projectNames()
 	runCov := NewRunCoverage()
 
-	projectScopes, records := c.readIndexResults(wspace, state, &runCov)
+	projectScopes, records, refs := readIndexResults(wspace, state, &runCov)
 
-	gaps := c.indexGaps(wspace, names, records)
-	manifest, checked := c.manifestGaps(input)
+	gaps, diagnostics := indexGaps(wspace, input.selected, names, records)
+	manifest, checked := manifestGaps(input)
 	gaps = append(gaps, manifest...)
 	runCov.CrossCheck = CrossCheckSummary{Environments: checked.Environments, FilesChecked: checked.FilesChecked, FilesSkipped: checked.FilesSkipped}
 
@@ -386,9 +414,9 @@ func (c *checker) buildScope(input *coverageInput) (ScopeContext, RunCoverage) {
 		gaps = append(gaps, observation.DockerfileGaps(records[projectScopes[i].Name], dockerfiles)...)
 	}
 
-	environments := make([]observation.EnvironmentScope, 0, len(c.environments.Selected))
+	environments := make([]observation.EnvironmentScope, 0, len(input.selected))
 
-	for _, id := range c.environments.Selected {
+	for _, id := range input.selected {
 		if env := environmentByID(wspace, id); env != nil {
 			scope := observation.EnvironmentScope{ID: id, Projects: hostProjects(wspace, env, names), CrossChecked: true}
 			scope.UnsupportedSources, scope.Workloads = crossCheckedOf(&checked, id)
@@ -422,7 +450,7 @@ func (c *checker) buildScope(input *coverageInput) (ScopeContext, RunCoverage) {
 	}
 
 	for _, b := range breaches {
-		c.diags = append(c.diags, b.Diagnostic())
+		diagnostics = append(diagnostics, b.Diagnostic())
 	}
 
 	scope := ScopeContext{
@@ -431,16 +459,28 @@ func (c *checker) buildScope(input *coverageInput) (ScopeContext, RunCoverage) {
 		UnsupportedFacts: len(input.evidence.result.Unsupported),
 	}
 
-	return scope, runCov
+	return scopeOut{scope: scope, runCov: runCov, indexInputs: refs}, diagnostics
 }
 
 // crossCheckedOf gives the unsupported sources and the workload documents that the manifest cross-check found in an environment.
 func crossCheckedOf(checked *observation.CrossCheckResult, environment string) (unsupported []string, workloads []observation.WorkloadDocument) {
+	return crossCheckedUnsupported(checked, environment), crossCheckedWorkloads(checked, environment)
+}
+
+func crossCheckedUnsupported(checked *observation.CrossCheckResult, environment string) []string {
+	var unsupported []string
+
 	for _, source := range checked.UnsupportedSources {
 		if source.Environment == environment {
 			unsupported = append(unsupported, source.Path)
 		}
 	}
+
+	return unsupported
+}
+
+func crossCheckedWorkloads(checked *observation.CrossCheckResult, environment string) []observation.WorkloadDocument {
+	var workloads []observation.WorkloadDocument
 
 	for i := range checked.Workloads {
 		if checked.Workloads[i].Environment == environment {
@@ -448,7 +488,7 @@ func crossCheckedOf(checked *observation.CrossCheckResult, environment string) (
 		}
 	}
 
-	return unsupported, workloads
+	return workloads
 }
 
 // dockerfilesOf gives the Dockerfiles of a project in the workspace files: their project-relative paths, and the
@@ -490,7 +530,7 @@ func underExcludedDir(rec *observation.IndexRecord, file string) bool {
 
 // attributedGaps gives a gap with its project and, for a gap in a file of declared environments, one gap for each
 // selected environment of the file. A gap that already has an environment keeps it.
-func (c *checker) attributedGaps(wspace *workspace.Workspace, project string, gap *observation.CoverageGap) []observation.CoverageGap {
+func attributedGaps(wspace *workspace.Workspace, selected []string, project string, gap *observation.CoverageGap) []observation.CoverageGap {
 	attributed := *gap
 	attributed.Project = project
 
@@ -498,7 +538,7 @@ func (c *checker) attributedGaps(wspace *workspace.Workspace, project string, ga
 		return []observation.CoverageGap{attributed}
 	}
 
-	envs := c.attributeSelected(wspace, attributed.Path)
+	envs := attributeSelected(wspace, selected, attributed.Path)
 	if len(envs) == 0 {
 		return []observation.CoverageGap{attributed}
 	}
@@ -525,31 +565,40 @@ func environmentByID(wspace *workspace.Workspace, id string) *workspace.Environm
 
 // finishCoverage adds the results of the evaluation to the coverage section and the diagnostics of the run:
 // the skip counts (CO-CON-033 for edges with a missing endpoint) and the warnings of the evaluation.
-func (c *checker) finishCoverage(runCov *RunCoverage, evaluated *EvaluateOutput) {
+func finishCoverage(runCov *RunCoverage, evaluated *EvaluateOutput) []diag.Diagnostic {
 	runCov.Skipped = evaluated.Skipped
 	runCov.SkipReasons = evaluated.Skipped.Reasons()
 
+	var diagnostics []diag.Diagnostic
+
 	if evaluated.Skipped.EndpointMissing > 0 {
-		c.diags = append(c.diags, diag.New(diag.CON033, diag.Params{paramCount: evaluated.Skipped.EndpointMissing, "reason": "endpoint missing"}))
+		diagnostics = append(diagnostics, diag.New(diag.CON033, diag.Params{paramCount: evaluated.Skipped.EndpointMissing, "reason": "endpoint missing"}))
 	}
 
-	c.diags = append(c.diags, evaluated.Diagnostics...)
+	return append(diagnostics, evaluated.Diagnostics...)
+}
+
+type projectFetch struct {
+	provider    observation.Provider
+	project     *frozenProject
+	nativeKinds []string
+	opts        observation.FetchOptions
 }
 
 // fetchProject reads the edges and the files of one project and verifies that its graph did not change.
-func fetchProject(ctx context.Context, provider observation.Provider, project *frozenProject, nativeKinds []string) (observation.EvidenceQueryResult, []string, error) {
-	part, err := provider.FetchEdges(ctx, project.ref, nativeKinds)
+func fetchProject(ctx context.Context, req *projectFetch) (observation.EvidenceQueryResult, []string, error) {
+	part, err := req.provider.FetchEdgesWithOptions(ctx, req.project.ref, req.nativeKinds, req.opts)
 	if err != nil {
-		return part, nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return part, nil, err
 	}
 
-	files, err := provider.ListFiles(ctx, project.ref)
+	files, err := req.provider.ListFiles(ctx, req.project.ref)
 	if err != nil {
-		return part, nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return part, nil, err
 	}
 
-	if err := provider.VerifyFrozen(ctx, project.ref); err != nil {
-		return part, nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+	if err := req.provider.VerifyFrozen(ctx, req.project.ref); err != nil {
+		return part, nil, err
 	}
 
 	return part, files, nil

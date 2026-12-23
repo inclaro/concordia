@@ -45,7 +45,7 @@ func (g *diagramGraphBuilder) nextID() string {
 
 // addBlock adds the diagram node of a block, its elements and its arrows.
 func (g *diagramGraphBuilder) addBlock(b *block) {
-	diagram := testutil.DiagramNode(g.nextID(), diagramFile, b.section, b.ordinal, b.kind, b.format)
+	diagram := testutil.DiagramNode(&testutil.DiagramNodeSpec{ID: g.nextID(), Path: diagramFile, Section: b.section, Ordinal: b.ordinal, Kind: b.kind, Format: b.format})
 	g.nodes = append(g.nodes, diagram)
 
 	for _, e := range b.elements {
@@ -64,12 +64,12 @@ func (g *diagramGraphBuilder) addElement(section string, diagram *testutil.FakeN
 	g.elementIdx[section+"/"+elementID] = len(g.nodes)
 
 	if labeled {
-		g.nodes = append(g.nodes, testutil.DiagramElementLabeled(g.nextID(), diagram, elementID, "node", text))
+		g.nodes = append(g.nodes, testutil.DiagramElementLabeled(&testutil.DiagramElementSpec{ID: g.nextID(), Diagram: diagram, ElementID: elementID, ElementKind: "node", Label: text}))
 
 		return
 	}
 
-	g.nodes = append(g.nodes, testutil.DiagramElementNode(g.nextID(), diagram, elementID, "node"))
+	g.nodes = append(g.nodes, testutil.DiagramElementNode(&testutil.DiagramElementSpec{ID: g.nextID(), Diagram: diagram, ElementID: elementID, ElementKind: "node"}))
 }
 
 // parseDiagramArrow reads "from>to:label"; the label is everything after the first colon.
@@ -87,7 +87,9 @@ func parseDiagramArrow(section, spec string, line int) diagramArrowSpec {
 func (g *diagramGraphBuilder) edges() []testutil.FakeEdge {
 	edges := make([]testutil.FakeEdge, 0, len(g.arrows))
 	for _, a := range g.arrows {
-		edges = append(edges, testutil.DiagramArrowEdge(&g.nodes[g.elementIdx[a.from]], &g.nodes[g.elementIdx[a.to]], a.label, "arrow", a.line))
+		edges = append(edges, testutil.DiagramArrowEdge(&testutil.DiagramEdgeSpec{
+			Tail: &g.nodes[g.elementIdx[a.from]], Head: &g.nodes[g.elementIdx[a.to]], Label: a.label, Style: "arrow", Line: a.line,
+		}))
 	}
 
 	return edges

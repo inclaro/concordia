@@ -129,22 +129,34 @@ func ControlOverrides(model *intent.ArchitectureModel) ControlOverrideMap {
 	controls := listControls(model)
 
 	for i := range controls {
-		if !controls[i].Applicable {
-			continue
-		}
-
-		for _, ruleID := range controls[i].RuleIDs {
-			cur, ok := out[ruleID]
-			if !ok {
-				cur = &ControlOverride{ControlIDs: []string{}}
-				out[ruleID] = cur
-			}
-
-			cur.merge(&controls[i])
-		}
+		mergeControlOverrides(out, &controls[i])
 	}
 
 	return out
+}
+
+func mergeControlOverrides(out ControlOverrideMap, control *ControlPlan) {
+	if !control.Applicable {
+		return
+	}
+
+	for _, ruleID := range control.RuleIDs {
+		cur, ok := out[ruleID]
+		if !ok {
+			cur = &ControlOverride{ControlIDs: []string{}}
+			out[ruleID] = cur
+		}
+
+		cur.merge(control)
+	}
+}
+
+func stricterDisposition(candidate, current UnknownDisposition) bool {
+	if candidate == "" {
+		return false
+	}
+
+	return current == "" || strictness(candidate) > strictness(current)
 }
 
 // merge adds the settings of one control: highest coverage, strictest disposition.
@@ -158,9 +170,8 @@ func (o *ControlOverride) merge(control *ControlPlan) {
 		o.MinimumCoverage = &cov
 	}
 
-	disposition := control.UnknownDisposition
-	if disposition != "" && (o.OnUnknown == "" || strictness(disposition) > strictness(o.OnUnknown)) {
-		o.OnUnknown = disposition
+	if stricterDisposition(control.UnknownDisposition, o.OnUnknown) {
+		o.OnUnknown = control.UnknownDisposition
 	}
 
 	if !slices.Contains(o.ControlIDs, control.ControlID) {
@@ -174,54 +185,76 @@ func (o *ControlOverride) merge(control *ControlPlan) {
 //   - `--control <id>` keeps only the plans of that control. An unknown control ID gives a CO-WRK-010 error.
 //   - Controls of another engine stay in Controls with Applicable false (verdict `not-applicable`).
 func ApplyControls(model *intent.ArchitectureModel, plans []RulePlan, opts ApplyControlsOptions) (ApplyControlsResult, error) {
-	known := opts.KnownRuleIDs
-	if known == nil {
-		for i := range plans {
-			known = append(known, plans[i].RuleID)
-		}
-	}
-
+	known := knownRuleIDs(plans, &opts)
 	all := listControls(model)
+	diagnostics := unknownControlRuleDiagnostics(model, all, known)
 
-	var diagnostics []diag.Diagnostic
-
-	for i := range all {
-		c := &all[i]
-
-		for _, ruleID := range c.RuleIDs {
-			if slices.Contains(known, ruleID) {
-				continue
-			}
-
-			diagnostics = append(diagnostics, diag.New(diag.POL005, diag.Params{idParam: ruleID},
-				diag.WithSource(diag.Source{URI: model.SourceURI, Pointer: c.Pointer}),
-				diag.WithSuggestion("control "+c.ControlID+" names rule '"+ruleID+"', which no policy pack declares")))
-		}
-	}
-
-	controls := all
-	kept := slices.Clone(plans)
-
-	if opts.ControlID != "" {
-		controls = nil
-
-		for i := range all {
-			if all[i].ControlID == opts.ControlID {
-				controls = append(controls, all[i])
-			}
-		}
-
-		if len(controls) == 0 {
-			return ApplyControlsResult{}, diag.Fail(diag.WRK010, diag.Detail("unknown control '"+opts.ControlID+"' for --control"))
-		}
-
-		var wanted []string
-		for i := range controls {
-			wanted = append(wanted, controls[i].RuleIDs...)
-		}
-
-		kept = slices.DeleteFunc(kept, func(p RulePlan) bool { return !slices.Contains(wanted, p.RuleID) })
+	controls, kept, err := filterControlsByID(all, plans, &opts)
+	if err != nil {
+		return ApplyControlsResult{}, err
 	}
 
 	return ApplyControlsResult{Plans: kept, Controls: nonNil(controls), Diagnostics: diagnostics}, nil
+}
+
+func knownRuleIDs(plans []RulePlan, opts *ApplyControlsOptions) []string {
+	if opts.KnownRuleIDs != nil {
+		return opts.KnownRuleIDs
+	}
+
+	known := make([]string, len(plans))
+	for i := range plans {
+		known[i] = plans[i].RuleID
+	}
+
+	return known
+}
+
+func unknownControlRuleDiagnostics(model *intent.ArchitectureModel, controls []ControlPlan, known []string) []diag.Diagnostic {
+	var diagnostics []diag.Diagnostic
+
+	for i := range controls {
+		appendControlRuleDiagnostics(&diagnostics, model, &controls[i], known)
+	}
+
+	return diagnostics
+}
+
+func appendControlRuleDiagnostics(diagnostics *[]diag.Diagnostic, model *intent.ArchitectureModel, control *ControlPlan, known []string) {
+	for _, ruleID := range control.RuleIDs {
+		if slices.Contains(known, ruleID) {
+			continue
+		}
+
+		*diagnostics = append(*diagnostics, diag.New(diag.POL005, diag.Params{idParam: ruleID},
+			diag.WithSource(diag.Source{URI: model.SourceURI, Pointer: control.Pointer}),
+			diag.WithSuggestion("control "+control.ControlID+" names rule '"+ruleID+"', which no policy pack declares")))
+	}
+}
+
+func filterControlsByID(all []ControlPlan, plans []RulePlan, opts *ApplyControlsOptions) ([]ControlPlan, []RulePlan, error) {
+	kept := slices.Clone(plans)
+	if opts.ControlID == "" {
+		return all, kept, nil
+	}
+
+	var (
+		controls []ControlPlan
+		wanted   []string
+	)
+
+	for i := range all {
+		if all[i].ControlID == opts.ControlID {
+			controls = append(controls, all[i])
+			wanted = append(wanted, all[i].RuleIDs...)
+		}
+	}
+
+	if len(controls) == 0 {
+		return nil, nil, diag.Fail(diag.WRK010, diag.Detail("unknown control '"+opts.ControlID+"' for --control"))
+	}
+
+	kept = slices.DeleteFunc(kept, func(p RulePlan) bool { return !slices.Contains(wanted, p.RuleID) })
+
+	return controls, kept, nil
 }

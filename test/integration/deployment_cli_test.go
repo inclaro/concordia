@@ -25,7 +25,7 @@ func TestExplainAnInfrastructureFindingPrintsTheTraceExcerpt(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		f := enfFind(t, doc, c.rule, c.subject, "production")
+		f := enfFindKey(t, doc, enfKey{rule: c.rule, subject: c.subject, env: "production"})
 
 		res := d.cli(t, "explain", c.rule, "--finding", f.Fingerprint)
 		if res.code != 0 {
@@ -74,6 +74,41 @@ func moveLocations(node any, path string, from, to int) {
 	}
 }
 
+func writeMovedTraceResults(t *testing.T, d *deployment) string {
+	t.Helper()
+
+	var results map[string]any
+	if err := json.Unmarshal(mustRead(t, filepath.Join(d.w.dir, "build", "concordia", "results.json")), &results); err != nil {
+		t.Fatal(err)
+	}
+
+	// The provider gives line 1 for a manifest. A trace that points to the container env makes the line of the secret show.
+	moveLocations(results["deploymentTrace"], "k8s/prod/deployment.yaml", 1, secretLine(t))
+
+	outside := filepath.Join(filepath.Dir(d.w.dir), "outside-"+strconv.Itoa(os.Getpid())+".yaml")
+	if err := os.WriteFile(outside, []byte("OUTSIDE: CONTENT-NOT-TO-BE-READ\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Remove(outside) })
+
+	outsideBase := filepath.Base(outside)
+
+	moveLocations(results["deploymentTrace"], "k8s/prod/namespace.yaml", 1, 1)
+	rewritePath(results["deploymentTrace"], "scripts/deploy.sh", "../"+outsideBase)
+
+	text, err := json.Marshal(results)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = os.WriteFile(filepath.Join(d.w.dir, "moved.json"), text, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return outsideBase
+}
+
 // Task 5.2, "source with a secret" and "source outside the workspace".
 func TestTraceSourceIsRedactedAndConfined(t *testing.T) {
 	t.Parallel()
@@ -85,34 +120,7 @@ func TestTraceSourceIsRedactedAndConfined(t *testing.T) {
 		t.Fatalf("check: exit code %d, stderr %q", res.code, res.stderr)
 	}
 
-	var results map[string]any
-	if err := json.Unmarshal(mustRead(t, filepath.Join(d.w.dir, "build", "concordia", "results.json")), &results); err != nil {
-		t.Fatal(err)
-	}
-
-	line := secretLine(t)
-
-	// The provider gives line 1 for a manifest. A trace that points to the container env makes the line of the secret show.
-	moveLocations(results["deploymentTrace"], "k8s/prod/deployment.yaml", 1, line)
-
-	outside := filepath.Join(filepath.Dir(d.w.dir), "outside-"+strconv.Itoa(os.Getpid())+".yaml")
-	if err := os.WriteFile(outside, []byte("OUTSIDE: CONTENT-NOT-TO-BE-READ\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = os.Remove(outside) })
-
-	moveLocations(results["deploymentTrace"], "k8s/prod/namespace.yaml", 1, 1)
-	rewritePath(results["deploymentTrace"], "scripts/deploy.sh", "../"+filepath.Base(outside))
-
-	text, err := json.Marshal(results)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err = os.WriteFile(filepath.Join(d.w.dir, "moved.json"), text, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	outsideBase := writeMovedTraceResults(t, d)
 
 	res := d.cli(t, "trace", "api-service", "--environment", "production", "--source", "--results", "moved.json")
 	if res.code != 0 {
@@ -129,7 +137,7 @@ func TestTraceSourceIsRedactedAndConfined(t *testing.T) {
 		t.Errorf("the output shows a file outside the workspace:\n%s", res.stdout)
 	}
 
-	requireContains(t, "trace --source", res.stdout, "at ../"+filepath.Base(outside)+":6")
+	requireContains(t, "trace --source", res.stdout, "at ../"+outsideBase+":6")
 	requireContains(t, "diagnostics", res.stderr, "CO-REP-005", "CO-REP-006")
 }
 
@@ -163,11 +171,8 @@ func fences(doc, lang string) []string {
 	return out
 }
 
-// Task 5.7: the commands and the configuration of docs/how-to/trace-a-deployment.md run on the infra fixture workspace.
-func TestTraceHowToRunsOnTheInfraWorkspace(t *testing.T) {
-	t.Parallel()
-
-	doc := string(mustRead(t, "../../docs/how-to/trace-a-deployment.md"))
+func requireHowToShowsWorkspaceConfig(t *testing.T, doc string) {
+	t.Helper()
 
 	// The configuration that the guide shows is the configuration of the workspace.
 	for name, want := range map[string]string{
@@ -181,32 +186,54 @@ func TestTraceHowToRunsOnTheInfraWorkspace(t *testing.T) {
 			t.Errorf("the how-to does not show the %s of the test workspace:\n%s", name, want)
 		}
 	}
+}
 
-	d := deploymentRun(t, &deploymentSpec{check: deploymentCheck + enfTraceShadowStaging})
+func runHowToCommandLine(t *testing.T, d *deployment, line string) bool {
+	t.Helper()
+
+	m := commandLine.FindStringSubmatch(strings.TrimSpace(line))
+	if m == nil {
+		return false
+	}
+
+	want := 0
+	if m[2] != "" {
+		want, _ = strconv.Atoi(m[2])
+	}
+
+	res := d.cli(t, strings.Fields(m[1])...)
+	if res.code != want {
+		t.Errorf("concordia %s: exit code %d, want %d; stderr %q", m[1], res.code, want, res.stderr)
+	}
+
+	return true
+}
+
+func runHowToCommands(t *testing.T, d *deployment, doc string) int {
+	t.Helper()
+
 	ran := 0
 
 	for _, block := range fences(doc, "sh") {
-		for _, line := range strings.Split(block, "\n") {
-			m := commandLine.FindStringSubmatch(strings.TrimSpace(line))
-			if m == nil {
-				continue
+		for line := range strings.SplitSeq(block, "\n") {
+			if runHowToCommandLine(t, d, line) {
+				ran++
 			}
-
-			want := 0
-			if m[2] != "" {
-				want, _ = strconv.Atoi(m[2])
-			}
-
-			res := d.cli(t, strings.Fields(m[1])...)
-			if res.code != want {
-				t.Errorf("concordia %s: exit code %d, want %d; stderr %q", m[1], res.code, want, res.stderr)
-			}
-
-			ran++
 		}
 	}
 
-	if ran < 7 {
+	return ran
+}
+
+// Task 5.7: the commands and the configuration of docs/how-to/trace-a-deployment.md run on the infra fixture workspace.
+func TestTraceHowToRunsOnTheInfraWorkspace(t *testing.T) {
+	t.Parallel()
+
+	doc := string(mustRead(t, "../../docs/how-to/trace-a-deployment.md"))
+	requireHowToShowsWorkspaceConfig(t, doc)
+
+	d := deploymentRun(t, &deploymentSpec{check: deploymentCheck + enfTraceShadowStaging})
+	if ran := runHowToCommands(t, d, doc); ran < 7 {
 		t.Errorf("the how-to has %d commands, want at least 7", ran)
 	}
 

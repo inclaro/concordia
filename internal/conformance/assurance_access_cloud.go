@@ -254,8 +254,10 @@ func (a *accessAsk) cloud(pairs [][2]string) []ExternalOutcome {
 
 	plans := a.environmentPlans()
 	if !slices.ContainsFunc(plans, func(p *evidence.Plan) bool { return p.Plan != nil }) {
-		return a.unknownAll(pairs, unknownCause{ReasonRenderedEvidenceMissing,
-			fmt.Sprintf("environment %s has no usable plan (assurance.plans)", scope.environment)})
+		return a.unknownAll(pairs, unknownCause{
+			ReasonRenderedEvidenceMissing,
+			fmt.Sprintf("environment %s has no usable plan (assurance.plans)", scope.environment),
+		})
 	}
 
 	ask := *a

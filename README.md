@@ -104,7 +104,7 @@ Use conventional commits so `svu` can determine semantic versions. Inspect the c
 
 Publishing is triggered only by `v*` tags. Releases need no repository secrets. GoReleaser signs the checksum file keyless with the GitHub OIDC identity of the workflow (Sigstore). It publishes a draft. The workflow verifies the signature and then makes the release public. `CODECOV_TOKEN` is optional. Only the scheduled CALM parity workflow uses `CALM_PARITY_TOKEN` (see CONTRIBUTING.md).
 
-`mise run snapshot` builds unsigned artifacts. To verify a release, see [install](docs/how-to/install.md#method-3-release-archive).
+`mise run snapshot` builds unsigned artifacts. The installers require cosign and verify releases with the workflow's keyless Sigstore signature. Without cosign, checksum-only installation requires `--allow-unverified` (`-AllowUnverified` in PowerShell). To verify a release, see [install](docs/how-to/install.md#method-3-release-archive).
 
 ## License
 

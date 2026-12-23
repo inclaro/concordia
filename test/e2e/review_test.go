@@ -157,7 +157,7 @@ func TestReviewA23BindingDeleted(t *testing.T) {
 	r.check(0).assessment(t, "ASM-EDGE").want(t, "current")
 
 	// The variant of the fixture without the binding that attributes the api workloads to the api-service.
-	r.write("bindings/concordia.bindings.yaml", fixtureFiles(t, filepath.Join(reviewFixtureDir, "variants", "removed-binding"))["bindings/concordia.bindings.yaml"])
+	r.write("bindings/concordia.bindings.yaml", fixtureFiles(t, os.DirFS(filepath.Join(reviewFixtureDir, "variants", "removed-binding")))["bindings/concordia.bindings.yaml"])
 	r.commit("chore: delete the binding of the api workloads")
 
 	doc := r.check(1)
@@ -240,7 +240,7 @@ func TestReviewA21A26WorkloadIdentityChange(t *testing.T) {
 	r.check(0).assessment(t, "ASM-EDGE").want(t, "current")
 
 	r.write("k8s/prod/serviceaccount-v2.yaml", "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: api-sa-v2\n  namespace: payments\n")
-	r.editFile("k8s/prod/deployment.yaml", "serviceAccountName: api-sa", "serviceAccountName: api-sa-v2")
+	r.editFile(fileEdit{rel: "k8s/prod/deployment.yaml", from: "serviceAccountName: api-sa", to: "serviceAccountName: api-sa-v2"})
 	r.commit("feat: a new service account for the API")
 
 	doc := r.check(1)
@@ -261,7 +261,7 @@ func TestReviewA26ExpiredApproval(t *testing.T) {
 	r.check(0).assessment(t, "ASM-EXPIRING").want(t, "current")
 
 	// No file changes between the two runs: only the clock moves.
-	doc := r.checkWith(1, rvEnv("CONCORDIA_NOW=2026-11-15T00:00:00Z"))
+	doc := r.checkWith(rvCheckOpts{wantCode: 1, env: rvEnv("CONCORDIA_NOW=2026-11-15T00:00:00Z")})
 	doc.assessment(t, "ASM-EXPIRING").want(t, "expired", "expired")
 
 	if !anyContains(doc.assessment(t, "ASM-EXPIRING").Details, "expired at 2026-11-11T00:00:00Z") {
@@ -282,7 +282,7 @@ func TestReviewA26RevokedApproval(t *testing.T) {
 	record := rvRevokeOnCandidate(t, r)
 
 	// Only on the candidate the revocation is not applied (protected-review); on the anchor the approval is revoked.
-	r.toAnchor("docs: revoke ASM-EDGE-v1-1", map[string]string{rvEdgeRevoke: record})
+	r.toAnchor(anchorCommit{message: "docs: revoke ASM-EDGE-v1-1", files: map[string]string{rvEdgeRevoke: record}})
 
 	doc := r.check(1)
 	a := doc.assessment(t, "ASM-EDGE")
@@ -319,7 +319,7 @@ func TestReviewA27SelectorSupportLostAfterApproval(t *testing.T) {
 	t.Parallel()
 
 	r := newRvRepo(t, rvTerraform("terraform-approved"))
-	r.toAnchor("docs: approve ASM-TERRAFORM v1", map[string]string{rvTerraformRecord: rvTerraformApproval(t, "")})
+	r.toAnchor(anchorCommit{message: "docs: approve ASM-TERRAFORM v1", files: map[string]string{rvTerraformRecord: rvTerraformApproval(t, "")}})
 
 	// The approved dependency uses a selector that the current profile does not map: unknown, never an apparent pass,
 	// and a mandatory gate exits 4.
@@ -355,7 +355,7 @@ func TestReviewA28DigestContractChanged(t *testing.T) {
 		t.Fatal("the record has no contract version")
 	}
 
-	r.toAnchor("docs: approve ASM-EDGE v1 under an earlier digest contract", map[string]string{rvProductionEdge: older})
+	r.toAnchor(anchorCommit{message: "docs: approve ASM-EDGE v1 under an earlier digest contract", files: map[string]string{rvProductionEdge: older}})
 
 	doc := r.check(1)
 	a := doc.assessment(t, "ASM-EDGE")
@@ -384,13 +384,13 @@ func TestReviewA30TraversalLimit(t *testing.T) {
 	// An unchanged subject has no traversal: the approval is current whatever the limit.
 	r.check(0).assessment(t, "ASM-ROUTE").want(t, "current")
 
-	r.editFile("k8s/prod/ingress.yaml", "          - path: /\n", "          - path: /v2\n")
+	r.editFile(fileEdit{rel: "k8s/prod/ingress.yaml", from: "          - path: /\n", to: "          - path: /v2\n"})
 	r.commit("feat: change the public route")
 
 	rvRequireLimitExceeded(t, r.check(4))
 
 	// The limit is raised above the closure: the analysis completes and the currency is the real comparison.
-	r.editFile("concordia.yaml", "maxVisited: 1 }", "maxVisited: 1000 }")
+	r.editFile(fileEdit{rel: "concordia.yaml", from: "maxVisited: 1 }", to: "maxVisited: 1000 }"})
 	r.commit("chore: raise the traversal limit")
 
 	doc := r.check(1)
@@ -406,7 +406,7 @@ func TestReviewA31CandidateEditsItsAuthority(t *testing.T) {
 	r.check(0).assessment(t, "ASM-EDGE").want(t, "current")
 
 	// The candidate lists its own reviewer: the authority is a relaxation, and it is read from the anchor.
-	r.editFile("concordia.yaml", "reviewers: ["+rvReviewer+"]", "reviewers: [mallory@example.com]")
+	r.editFile(fileEdit{rel: "concordia.yaml", from: "reviewers: [" + rvReviewer + "]", to: "reviewers: [mallory@example.com]"})
 	r.commit("chore: the candidate lists its own reviewer")
 
 	doc := r.check(1)
@@ -423,7 +423,7 @@ func TestReviewA31CandidateLowersEnforcement(t *testing.T) {
 
 	r := newRvRepo(t, rvEdge("advisory"))
 
-	r.editFile("concordia.yaml", "{family: assessment-currency, mode: mandatory}", "{family: assessment-currency, mode: advisory}")
+	r.editFile(fileEdit{rel: "concordia.yaml", from: "{family: assessment-currency, mode: mandatory}", to: "{family: assessment-currency, mode: advisory}"})
 	r.commit("chore: review rules become advisory")
 
 	// The governance rule is mandatory at the anchor: the candidate does not lower it for itself.

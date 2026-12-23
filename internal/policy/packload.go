@@ -370,7 +370,7 @@ func overrideCoverageFiles(over *workspace.RuleEvidenceOverride) *float64 {
 func LoadWorkspaceFiles(wsp *workspace.Workspace) (files []PolicyFile, problems []diag.Diagnostic, err error) {
 	expanded, err := binding.ExpandFileGlobs(wsp.Root, wsp.Policies.Files)
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // already has context.
+		return nil, nil, err
 	}
 
 	pinned := map[string]bool{}

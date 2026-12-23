@@ -59,8 +59,12 @@ func TestRenderCapsListsAndShowsSource(t *testing.T) {
 	out.Reset()
 
 	found, err := deployment.Render(&out, trace, "orders-service", deployment.RenderOptions{Environments: []string{"staging"}})
-	if err != nil || found || out.Len() != 0 {
-		t.Errorf("found = %v err = %v out = %q", found, err, out.String())
+	if err != nil {
+		t.Fatalf("render staging: %v", err)
+	}
+
+	if found || out.Len() != 0 {
+		t.Errorf("found = %v out = %q", found, out.String())
 	}
 }
 

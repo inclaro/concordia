@@ -28,6 +28,32 @@ func hasCode(run *conformance.Run, code string) bool {
 	return slices.ContainsFunc(run.Diagnostics, func(d diag.Diagnostic) bool { return d.Code == code })
 }
 
+func assertReducedRule(t *testing.T, r *conformance.RuleResult) {
+	t.Helper()
+
+	if r.ChangedScope != "reduced" || r.FindingCount != 1 {
+		t.Errorf("rule %+v", r)
+	}
+
+	if r.Verdict != conformance.VerdictViolation {
+		t.Errorf("rule %+v", r)
+	}
+}
+
+func assertChangedMeta(t *testing.T, changed *conformance.RunChanged) {
+	t.Helper()
+
+	if changed == nil || changed.Ref != "HEAD" {
+		t.Errorf("changed %+v", changed)
+
+		return
+	}
+
+	if !slices.Equal(changed.Files, []string{refundFile}) {
+		t.Errorf("changed %+v", changed)
+	}
+}
+
 func TestRunCheckChangedReducesEdgeFindings(t *testing.T) {
 	t.Parallel()
 
@@ -40,14 +66,8 @@ func TestRunCheckChangedReducesEdgeFindings(t *testing.T) {
 		t.Fatalf("findings %+v", run.Findings)
 	}
 
-	r := run.Rules[0]
-	if r.ChangedScope != "reduced" || r.FindingCount != 1 || r.Verdict != conformance.VerdictViolation {
-		t.Errorf("rule %+v", r)
-	}
-
-	if run.Run.Changed == nil || run.Run.Changed.Ref != "HEAD" || !slices.Equal(run.Run.Changed.Files, []string{refundFile}) {
-		t.Errorf("changed %+v", run.Run.Changed)
-	}
+	assertReducedRule(t, &run.Rules[0])
+	assertChangedMeta(t, run.Run.Changed)
 }
 
 func TestRunCheckChangedEmptyScopePasses(t *testing.T) {

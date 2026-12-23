@@ -62,7 +62,7 @@ func TestAssuranceA34VerifiedProvenanceAndDeploymentDigestAgree(t *testing.T) {
 
 		// The provenance: the persisted statement of the lineage is in the bundle with the digest as its subject.
 		dir, paths := r.bundleFiles()
-		requireStatementInBundle(t, dir, paths, digest, "sha256:"+asrHexA)
+		requireStatementInBundle(t, dir, paths, bundleStatementWant{digest: digest, subject: "sha256:" + asrHexA})
 	})
 
 	t.Run("deployed digest differs from the observed digest", func(t *testing.T) {

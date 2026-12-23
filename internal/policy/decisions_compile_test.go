@@ -17,22 +17,17 @@ func TestDecisionsRuleCompilesToTheGovernanceFamily(t *testing.T) {
 	res := compileOne(t, pack(rule(decisionsRuleBody, "GOV-X-001")))
 	wantCodes(t, &res)
 
-	if len(res.Plans) != 1 {
-		t.Fatalf("plans = %+v", res.Plans)
+	plan := requireSinglePlan(t, &res)
+	if plan.Predicate.Family != policy.FamilyDecisionGovernance || plan.Predicate.Decisions != "presence" {
+		t.Errorf("predicate = %+v", plan.Predicate)
 	}
 
-	plan := res.Plans[0]
-	if plan.Predicate.Family != policy.FamilyDecisionGovernance || plan.Predicate.Decisions != "presence" || plan.Family != "decision-governance" {
-		t.Errorf("predicate = %+v, family = %q", plan.Predicate, plan.Family)
+	if plan.Family != "decision-governance" {
+		t.Errorf("family = %q, want decision-governance", plan.Family)
 	}
 
-	if plan.Predicate.Family.EdgeFindings() {
-		t.Error("the decision-governance family has edge findings")
-	}
-
-	if len(plan.Subjects) != 0 || len(plan.Targets) != 0 || len(plan.Traversal.EdgeKinds) != 0 {
-		t.Errorf("subjects = %v, targets = %v, traversal = %+v", plan.Subjects, plan.Targets, plan.Traversal)
-	}
+	assertNoEdgeFindings(t, &plan)
+	assertEmptyScope(t, &plan)
 }
 
 func TestDecisionsRuleAcceptsEveryGovernanceObligation(t *testing.T) {

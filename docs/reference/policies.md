@@ -1,6 +1,6 @@
 # Policies reference
 
-A policy pack is a YAML file that holds rules. Concordia compiles each rule against the architecture and evaluates it on the graph. This page describes the `PolicyPack` format, the five predicates, selectors and their dimensions, typed rules (the `obligation` block), the `evidence` block, precedence, edge-kind tokens, and confidence levels.
+A policy pack is a YAML file that holds rules. Concordia compiles each rule against the architecture and evaluates it on the graph. This page describes the `PolicyPack` format, the fourteen predicates, selectors and their dimensions, typed rules (the `obligation` block), the `evidence` block, precedence, edge-kind tokens, and confidence levels.
 
 For a task-oriented guide, see [Write policies](../how-to/write-policies.md). For the meaning of the verdicts, see [Results reference](results.md).
 
@@ -280,6 +280,8 @@ An observed edge between two subjects is reported when the architecture declares
 | `require.edges` | list of edge tokens, required, at least 1 | Edge kinds that count. |
 | `require.collapseBy` | `architectureBinding` | Code entities are collapsed to their bound CALM nodes before cycles are searched. |
 
+To cap the number of cycles as a single counted budget (for example allowing up to *N* existing cycles while blocking an increase above *N*), use [`budget`](#budget) with `measure: cycles` instead of `require.graphProperty: acyclic`.
+
 ### `denyPath`
 
 | Field | Type | Description |
@@ -509,6 +511,8 @@ Enable the pack with `policies.packs: [{use: builtin:review-currency}]`. The pac
 | `minimumResolution` | `exact`, `explicitly-bound`, `inferred`, `ambiguous`, `unresolved` | Only in a typed rule. The weakest resolution of a fact that counts. Default `explicitly-bound`. |
 | `completeness` | `any`, `partial`, `complete` | Only in a typed rule. The coverage of the predicate that an absence needs, and that a pass needs when `passCompleteness` is not set. Default `complete`. |
 | `passCompleteness` | `any`, `partial`, `complete` | Only in a typed rule. The coverage of the predicate that a pass needs, while `completeness` stays what an absence needs. Default: the value of `completeness`. See [pass and absence](#pass-and-absence-completeness-and-passcompleteness). |
+
+A higher `minimumConfidence` needs evidence that is more certain. A violation with less confidence is reported as `unknown`. Governance compares a higher value as stricter.
 
 Effective values come from the first source that sets them. Defaults: `minimumConfidence: syntactic`, `minimumCoverage: 0.95`, `onUnknown: fail`. A workspace [rule override](workspace.md) can set `edgeKinds`, `coverage.bytes` and `coverage.supportedLanguages`; its value replaces the value of the rule.
 

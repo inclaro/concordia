@@ -22,7 +22,11 @@ func pkExpectCorePresetLock(t *testing.T, dir string) {
 	want := workspace.LockPack{ID: core.ID, Version: core.Version, Source: "builtin:core", SHA256: pkSum(string(text))}
 
 	lock, found, err := workspace.ReadLock(workspace.LockPathFor(dir))
-	if err != nil || !found || len(lock.Packs) != 1 {
+	if err != nil || !found {
+		t.Fatalf("lock %+v found %v err %v", lock, found, err)
+	}
+
+	if len(lock.Packs) != 1 {
 		t.Fatalf("lock %+v found %v err %v", lock, found, err)
 	}
 

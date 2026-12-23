@@ -114,9 +114,19 @@ The command does not run `codebase-memory-mcp install`. It does not configure th
 
 Set `CONCORDIA_CBM_DOWNLOAD_URL` to an https directory that holds the archives, for a mirror. The archive is still checked against the pinned digests.
 
+## cbm align
+
+Inspects the active `codebase-memory-mcp` daemon (if one is already running for the current OS user) and the executable resolved on `PATH`, comparing both against the pinned CBM build. Locally, when `observation.executable` is not set and `CI` is unset, Concordia automatically reuses a compatible running CBM daemon so it shares the graph index with your AI coding agents instead of colliding on the user daemon socket (`CO-OBS-001`).
+
+```text
+concordia cbm align
+```
+
+Use `concordia cbm align` to confirm which CBM binary is active, whether it matches the pin or runs via live capability probing (`>=0.12.1 <0.14.0`), and how to align your agent MCP config if needed. CBM `0.14.x` and newer pre-1.0 builds are reported as `degraded` and are not probed.
+
 ## model validate
 
-Validates a CALM 1.2 or 1.3 architecture document with its patterns, decorators, and Concordia extensions; or CALM patterns alone; or a CALM timeline. It gives the results of `calm validate` of the CALM CLI: the same modes and the same rules, and each such diagnostic names its CALM CLI rule in `rule`. See [architecture](architecture.md).
+Validates a CALM 1.2, 1.3, or 1.4 architecture document with its patterns, decorators, and Concordia extensions; or CALM patterns alone; or a CALM timeline. It gives the results of `calm validate` of the CALM CLI: the same modes and the same rules, and each such diagnostic names its CALM CLI rule in `rule`. See [architecture](architecture.md).
 
 ```text
 concordia model validate [--architecture <path>] [--pattern <path>]... [--decorator <path>]... [--strict]
@@ -223,6 +233,8 @@ concordia check [options]
 | `--evidence-dir` | dir | none | Write one evidence file for each finding. |
 | `--rollout-report` | path (`--rollout-report=<path>`) | `build/concordia/rollout-report.json` | Write the [rollout report](#rollout-report) as canonical JSON and print a text summary on stderr. Without a value, the default path. A path must be given as `--rollout-report=<path>`. The path is relative to the working directory. The flag changes no result and no exit code. |
 | `--incremental` | none | off | Reuse the review evaluation of an earlier run from the derived cache `.concordia/cache/impact/`, and write it. The result equals the result of a full evaluation; see [incremental evaluation](../explanation/review-currency.md#incremental-evaluation). A damaged cache or a cache of another key is not used: Concordia evaluates in full and reports the note `CO-ASM-010`. Without the flag, `check` reads and writes nothing in the cache directory. |
+| `--auto-index` | flag | off (or `CONCORDIA_AUTO_INDEX=1` locally) | When a local run hits a stale graph (`CO-OBS-008`), automatically run `concordia index` and retry the check once. Disabled in CI (`CI=true`) to preserve frozen-index reproducibility. |
+| `--scope-files` | path list | none | Restrict rule compilation and changed-file reduction to rules whose bound CALM nodes touch these repository-relative file paths (repeatable or comma-separated). |
 
 `--format` accepts `pretty` (default), `json`, `junit`, and `sarif`. Any other value gives `CO-WRK-010`.
 
@@ -697,7 +709,7 @@ Exit codes: 0; 2; 5 when a renderer that a source uses is missing (`CO-PRV-003`)
 Compares the architecture, bindings, observed state, and findings of two states.
 
 ```text
-concordia diff [--from <side>] [--to <side>] [--kind <kind>]
+concordia diff [--from <side>] [--to <side>] [--kind <kind>] [--witnesses]
 ```
 
 | Option | Value | Default | Description |
@@ -705,6 +717,7 @@ concordia diff [--from <side>] [--to <side>] [--kind <kind>]
 | `--from` | `worktree`, git ref, results file, or bundle (`.tar.gz`) | `HEAD` | Left side. |
 | `--to` | `worktree`, git ref, results file, or bundle (`.tar.gz`) | `worktree` | Right side. |
 | `--kind` | `intent`, `observed`, `bindings`, `findings`, `all` | `all` | What to compare. With `all`, kinds that one side cannot give are listed as skipped. An explicit kind that is not available gives `CO-WRK-010`. |
+| `--witnesses` | flag | off | Emit deterministic behavioral witnesses for newly reachable CALM pairs, newly opened/reintroduced findings, and weakened governance controls/config. |
 
 `--format` accepts `pretty` (default) and `json`. Any other value gives `CO-WRK-010`. The `findings` kind includes the coverage and waiver sections.
 
@@ -779,6 +792,114 @@ concordia watch [--rules changed|all] [--debounce <ms>] [--render]
 
 Exit codes: 130 when interrupted; 2 when the workspace is not valid.
 
+## context
+
+Prints a compact Architecture Card for one or more repository-relative files, directories, or CALM node IDs. Runs offline without requiring a CBM index.
+
+```text
+concordia context [--format pretty|json] <path-or-node>...
+```
+
+The Architecture Card summarizes bound CALM nodes, allowed outbound relationships, governing policy constraints, public API boundaries, governing ADRs, watched assessments, and protected governance paths.
+
+## mcp
+
+Starts Concordia's stdio JSON-RPC 2.0 Model Context Protocol (MCP) server for AI coding agents.
+
+```text
+concordia mcp
+```
+
+Exposed tools: `get_architecture_card`, `check_changed`, `explain_finding`, and `list_protected_paths`.
+
+## hook
+
+Executable runtime hooks for AI coding agent harnesses (`PreToolUse` and `PostToolUse`).
+
+```text
+concordia hook pre-edit [--file <path>...]
+concordia hook post-edit [--file <path>...] [--block]
+```
+
+- `pre-edit` reads `--file` or a stdin JSON hook payload and exits `2` (`PERM-PATH-001`) if any target path is a protected governance file, unless `CONCORDIA_ARCHITECT_MODE=1` is set.
+- `post-edit` runs a fast scoped check on edited non-protected source files, failing open on adapter errors or `unknown` verdicts and reporting active architectural violations with remediation guidance (exiting `2` only when `--block` is set).
+
+## skills
+
+Lists and installs the user-facing AI agent skills embedded in Concordia (also shipped at repo root `skills/<name>/SKILL.md` for `skills.sh` and marketplace installation).
+
+```text
+concordia skills list [--format pretty|json]
+concordia skills install --agent claude|cursor|codex|antigravity|generic [--scope project|user] [--dir <dir>] [--skill <name>...] [--mcp] [--hooks] [--dry-run]
+```
+
+With `--mcp` and `--hooks`, Concordia merges `concordia mcp` and `pre-edit`/`post-edit` hook entries into the agent's JSON configuration without overwriting existing entries.
+
+## summarize
+
+Compresses observed code/infrastructure facts and recent Git co-change history into 10–25 risk-ranked architectural strata (dependency cycles, API-boundary bypasses, secret/storage accessors, ArchLint co-change outliers, and cross-module edges).
+
+```text
+concordia summarize [--format pretty|json] [--git-commits 200] [--max-strata 25]
+```
+
+## calibrate
+
+Active oracle specification synthesis: generates Predict-Then-Reveal multiple-choice calibration plans (`--plan`) and deterministically compiles architect answers (`--apply`) into a `PolicyPack` and canonical `ScenarioAttestation`.
+
+```text
+concordia calibrate --plan [--from-summary <summary.json>] [--max-questions 10] [--format pretty|json]
+concordia calibrate --plan-file <plan.json> --apply <answers.json> [--ratified-by <id>] [--policy-out <path>] [--attestation-out <path>]
+```
+
+## policy prove
+
+Clones an in-memory graph (never modifying repository files), injects targeted synthetic breach mutants against each compiled policy rule, and emits a deterministic Guardrail Proof Card classifying every rule as `proven`, `weak`, or `unverifiable`.
+
+```text
+concordia policy prove [--rule <id>...] [--format pretty|json]
+```
+
+## ratify
+
+Records an explicit `human-ratified` YAML decision artifact under `.concordia/ratifications/<witness-id>.yaml` for a semantic behavioral or governance witness produced by `concordia diff --witnesses`.
+
+```text
+concordia ratify --witness <id> [--kind attestation|architecture|waiver] [--from <ref>] [--to <ref>] [--by <actor>] [--reason <text>] [--output <path>] [--format pretty|json]
+```
+
+## stats
+
+Aggregates per-rule active, baselined, waived, expired-waiver, and unknown counts across historical results files (`.concordia/runs/` or `--results`) and flags rules whose effective false-positive rate `(baselined + waived) / totalFindings` exceeds `--fp-threshold` (default `0.10`).
+
+```text
+concordia stats [--history <dir>] [--results <file>...] [--fp-threshold 0.10] [--format pretty|json]
+```
+
+## export site
+
+Generates a zero-server, CI-publishable static HTML/CSS/JS architecture audit portal (default `build/concordia/site/`) embedding `results.json`, `stats.json`, `witnesses.json`, and `proof-card.json` with real coverage ratios and client-side search.
+
+```text
+concordia export site [--results <path>] [--witnesses <path>] [--proof-card <path>] [--stats <path>] [--dir <out-dir>] [--title <text>] [--format pretty|json]
+```
+
+## ui
+
+Serves the static architecture audit portal on `localhost` (`127.0.0.1:8787` by default) for teams that inspect results locally without CI publishing. Rebuilds the static site automatically when missing or when `--build` is set.
+
+```text
+concordia ui [--site <dir>] [--addr 127.0.0.1:8787] [--results <path>] [--build]
+```
+
+## receipt apply
+
+Parses a forge pull-request slash command (`/concordia approve|ratify|attest <id> [reason]`) and writes a structured `human-ratified` decision receipt YAML under `.concordia/receipts/` ready for keyless OIDC Cosign signing (see `docs/examples/workflows/concordia-decision-receipt.yml`).
+
+```text
+concordia receipt apply --comment <text> --actor <user> [--pr <number>] [--commit <sha>] [--output-dir <dir>] [--format pretty|json]
+```
+
 ## clean
 
 Removes caches, generated files, or the CBM project.
@@ -825,7 +946,10 @@ The exit code of `check` is computed in this order: 7 if any rule has the verdic
 | `HELM`, `KUSTOMIZE` | Path to the Helm or Kustomize executable that renders an `assurance.rendering` source. Without it, the tool is searched on the `PATH`. The render needs a pin in the lock (`lock update`). |
 | `COSIGN` | Path to the cosign executable that verifies statements and signatures. Without it, cosign is searched on the `PATH`. |
 | `NO_COLOR` | Turns off color. |
-| `CI` | When set, `baseline update --accept` is refused (`CO-EXC-008`). |
+| `CI` | When set, `baseline update --accept` is refused (`CO-EXC-008`), `--auto-index` is disabled, and local CBM daemon auto-reuse is disabled. |
+| `CONCORDIA_AUTO_INDEX` | When `1` locally (with `CI` unset), `concordia check` automatically re-indexes once on `CO-OBS-008`. |
+| `CONCORDIA_ARCHITECT_MODE` | When `1`, `concordia hook pre-edit` permits edits to protected governance paths. |
+| `CONCORDIA_HOOK_SKIP` | When `1`, `concordia hook pre-edit` and `post-edit` exit `0` without evaluating. |
 
 ## Related
 

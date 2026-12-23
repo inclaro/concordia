@@ -7,6 +7,7 @@
 *.test
 *.out
 !test/golden/**/*.out
+/record-cbm
 
 # Go workspaces
 go.work
@@ -16,6 +17,16 @@ go.work.sum
 .env
 dist/
 build/
+
+# The assurance oracles ship these authored inputs in their stage build contexts.
+!/bench/datasets/concordia-bench/nushell-quality/solution/workspace/build/
+!/bench/datasets/concordia-bench/strimzi-assurance/solution/workspace/build/
+/bench/datasets/concordia-bench/*/solution/workspace/build/**
+!/bench/datasets/concordia-bench/nushell-quality/solution/workspace/build/results/
+!/bench/datasets/concordia-bench/strimzi-assurance/solution/workspace/build/results/
+!/bench/datasets/concordia-bench/nushell-quality/solution/workspace/build/results/unit-tests.json
+!/bench/datasets/concordia-bench/strimzi-assurance/solution/workspace/build/results/operator-unit-tests.json
+
 .tmp/
 /.bin/
 mise.local.toml

@@ -1,7 +1,6 @@
 package workspace_test
 
 import (
-	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -57,17 +56,6 @@ func writeWorkspace(t *testing.T, yaml string) string {
 	return filepath.Join(dir, workspaceFile)
 }
 
-func failure(t *testing.T, err error) *diag.Error {
-	t.Helper()
-
-	var de *diag.Error
-	if !errors.As(err, &de) {
-		t.Fatalf("expected a *diag.Error, got %v", err)
-	}
-
-	return de
-}
-
 func TestLoadAppliesDefaults(t *testing.T) {
 	t.Parallel()
 
@@ -92,30 +80,6 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	expectEqual(t, "architecture source", w.Architecture.Source, "architecture/a.calm.json")
 	expectEqual(t, "architecture patterns", len(w.Architecture.Patterns), 0)
 	expectDefaultedFiles(t, w)
-}
-
-// expectObservationDefaults checks the observation defaults that the base workspace leaves to the loader.
-func expectObservationDefaults(t *testing.T, o *workspace.Observation) {
-	t.Helper()
-
-	expectEqual(t, "index mode", o.IndexMode, workspace.IndexModeFast)
-	expectEqual(t, "executable", o.Executable, "codebase-memory-mcp")
-	expectEqual(t, "retries", o.Retries, 1)
-	expectEqual(t, "timeout seconds", o.TimeoutSeconds, 300)
-	expectEqual(t, "index timeout seconds", o.IndexTimeoutSeconds, 1800)
-	expectEqual(t, "provider", o.Provider, "codebase-memory-mcp")
-}
-
-// expectDefaultedFiles checks the default file locations of bindings, policies, exceptions and projection.
-func expectDefaultedFiles(t *testing.T, w *workspace.Workspace) {
-	t.Helper()
-
-	expectEqual(t, "bindings file", w.Bindings.Files[0], "bindings/concordia.bindings.yaml")
-	expectEqual(t, "policies file", w.Policies.Files[0], "policies/**/*.policy.yaml")
-	expectEqual(t, "exceptions baseline", w.Exceptions.Baseline, "exceptions/concordia.baseline.json")
-	expectEqual(t, "exceptions waivers", w.Exceptions.Waivers, "exceptions/waivers.yaml")
-	expectEqual(t, "projection output", w.Projection.Output, "build/concordia/structurizr")
-	expectEqual(t, "projection provider", w.Projection.Provider, "structurizr")
 }
 
 func TestLoadDefaultCheckValues(t *testing.T) {
@@ -219,6 +183,65 @@ func TestLoadDuplicateProjectNameGivesWRK002(t *testing.T) {
 
 	expectEqual(t, "code", de.Diagnostic.Code, codeWRK002)
 	expectContains(t, "message", de.Diagnostic.Message, "appears two times")
+}
+
+func TestLoadDuplicateProfileProjectsGivesWRK002(t *testing.T) {
+	t.Parallel()
+
+	text := "observation:\n  projects:\n    - name: a\nprofiles:\n  ci:\n    observation:\n      projects:\n        - name: a\n        - name: a\n"
+	_, err := workspace.Load(writeWorkspace(t, text), "ci")
+	de := failure(t, err)
+	expectInvalidInputCode(t, de, codeWRK002)
+	expectContains(t, "message", de.Diagnostic.Message, "appears two times")
+}
+
+func TestLoadSchemaCodeUsesAssurancePathSegments(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		text string
+		code string
+	}{
+		{
+			name: "profile named assurance",
+			text: "profiles:\n  assurance:\n    observation:\n      projects: invalid\n",
+			code: codeWRK002,
+		},
+		{
+			name: "root assurance",
+			text: "assurance:\n  x: invalid\n",
+			code: "CO-PRV-001",
+		},
+		{
+			name: "escaped slash in profile name",
+			text: "profiles:\n  a/assurance:\n    observation:\n      projects: invalid\n",
+			code: codeWRK002,
+		},
+		{
+			name: "escaped tilde and slash in profile name",
+			text: "profiles:\n  a~1/assurance:\n    observation:\n      projects: invalid\n",
+			code: codeWRK002,
+		},
+		{
+			name: "assurance inside escaped profile",
+			text: "profiles:\n  a~/b:\n    assurance:\n      x: invalid\n",
+			code: "CO-PRV-001",
+		},
+		{
+			name: "assurance prefix is not assurance",
+			text: "profiles:\n  ci:\n    assuranceOther: invalid\n",
+			code: codeWRK002,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			text := "observation:\n  projects:\n    - name: a\n" + tt.text
+			expectInvalidInputCode(t, loadFailure(t, text), tt.code)
+		})
+	}
 }
 
 func TestLoadYAMLSyntaxErrorGivesWRK002WithLine(t *testing.T) {
@@ -367,11 +390,18 @@ func TestLoadNamesTheViewOfAMissingKey(t *testing.T) {
 	}
 }
 
+func isMissingOwnerCause(c *diag.Diagnostic) bool {
+	if c.Code != diag.DGM001 {
+		return false
+	}
+
+	return strings.Contains(c.Message, "payments-container") && strings.Contains(c.Message, "owner")
+}
+
 // hasViewOfMissingOwner is true when a CO-DGM-001 cause names the payments-container view and the owner key.
 func hasViewOfMissingOwner(causes []diag.Diagnostic) bool {
 	for i := range causes {
-		c := &causes[i]
-		if c.Code == diag.DGM001 && strings.Contains(c.Message, "payments-container") && strings.Contains(c.Message, "owner") {
+		if isMissingOwnerCause(&causes[i]) {
 			return true
 		}
 	}

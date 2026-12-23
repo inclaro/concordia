@@ -68,7 +68,9 @@ func statements(t *testing.T, specs []stmtSpec) []provenance.Statement {
 			spec.verification = verified("ci-build")
 		}
 
-		out = append(out, slsa(t, spec.path, spec.digest, spec.builder, spec.source, spec.verification))
+		out = append(out, slsa(t, &slsaSpec{
+			path: spec.path, subject: spec.digest, builder: spec.builder, sourceURI: spec.source, verification: spec.verification,
+		}))
 	}
 
 	return out
@@ -265,7 +267,7 @@ func TestLineagePassNamesTheEvidence(t *testing.T) {
 
 	contract := provenance.NewTrustContract(config())
 	occ := occurrence(t, "registry.example/shop@"+digestA)
-	stmt := slsa(t, "build/attestations/shop.json", digestA, goodBuilder, goodSourceURI, verified("ci-build"))
+	stmt := slsa(t, &slsaSpec{path: "build/attestations/shop.json", subject: digestA, builder: goodBuilder, sourceURI: goodSourceURI, verification: verified("ci-build")})
 
 	got := provenance.Lineage(&occ, []provenance.Statement{stmt}, &contract)
 
@@ -291,7 +293,7 @@ func TestLineageViolationHasTheBuilderAsEvidence(t *testing.T) {
 	occ := occurrence(t, "registry.example/shop@"+digestA)
 	evil := "https://ci.example/evil/build.yml@refs/heads/main"
 
-	got := provenance.Lineage(&occ, []provenance.Statement{slsa(t, "x.json", digestA, evil, goodSourceURI, verified("ci-build"))}, &contract)
+	got := provenance.Lineage(&occ, []provenance.Statement{slsa(t, &slsaSpec{path: "x.json", subject: digestA, builder: evil, sourceURI: goodSourceURI, verification: verified("ci-build")})}, &contract)
 
 	if got.Verdict != provenance.VerdictViolation || got.Reason != "" {
 		t.Errorf("result = %+v", got)
@@ -309,8 +311,8 @@ func TestLineageListsRejectedStatementsThatNameTheDigest(t *testing.T) {
 	occ := occurrence(t, "registry.example/shop@"+digestA)
 
 	statements := []provenance.Statement{
-		slsa(t, "build/attestations/unsigned.json", digestA, goodBuilder, goodSourceURI, unsigned()),
-		slsa(t, "build/attestations/other.json", digestB, goodBuilder, goodSourceURI, verified("ci-build")),
+		slsa(t, &slsaSpec{path: "build/attestations/unsigned.json", subject: digestA, builder: goodBuilder, sourceURI: goodSourceURI, verification: unsigned()}),
+		slsa(t, &slsaSpec{path: "build/attestations/other.json", subject: digestB, builder: goodBuilder, sourceURI: goodSourceURI, verification: verified("ci-build")}),
 	}
 
 	got := provenance.Lineage(&occ, statements, &contract)
@@ -331,7 +333,12 @@ func TestLineageStaleProvenanceIsRejected(t *testing.T) {
 	contract := provenance.NewTrustContract(cfg)
 	occ := occurrence(t, "registry.example/shop@"+digestA)
 
-	loaded := parse(t, "build/attestations/shop.json", digestA, statement.PredicateSLSAProvenance, slsaPredicate(goodBuilder, goodSourceURI))
+	loaded := parse(t, statementSpec{
+		path:          "build/attestations/shop.json",
+		subject:       digestA,
+		predicateType: statement.PredicateSLSAProvenance,
+		predicate:     slsaPredicate(&slsaSpec{builder: goodBuilder, sourceURI: goodSourceURI}),
+	})
 
 	later := obligation()
 	later.Now = later.Now.Add(time.Hour)
@@ -351,7 +358,7 @@ func TestLineageStaleProvenanceIsRejected(t *testing.T) {
 func TestNewStatementRefusesOtherPredicates(t *testing.T) {
 	t.Parallel()
 
-	loaded := parse(t, "x.json", digestA, statement.PredicatePlan, map[string]any{})
+	loaded := parse(t, statementSpec{path: "x.json", subject: digestA, predicateType: statement.PredicatePlan, predicate: map[string]any{}})
 
 	if _, err := provenance.NewStatement(&loaded, verified("ci-build"), obligation(), config()); err == nil {
 		t.Error("a predicate of another type must be an error")
@@ -395,7 +402,7 @@ func TestSourceRepositoryMatching(t *testing.T) {
 
 			contract := provenance.NewTrustContract(cfg)
 			occ := occurrence(t, "registry.example/shop@"+digestA)
-			stmt := slsa(t, "x.json", digestA, goodBuilder, test.uri, verified("ci-build"))
+			stmt := slsa(t, &slsaSpec{path: "x.json", subject: digestA, builder: goodBuilder, sourceURI: test.uri, verification: verified("ci-build")})
 
 			got := provenance.Lineage(&occ, []provenance.Statement{stmt}, &contract)
 			if passed := got.Verdict == provenance.VerdictPass; passed != test.want {
@@ -470,7 +477,7 @@ func checkEmptyContract(t *testing.T) {
 	}
 
 	occ := occurrence(t, "registry.example/shop@"+digestA)
-	stmt := slsa(t, "x.json", digestA, goodBuilder, goodSourceURI, verified("ci-build"))
+	stmt := slsa(t, &slsaSpec{path: "x.json", subject: digestA, builder: goodBuilder, sourceURI: goodSourceURI, verification: verified("ci-build")})
 
 	if got := provenance.Lineage(&occ, []provenance.Statement{stmt}, &empty); got.Verdict == provenance.VerdictPass {
 		t.Error("an empty trust contract must not pass")
@@ -505,11 +512,11 @@ func TestLineageStatus(t *testing.T) {
 
 	contract := provenance.NewTrustContract(config())
 	pinned := occurrence(t, "registry.example/shop@"+digestA)
-	stmt := slsa(t, "x.json", digestA, goodBuilder, goodSourceURI, verified("ci-build"))
+	stmt := slsa(t, &slsaSpec{path: "x.json", subject: digestA, builder: goodBuilder, sourceURI: goodSourceURI, verification: verified("ci-build")})
 
 	pass := provenance.Lineage(&pinned, []provenance.Statement{stmt}, &contract)
 	none := provenance.Lineage(&pinned, nil, &contract)
-	evil := provenance.Lineage(&pinned, []provenance.Statement{slsa(t, "y.json", digestA, "https://evil.example/b", goodSourceURI, verified("ci-build"))}, &contract)
+	evil := provenance.Lineage(&pinned, []provenance.Statement{slsa(t, &slsaSpec{path: "y.json", subject: digestA, builder: "https://evil.example/b", sourceURI: goodSourceURI, verification: verified("ci-build")})}, &contract)
 
 	tests := []struct {
 		lineage *provenance.LineageResult

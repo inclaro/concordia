@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -238,7 +239,7 @@ func TestChildEnvHasNoAmbientVariables(t *testing.T) {
 		t.Setenv(name, "ambient-"+name)
 	}
 
-	for _, entry := range childEnv("/tmp/home") {
+	for _, entry := range renderer.ChildEnv("/tmp/home") {
 		if strings.Contains(entry, "ambient-") {
 			t.Errorf("the ambient environment reached the child: %s", entry)
 		}
@@ -434,5 +435,141 @@ func TestValidateSourceRefusesNamesThatLookLikeFlags(t *testing.T) {
 
 	if got := validateSource(&workspace.RenderSource{Tool: "helm", Path: "deploy/chart", Namespace: "shop"}); got != "" {
 		t.Errorf("a plain release and namespace are refused: %s", got)
+	}
+}
+
+func TestKustomizeAbsoluteResourceIsRefused(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "overlay", "kustomization.yaml"), "resources:\n- /etc/hostname\n")
+	c, _ := newTestCopier(t, root)
+	findings := scanKustomize(c, "overlay")
+
+	if len(findings) != 1 || findings[0].Kind != GapPathEscape {
+		t.Fatalf("findings = %+v, want one path escape", findings)
+	}
+}
+
+func TestKustomizeRegularResourceOutsideOverlayIsCopied(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "overlays", "staging", "kustomization.yaml"), "resources:\n- ../../shared/deploy.yaml\n")
+	mustWrite(t, filepath.Join(root, "shared", "deploy.yaml"), "kind: Deployment\n")
+	c, _ := newTestCopier(t, root)
+
+	if findings := scanKustomize(c, "overlays/staging"); len(findings) != 0 {
+		t.Fatalf("findings = %+v", findings)
+	}
+
+	if _, ok := c.files["shared/deploy.yaml"]; !ok {
+		t.Fatal("the resource file was not copied")
+	}
+}
+
+func TestKustomizeSymlinkResourceOutsideOverlayIsRefused(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "overlays", "staging", "kustomization.yaml"), "resources:\n- ../../shared/deploy.yaml\n")
+	mustWrite(t, filepath.Join(root, "shared", "target.yaml"), "kind: Deployment\n")
+
+	if err := os.Symlink("target.yaml", filepath.Join(root, "shared", "deploy.yaml")); err != nil {
+		t.Skipf("no symbolic links: %v", err)
+	}
+
+	c, _ := newTestCopier(t, root)
+	findings := scanKustomize(c, "overlays/staging")
+
+	if len(findings) != 1 || findings[0].Kind != GapSymlink {
+		t.Fatalf("findings = %+v, want one symlink gap", findings)
+	}
+}
+
+func TestVendoredRejectsPathAndGlobNames(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "charts", "x", "Chart.yaml"), "name: x\n")
+	mustWrite(t, filepath.Join(dir, "charts", "x-1.0.0.tgz"), "archive")
+
+	for _, name := range []string{"x", "..", "*", "."} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := vendored(dir, name); got != (name == "x") {
+				t.Errorf("vendored(%q) = %v", name, got)
+			}
+		})
+	}
+}
+
+func TestCheckPluginDocumentBuiltinKinds(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, apiVersion, kind, gap string
+	}{
+		{name: "helm inflation", apiVersion: "builtin", kind: "HelmChartInflationGenerator", gap: GapHelmInflation},
+		{name: "config map", apiVersion: "builtin", kind: "ConfigMapGenerator"},
+		{name: "builtin prefix", apiVersion: "builtinx/v1", kind: "Foo", gap: GapExecGenerator},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := &kustomizeScanner{}
+			s.checkPluginDocument(pluginEntry{field: "generators", ref: "plugin.yaml", file: "kustomization.yaml"},
+				map[string]any{"apiVersion": tt.apiVersion, "kind": tt.kind})
+
+			if tt.gap == "" {
+				if len(s.findings) != 0 {
+					t.Fatalf("findings = %+v, want none", s.findings)
+				}
+
+				return
+			}
+
+			if len(s.findings) != 1 || s.findings[0].Kind != tt.gap {
+				t.Fatalf("findings = %+v, want %s", s.findings, tt.gap)
+			}
+		})
+	}
+}
+
+func TestFindPostRendererUsesSortedMapOrder(t *testing.T) {
+	t.Parallel()
+
+	values := map[string]any{
+		"b": map[string]any{"post-renderer": "x"},
+		"a": map[string]any{"postRenderers": "y"},
+	}
+	for range 50 {
+		if key, ok := findPostRenderer(values); !ok || key != "postRenderers" {
+			t.Fatalf("findPostRenderer = (%q, %v), want (postRenderers, true)", key, ok)
+		}
+	}
+}
+
+func TestHelmLocationCleansBeforeConfining(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, source, want string
+	}{
+		{name: "nested escape", source: "chart/templates/../../../outside.yaml", want: "chart"},
+		{name: "parent escape", source: "chart/../outside.yaml", want: "chart"},
+		{name: "template", source: "chart/templates/x.yaml", want: "chart/templates/x.yaml"},
+		{name: "clean internal path", source: "chart/templates/../x.yaml", want: "chart/x.yaml"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := helmLocation("chart")(tt.source); got != tt.want {
+				t.Errorf("location = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

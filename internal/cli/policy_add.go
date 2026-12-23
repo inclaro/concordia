@@ -20,20 +20,84 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
-// fetchPack downloads a pack. Only `policy add` calls it.
-func fetchPack(ctx context.Context, app *Context, source string) ([]byte, error) {
-	shown := workspace.SanitizeURI(source)
+// updateLockedPack sets the pack in the lockfile when the workspace has one. A
+// new lockfile is not made here: the next `check` makes it.
+func updateLockedPack(app *Context, pack *workspace.LockPack) error {
+	lockPath := workspace.LockPathFor(filepath.Dir(app.WorkspacePath))
 
-	if app.Opts.Offline {
+	lock, found, err := workspace.ReadLock(lockPath)
+	if err != nil || !found {
+		return err
+	}
+
+	lock.SetPack(*pack)
+
+	return workspace.WriteLock(lockPath, lock)
+}
+
+func policyAdd(ctx context.Context, app *Context, source string, opts *policyAddOptions) error {
+	// The workspace must be valid before anything is written.
+	wsp, err := app.LoadWorkspace()
+	if err != nil {
+		return err
+	}
+
+	doc, err := openWorkspaceDoc(app)
+	if err != nil {
+		return err
+	}
+
+	adder := &packAdder{app: app, wsp: wsp, doc: doc, opts: opts, source: source}
+
+	pack, err := adder.resolve(ctx)
+	if err != nil {
+		return err
+	}
+
+	return adder.finish(pack)
+}
+
+// packAdder adds a pack to the workspace file of `policy add`.
+type packAdder struct {
+	app    *Context
+	wsp    *workspace.Workspace
+	doc    *workspaceDoc
+	opts   *policyAddOptions
+	source string
+}
+
+type resolvedPack struct {
+	use  string
+	text []byte
+}
+
+type vendoredTarget struct {
+	use  string
+	path string
+	text []byte
+}
+
+type packAddOutcome struct {
+	use      string
+	previous string
+	sha      string
+	replaced bool
+}
+
+// fetchPack downloads a pack. Only `policy add` calls it.
+func (a *packAdder) fetchPack(ctx context.Context) ([]byte, error) {
+	shown := workspace.SanitizeURI(a.source)
+
+	if a.app.Opts.Offline {
 		return nil, diag.Fail(diag.POL016, diag.Detail("--offline is set: "+shown+" is not fetched"))
 	}
 
-	client := app.Deps.HTTPClient
+	client := a.app.Deps.HTTPClient
 	if client == nil {
 		client = fetch.NewClient()
 	}
 
-	body, err := fetch.Get(ctx, client, source)
+	body, err := fetch.Get(ctx, client, a.source)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("fetch %s: %w", shown, ctx.Err())
@@ -50,105 +114,71 @@ func fetchPack(ctx context.Context, app *Context, source string) ([]byte, error)
 }
 
 // readPackSource gives the text of the source of `policy add`: a file, or an https URL.
-func readPackSource(ctx context.Context, app *Context, source string) ([]byte, error) {
+func (a *packAdder) readPackSource(ctx context.Context) ([]byte, error) {
 	switch {
-	case strings.HasPrefix(strings.ToLower(source), httpsPrefix):
-		return fetchPack(ctx, app, source)
-	case strings.Contains(source, "://"):
-		return nil, usageError("the source " + workspace.SanitizeURI(source) + " is not supported: use builtin:<name>, a file, or an https:// URL")
+	case strings.HasPrefix(strings.ToLower(a.source), httpsPrefix):
+		return a.fetchPack(ctx)
+	case strings.Contains(a.source, "://"):
+		return nil, usageError("the source " + workspace.SanitizeURI(a.source) + " is not supported: use builtin:<name>, a file, or an https:// URL")
 	default:
-		text, err := os.ReadFile(app.Abs(source))
+		text, err := os.ReadFile(a.app.Abs(a.source))
 		if err != nil {
-			return nil, diag.Fail(diag.POL011, diag.Params{keyPath: fsutil.ToPosix(source)})
+			return nil, diag.Fail(diag.POL011, diag.Params{keyPath: fsutil.ToPosix(a.source)})
 		}
 
 		return text, nil
 	}
 }
 
-// updateLockedPack sets the pack in the lockfile when the workspace has one. A
-// new lockfile is not made here: the next `check` makes it.
-func updateLockedPack(root string, pack workspace.LockPack) error {
-	lockPath := workspace.LockPathFor(root)
-
-	lock, found, err := workspace.ReadLock(lockPath)
-	if err != nil || !found {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
-	}
-
-	lock.SetPack(pack)
-
-	return workspace.WriteLock(lockPath, lock) //nolint:wrapcheck // a *diag.Error that the caller reports.
-}
-
-func policyAdd(ctx context.Context, app *Context, source string, opts *policyAddOptions) error {
-	// The workspace must be valid before anything is written.
-	if _, err := app.LoadWorkspace(); err != nil {
-		return err
-	}
-
-	doc, err := openWorkspaceDoc(app.WorkspacePath)
-	if err != nil {
-		return err
-	}
-
-	adder := &packAdder{app: app, doc: doc, opts: opts}
-
-	use, text, err := adder.resolve(ctx, source)
-	if err != nil {
-		return err
-	}
-
-	return adder.finish(use, text)
-}
-
-// packAdder adds a pack to the workspace file of `policy add`.
-type packAdder struct {
-	app  *Context
-	doc  *workspaceDoc
-	opts *policyAddOptions
-}
-
 // resolve gives the `use` value and the text of the pack of the source: a built-in pack,
 // or a file or an https URL that it vendors.
-func (a *packAdder) resolve(ctx context.Context, source string) (use string, text []byte, err error) {
-	if name, builtin := strings.CutPrefix(source, packs.Prefix); builtin {
-		return a.builtin(source, name)
+func (a *packAdder) resolve(ctx context.Context) (*resolvedPack, error) {
+	if pack, isBuiltin, err := a.builtin(); isBuiltin {
+		return pack, err
 	}
 
-	if text, err = readPackSource(ctx, a.app, source); err != nil {
-		return "", nil, err
+	text, err := a.readPackSource(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	use, err = a.vendor(source, text)
+	use, err := a.vendor(text)
+	if err != nil {
+		return nil, err
+	}
 
-	return use, text, err
+	return &resolvedPack{use: use, text: text}, nil
 }
 
-// builtin gives the `use` value and the text of a built-in pack.
-func (a *packAdder) builtin(source, name string) (use string, text []byte, err error) {
+// builtin gives the `use` value and the text of a built-in pack when a.source names one.
+func (a *packAdder) builtin() (*resolvedPack, bool, error) {
+	name, isBuiltin := strings.CutPrefix(a.source, packs.Prefix)
+	if !isBuiltin {
+		return nil, false, nil
+	}
+
 	if name == views.PackID {
-		return "", nil, diag.Fail(diag.POL001, diag.Detail(source+" is not added to policies.packs: "+viewsPackNote))
+		return nil, true, diag.Fail(diag.POL001, diag.Detail(a.source+" is not added to policies.packs: "+viewsPackNote))
 	}
 
 	if a.opts.id != "" {
-		return "", nil, usageError("--id does not apply to a built-in pack")
+		return nil, true, usageError("--id does not apply to a built-in pack")
 	}
 
 	text, ok := packs.Source(name)
 	if !ok {
-		return "", nil, diag.Fail(diag.POL012, diag.Params{keyName: name})
+		return nil, true, diag.Fail(diag.POL012, diag.Params{keyName: name})
 	}
 
-	return source, text, nil
+	return &resolvedPack{use: a.source, text: text}, true, nil
 }
 
 // vendor validates a pack text and writes it into the vendor directory.
 // It gives the `use` value: the workspace-relative path of the vendored file.
-func (a *packAdder) vendor(source string, text []byte) (string, error) {
-	info, problems := policy.DescribePack(policy.PolicyFile{Path: workspace.SanitizeURI(source), Text: string(text)})
+func (a *packAdder) vendor(text []byte) (string, error) {
+	info, problems := policy.DescribePack(policy.PolicyFile{Path: workspace.SanitizeURI(a.source), Text: string(text)})
 	if err := policy.ThrowOnErrors(problems); err != nil {
-		return "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return "", err
 	}
 
 	use, err := a.vendoredUse(&info)
@@ -156,13 +186,13 @@ func (a *packAdder) vendor(source string, text []byte) (string, error) {
 		return "", err
 	}
 
-	target := a.app.Abs(use)
+	target := a.wsp.ResolveInRoot(use)
 
 	if a.doc.find(use) != nil && !a.opts.force {
 		return "", usageError(use + " is already in policies.packs: use --force to replace it")
 	}
 
-	unchanged, err := a.vendoredTargetUnchanged(use, target, text)
+	unchanged, err := a.vendoredTargetUnchanged(&vendoredTarget{use: use, path: target, text: text})
 	if err != nil {
 		return "", err
 	}
@@ -190,14 +220,14 @@ func (a *packAdder) vendoredUse(info *policy.PackInfo) (string, error) {
 
 // vendoredTargetUnchanged says whether the vendored file already holds the text. A file with
 // other content is an error without --force.
-func (a *packAdder) vendoredTargetUnchanged(use, target string, text []byte) (bool, error) {
-	if existing, readErr := os.ReadFile(target); readErr == nil { //nolint:gosec // the path is inside the workspace vendor directory.
-		if bytes.Equal(existing, text) {
+func (a *packAdder) vendoredTargetUnchanged(target *vendoredTarget) (bool, error) {
+	if existing, readErr := os.ReadFile(target.path); readErr == nil {
+		if bytes.Equal(existing, target.text) {
 			return true, nil
 		}
 
 		if !a.opts.force {
-			return false, usageError(use + " exists with other content: use --force to replace it")
+			return false, usageError(target.use + " exists with other content: use --force to replace it")
 		}
 	}
 
@@ -205,43 +235,44 @@ func (a *packAdder) vendoredTargetUnchanged(use, target string, text []byte) (bo
 }
 
 // finish puts the entry in the workspace file and the lockfile, and reports it.
-func (a *packAdder) finish(use string, text []byte) error {
-	replaced := a.doc.find(use) != nil
+func (a *packAdder) finish(pack *resolvedPack) error {
+	replaced := a.doc.find(pack.use) != nil
 	if replaced && !a.opts.force {
-		return usageError(use + " is already in policies.packs: use --force to replace it")
+		return usageError(pack.use + " is already in policies.packs: use --force to replace it")
 	}
 
-	sha := digest.OfBytes(text)
+	sha := digest.OfBytes(pack.text)
 
 	entrySHA := sha
-	if strings.HasPrefix(use, packs.Prefix) {
+	if strings.HasPrefix(pack.use, packs.Prefix) {
 		entrySHA = ""
 	}
 
-	previous := a.doc.set(use, entrySHA)
+	previous := a.doc.set(packDocEntry{use: pack.use, sha: entrySHA})
 	if err := a.doc.save(); err != nil {
 		return err
 	}
 
-	info, _ := policy.DescribePack(policy.PolicyFile{Path: use, Text: string(text)})
+	info, _ := policy.DescribePack(policy.PolicyFile{Path: pack.use, Text: string(pack.text)})
 
-	if err := updateLockedPack(filepath.Dir(a.app.WorkspacePath), workspace.LockPack{ID: info.ID, Version: info.Version, Source: use, SHA256: sha}); err != nil {
+	lockPack := workspace.LockPack{ID: info.ID, Version: info.Version, Source: pack.use, SHA256: sha}
+	if err := updateLockedPack(a.app, &lockPack); err != nil {
 		return err
 	}
 
-	a.app.Out(addedPackMessage(use, replaced, previous, sha))
+	a.app.Out(addedPackMessage(&packAddOutcome{use: pack.use, previous: previous, sha: sha, replaced: replaced}))
 
 	return nil
 }
 
 // addedPackMessage says that the pack was added or updated, with the digests of an update.
-func addedPackMessage(use string, replaced bool, previous, sha string) string {
+func addedPackMessage(outcome *packAddOutcome) string {
 	switch {
-	case replaced && previous != "" && previous != sha:
-		return "updated " + use + " (sha256 " + previous + " -> " + sha + ")\n"
-	case replaced:
-		return "updated " + use + "\n"
+	case outcome.replaced && outcome.previous != "" && outcome.previous != outcome.sha:
+		return "updated " + outcome.use + " (sha256 " + outcome.previous + " -> " + outcome.sha + ")\n"
+	case outcome.replaced:
+		return "updated " + outcome.use + "\n"
 	}
 
-	return "added " + use + "\n"
+	return "added " + outcome.use + "\n"
 }

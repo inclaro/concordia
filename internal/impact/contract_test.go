@@ -23,7 +23,7 @@ func fixtureFor(c impact.Contract, kind impact.Kind) impact.Item {
 		facets[f] = []string{"v-" + f}
 	}
 
-	return c.NewItem(kind, "fixture/"+string(kind), facets, nil, nil)
+	return c.NewItem(&impact.ItemInput{Kind: kind, Identity: "fixture/" + string(kind), Facets: facets})
 }
 
 func fixtures(c impact.Contract) []impact.Item {
@@ -36,9 +36,13 @@ func fixtures(c impact.Contract) []impact.Item {
 }
 
 func routeItem(c impact.Contract, host string) impact.Item {
-	return c.NewItem(impact.KindPublicEntryPoint, "prod/ingress/api", impact.Facets{
-		"host": {host}, "path": {"/v1"}, "backend": {"svc/api"}, "exposureClass": {"internet"},
-	}, nil, nil)
+	return c.NewItem(&impact.ItemInput{
+		Kind:     impact.KindPublicEntryPoint,
+		Identity: "prod/ingress/api",
+		Facets: impact.Facets{
+			"host": {host}, "path": {"/v1"}, "backend": {"svc/api"}, "exposureClass": {"internet"},
+		},
+	})
 }
 
 func TestContractCoversEveryKind(t *testing.T) {
@@ -62,10 +66,14 @@ func TestDigestIgnoresFieldsOutsideContract(t *testing.T) {
 	base := routeItem(c, "api.example.com")
 	want := c.Digest(base, nil)
 
-	withExtra := c.NewItem(impact.KindPublicEntryPoint, "prod/ingress/api", impact.Facets{
-		"host": {"api.example.com"}, "path": {"/v1"}, "backend": {"svc/api"}, "exposureClass": {"internet"},
-		"annotation": {"owner=team-a"}, "line": {"12"},
-	}, nil, nil)
+	withExtra := c.NewItem(&impact.ItemInput{
+		Kind:     impact.KindPublicEntryPoint,
+		Identity: "prod/ingress/api",
+		Facets: impact.Facets{
+			"host": {"api.example.com"}, "path": {"/v1"}, "backend": {"svc/api"}, "exposureClass": {"internet"},
+			"annotation": {"owner=team-a"}, "line": {"12"},
+		},
+	})
 
 	if got := c.Digest(withExtra, nil); got != want {
 		t.Errorf("a facet outside the contract changed the digest: %s != %s", got, want)
@@ -117,12 +125,20 @@ func TestDigestChangesWhenContractFieldChanges(t *testing.T) {
 func TestDigestStableAndOrderFree(t *testing.T) {
 	c := impact.V1()
 
-	a := c.NewItem(impact.KindRuntimeIdentity, "prod/deploy/api", impact.Facets{
-		"serviceAccount": {"api"}, "roleReferences": {"view", "edit", "view"},
-	}, nil, nil)
-	b := c.NewItem(impact.KindRuntimeIdentity, "prod/deploy/api", impact.Facets{
-		"roleReferences": {"edit", "view"}, "serviceAccount": {"api"},
-	}, nil, nil)
+	a := c.NewItem(&impact.ItemInput{
+		Kind:     impact.KindRuntimeIdentity,
+		Identity: "prod/deploy/api",
+		Facets: impact.Facets{
+			"serviceAccount": {"api"}, "roleReferences": {"view", "edit", "view"},
+		},
+	})
+	b := c.NewItem(&impact.ItemInput{
+		Kind:     impact.KindRuntimeIdentity,
+		Identity: "prod/deploy/api",
+		Facets: impact.Facets{
+			"roleReferences": {"edit", "view"}, "serviceAccount": {"api"},
+		},
+	})
 
 	first, second := c.Digest(a, nil), c.Digest(a, nil)
 	if first != second {
@@ -138,8 +154,16 @@ func TestDigestStableAndOrderFree(t *testing.T) {
 // digest of an item that has no value for it.
 func TestDigestOmitsEmptyFields(t *testing.T) {
 	c := impact.V1()
-	with := c.NewItem(impact.KindProtocol, "x", impact.Facets{"protocol": {"https"}, "port": {"443"}, "flow": {}}, nil, nil)
-	without := c.NewItem(impact.KindProtocol, "x", impact.Facets{"protocol": {"https"}, "port": {"443"}}, nil, nil)
+	with := c.NewItem(&impact.ItemInput{
+		Kind:     impact.KindProtocol,
+		Identity: "x",
+		Facets:   impact.Facets{"protocol": {"https"}, "port": {"443"}, "flow": {}},
+	})
+	without := c.NewItem(&impact.ItemInput{
+		Kind:     impact.KindProtocol,
+		Identity: "x",
+		Facets:   impact.Facets{"protocol": {"https"}, "port": {"443"}},
+	})
 
 	if c.Digest(with, nil) != c.Digest(without, nil) {
 		t.Error("an empty facet changed the digest")
@@ -177,14 +201,18 @@ func assertRedactedOutsideContract(t *testing.T, records []redact.Record, wantPr
 func TestNeverContainsSecretValue(t *testing.T) {
 	c := impact.V1()
 
-	item := c.NewItem(impact.KindSecretReference, "prod/deploy/api/env/DB", impact.Facets{
-		"reference": {"db-credentials"},
-		"role":      {"env"},
-		"consumer":  {"prod/deploy/api/container/app"},
-		// Values that a manifest can carry next to a reference. None may survive.
-		"value":    {secretValue},
-		"password": {secretValue},
-	}, nil, nil)
+	item := c.NewItem(&impact.ItemInput{
+		Kind:     impact.KindSecretReference,
+		Identity: "prod/deploy/api/env/DB",
+		Facets: impact.Facets{
+			"reference": {"db-credentials"},
+			"role":      {"env"},
+			"consumer":  {"prod/deploy/api/container/app"},
+			// Values that a manifest can carry next to a reference. None may survive.
+			"value":    {secretValue},
+			"password": {secretValue},
+		},
+	})
 
 	assertNoSecretValue(t, "item JSON", item)
 
@@ -195,9 +223,13 @@ func TestNeverContainsSecretValue(t *testing.T) {
 	assertRedactedOutsideContract(t, item.Redactions, []string{"password", "value"})
 
 	// The digest equals that of the item without the secret facets.
-	clean := c.NewItem(impact.KindSecretReference, "prod/deploy/api/env/DB", impact.Facets{
-		"reference": {"db-credentials"}, "role": {"env"}, "consumer": {"prod/deploy/api/container/app"},
-	}, nil, nil)
+	clean := c.NewItem(&impact.ItemInput{
+		Kind:     impact.KindSecretReference,
+		Identity: "prod/deploy/api/env/DB",
+		Facets: impact.Facets{
+			"reference": {"db-credentials"}, "role": {"env"}, "consumer": {"prod/deploy/api/container/app"},
+		},
+	})
 	checkEq(t, "digest of the item with secret facets", c.Digest(item, nil), c.Digest(clean, nil))
 
 	sealed, err := c.Seal(item, func(string) (string, bool, error) { return "", false, nil })
@@ -211,9 +243,13 @@ func TestSecretShapedValueInContractFieldIsRedacted(t *testing.T) {
 	c := impact.V1()
 	token := "ghp_" + strings.Repeat("a1B2", 9)
 
-	item := c.NewItem(impact.KindConfigurationReference, "prod/deploy/api/envFrom/cfg", impact.Facets{
-		"reference": {token}, "role": {"envFrom"},
-	}, nil, nil)
+	item := c.NewItem(&impact.ItemInput{
+		Kind:     impact.KindConfigurationReference,
+		Identity: "prod/deploy/api/envFrom/cfg",
+		Facets: impact.Facets{
+			"reference": {token}, "role": {"envFrom"},
+		},
+	})
 
 	data, err := json.Marshal(item)
 	mustOK(t, err)
@@ -249,7 +285,13 @@ func TestImplementationRefsDigestFileContent(t *testing.T) {
 	}
 
 	topology := routeItem(c, "api.example.com")
-	withCode := c.NewItem(impact.KindImplementation, "authz", impact.Facets{"subject": {"authorization"}}, []string{"auth/policy.go"}, []string{"auth/policy_test.go"})
+	withCode := c.NewItem(&impact.ItemInput{
+		Kind:               impact.KindImplementation,
+		Identity:           "authz",
+		Facets:             impact.Facets{"subject": {"authorization"}},
+		ImplementationRefs: []string{"auth/policy.go"},
+		VerificationRefs:   []string{"auth/policy_test.go"},
+	})
 
 	topoBefore := sealOrFail(t, c, &topology, digester)
 	codeBefore := sealOrFail(t, c, &withCode, digester)
@@ -283,8 +325,13 @@ func TestMissingReferencePathIsUnknown(t *testing.T) {
 		return "sha256:aaa", path == "auth/policy.go", nil
 	}
 
-	item := c.NewItem(impact.KindImplementation, "authz", impact.Facets{"subject": {"authorization"}},
-		[]string{"auth/policy.go", "auth/removed.go"}, []string{"auth/missing_test.go"})
+	item := c.NewItem(&impact.ItemInput{
+		Kind:               impact.KindImplementation,
+		Identity:           "authz",
+		Facets:             impact.Facets{"subject": {"authorization"}},
+		ImplementationRefs: []string{"auth/policy.go", "auth/removed.go"},
+		VerificationRefs:   []string{"auth/missing_test.go"},
+	})
 
 	sealed := sealOrFail(t, c, &item, digester)
 	if sealed.Unknown == nil {
@@ -310,7 +357,11 @@ func TestSealErrors(t *testing.T) {
 	checkErrIs(t, err, impact.ErrUnknownKind)
 
 	boom := errors.New("boom")
-	item := c.NewItem(impact.KindImplementation, "x", nil, []string{"a.go"}, nil)
+	item := c.NewItem(&impact.ItemInput{
+		Kind:               impact.KindImplementation,
+		Identity:           "x",
+		ImplementationRefs: []string{"a.go"},
+	})
 
 	_, err = c.Seal(item, func(string) (string, bool, error) { return "", false, boom })
 	checkErrIs(t, err, boom)
@@ -364,7 +415,11 @@ func TestFileDigesterAtReadsAtTheRevision(t *testing.T) {
 
 func TestSealAllSorts(t *testing.T) {
 	c := impact.V1()
-	items := []impact.Item{routeItem(c, "b"), c.NewItem(impact.KindBinding, "z", nil, nil, nil), c.NewItem(impact.KindBinding, "a", nil, nil, nil)}
+	items := []impact.Item{
+		routeItem(c, "b"),
+		c.NewItem(&impact.ItemInput{Kind: impact.KindBinding, Identity: "z"}),
+		c.NewItem(&impact.ItemInput{Kind: impact.KindBinding, Identity: "a"}),
+	}
 
 	sealed, err := c.SealAll(items, nil)
 	mustOK(t, err)
@@ -379,12 +434,33 @@ func TestSealAllSorts(t *testing.T) {
 
 func TestBuiltinRegistry(t *testing.T) {
 	reg := impact.Builtin()
-	checkSlice(t, "versions", reg.Versions(), []string{impact.ContractVersion})
+	checkSlice(t, "versions", reg.Versions(), []string{impact.ContractVersion, impact.ReviewDigestV2})
 
 	_, ok := reg.Lookup(impact.ContractVersion)
 	checkTrue(t, ok, "v1 missing")
 
+	_, ok = reg.Lookup(impact.ReviewDigestV2)
+	checkTrue(t, ok, "v2 missing")
+
+	same, err := reg.EquivalentFrom(impact.ReviewDigestV2, impact.ContractVersion)
+	mustOK(t, err)
+	checkTrue(t, same, "v2 should be equivalent from v1")
+
+	backwards, err := reg.EquivalentFrom(impact.ContractVersion, impact.ReviewDigestV2)
+	mustOK(t, err)
+	checkTrue(t, !backwards, "v1 must not be equivalent from v2")
+
 	// An approval bound under an unknown version is affected.
 	report := reg.DigestImpact(impact.ContractVersion, []impact.Bound{{Assessment: "A@1", Approval: "p", Contract: "review-digest/0"}})
 	checkEq(t, "affected", len(report.Affected), 1)
+}
+
+func TestNewItemNilInput(t *testing.T) {
+	item := impact.V1().NewItem(nil)
+	checkEq(t, "kind", item.Kind, impact.Kind(""))
+	checkEq(t, "identity", item.Identity, "")
+	checkTrue(t, item.Facets != nil && len(item.Facets) == 0, "facets should be non-nil empty map")
+	checkTrue(t, item.ImplementationRefs != nil && len(item.ImplementationRefs) == 0, "implementation refs should be non-nil empty slice")
+	checkTrue(t, item.VerificationRefs != nil && len(item.VerificationRefs) == 0, "verification refs should be non-nil empty slice")
+	checkTrue(t, item.Redactions != nil && len(item.Redactions) == 0, "redactions should be non-nil empty slice")
 }

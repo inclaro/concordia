@@ -121,59 +121,68 @@ func sampleRule(p *policy.RulePlan, verdict conformance.RuleVerdict, findingCoun
 	return r
 }
 
-// SampleRun is a check run with every verdict and every disposition. Rules and findings are
-// sorted as the pipeline sorts them. It lives here, not in `internal/reporting`, because the CLI
-// tests use it too.
-func SampleRun() *conformance.Run {
-	invoice := observedNode("services.billing.src.InvoiceService", "services/billing/src/InvoiceService.ts", "Class", 18)
-	store := observedNode("services.fulfillment.src.internal.ShipmentStore", "services/fulfillment/src/internal/ShipmentStore.ts", "File", 1)
+type sampleRulePlans struct {
+	bnd           policy.RulePlan
+	cov           policy.RulePlan
+	cyc           policy.RulePlan
+	decl          policy.RulePlan
+	lyr           policy.RulePlan
+	notApplicable policy.RulePlan
+	broken        policy.RulePlan
+	warnUnknown   policy.RulePlan
+}
 
+func samplePlans() sampleRulePlans {
 	boundary := &policy.Predicate{Family: policy.FamilyBoundary, Allow: emptyAllow}
 	declOnly := &policy.Predicate{Family: policy.FamilyDeclaredOnly}
 
-	bnd := samplePlan("CO-BND-001", "Billing uses Fulfillment contracts only", boundary, samplePack, func(p *policy.RulePlan) {
-		p.Owner = "team-billing"
-		p.Targets = sampleStrs("fulfillment-service")
-		p.Rationale = "Billing must depend on the published fulfillment contract."
-		p.Remediation = "Import from packages/fulfillment-contract."
-	})
-	cov := samplePlan("CO-COV-001", "Legacy must not call Billing", boundary, samplePack, func(p *policy.RulePlan) {
-		p.Subjects = sampleStrs("legacy-service")
-		p.Targets = sampleStrs("billing-service")
-		p.Traversal.EdgeKinds = []observation.CanonicalEdgeKind{observation.KindCalls}
-		p.EvidenceRequirements = policy.EvidenceRequirements{MinimumConfidence: observation.ConfidenceResolved, MinimumCoverage: 0.9, OnUnknown: policy.UnknownFail}
-	})
-	cyc := samplePlan("CO-CYC-001", "Services are acyclic", &policy.Predicate{Family: policy.FamilyAcyclic, CollapseBy: policy.CollapseByArchitectureBinding}, samplePack,
-		func(p *policy.RulePlan) { p.Subjects = sampleStrs("billing-service", "fulfillment-service") })
-	decl := samplePlan("CO-DECL-001", "Dependencies are declared", declOnly, samplePack, func(p *policy.RulePlan) { p.Severity = policy.SeverityWarning })
-	lyr := samplePlan("CO-LYR-001", "Billing sits above Fulfillment", &policy.Predicate{Family: policy.FamilyLayer}, samplePack,
-		func(p *policy.RulePlan) { p.Layers = [][]string{{"billing-service"}, {"fulfillment-service"}} })
-	notApplicable := samplePlan("CO-NA-001", "Nothing selected", &policy.Predicate{Family: policy.FamilyObservedRequired}, samplePack,
-		func(p *policy.RulePlan) { p.Subjects = []string{} })
-	broken := samplePlan("CO-ERR-001", "Broken rule", declOnly, samplePack, nil)
-	warnUnknown := samplePlan("CO-WARN-001", "Unknown but only a warning", declOnly, otherPack, func(p *policy.RulePlan) {
-		p.EvidenceRequirements = policy.EvidenceRequirements{MinimumConfidence: observation.ConfidenceSyntactic, MinimumCoverage: 0.95, OnUnknown: policy.UnknownWarn}
-	})
+	return sampleRulePlans{
+		bnd: samplePlan("CO-BND-001", "Billing uses Fulfillment contracts only", boundary, samplePack, func(p *policy.RulePlan) {
+			p.Owner = "team-billing"
+			p.Targets = sampleStrs("fulfillment-service")
+			p.Rationale = "Billing must depend on the published fulfillment contract."
+			p.Remediation = "Import from packages/fulfillment-contract."
+		}),
+		cov: samplePlan("CO-COV-001", "Legacy must not call Billing", boundary, samplePack, func(p *policy.RulePlan) {
+			p.Subjects = sampleStrs("legacy-service")
+			p.Targets = sampleStrs("billing-service")
+			p.Traversal.EdgeKinds = []observation.CanonicalEdgeKind{observation.KindCalls}
+			p.EvidenceRequirements = policy.EvidenceRequirements{MinimumConfidence: observation.ConfidenceResolved, MinimumCoverage: 0.9, OnUnknown: policy.UnknownFail}
+		}),
+		cyc: samplePlan("CO-CYC-001", "Services are acyclic", &policy.Predicate{Family: policy.FamilyAcyclic, CollapseBy: policy.CollapseByArchitectureBinding}, samplePack,
+			func(p *policy.RulePlan) { p.Subjects = sampleStrs("billing-service", "fulfillment-service") }),
+		decl: samplePlan("CO-DECL-001", "Dependencies are declared", declOnly, samplePack, func(p *policy.RulePlan) { p.Severity = policy.SeverityWarning }),
+		lyr: samplePlan("CO-LYR-001", "Billing sits above Fulfillment", &policy.Predicate{Family: policy.FamilyLayer}, samplePack,
+			func(p *policy.RulePlan) { p.Layers = [][]string{{"billing-service"}, {"fulfillment-service"}} }),
+		notApplicable: samplePlan("CO-NA-001", "Nothing selected", &policy.Predicate{Family: policy.FamilyObservedRequired}, samplePack,
+			func(p *policy.RulePlan) { p.Subjects = []string{} }),
+		broken: samplePlan("CO-ERR-001", "Broken rule", declOnly, samplePack, nil),
+		warnUnknown: samplePlan("CO-WARN-001", "Unknown but only a warning", declOnly, otherPack, func(p *policy.RulePlan) {
+			p.EvidenceRequirements = policy.EvidenceRequirements{MinimumConfidence: observation.ConfidenceSyntactic, MinimumCoverage: 0.95, OnUnknown: policy.UnknownWarn}
+		}),
+	}
+}
 
+func sampleFindings(invoice, store *observation.ObservedNode) []conformance.Finding {
 	findings := []conformance.Finding{
-		sampleFinding(&invoice, &store, FPActive, "CO-BND-001", nil),
-		sampleFinding(&invoice, &store, FPBaselined, "CO-BND-001", func(f *conformance.Finding) {
+		sampleFinding(invoice, store, FPActive, "CO-BND-001", nil),
+		sampleFinding(invoice, store, FPBaselined, "CO-BND-001", func(f *conformance.Finding) {
 			f.Location = &conformance.Location{Path: "services/billing/src/Refund.ts", Line: 3}
 			f.RelatedLocations = []conformance.Location{}
 			f.Disposition = exceptions.DispositionBaselined
 			f.DispositionRef = ref("baseline")
 		}),
-		sampleFinding(&invoice, &store, FPExpired, "CO-CYC-001", func(f *conformance.Finding) {
+		sampleFinding(invoice, store, FPExpired, "CO-CYC-001", func(f *conformance.Finding) {
 			f.Kind = conformance.KindCycle
 			f.Message = "dependency cycle: billing-service -> fulfillment-service -> billing-service"
 			f.Source = conformance.Endpoint{ArchitectureID: "billing-service"}
 			f.Target = conformance.Endpoint{ArchitectureID: "billing-service,fulfillment-service"}
-			f.EvidencePath = slices.Concat(importSteps(&invoice, &store, 18), importSteps(&store, &invoice, 7))
+			f.EvidencePath = slices.Concat(importSteps(invoice, store, 18), importSteps(store, invoice, 7))
 			f.RelatedLocations = []conformance.Location{}
 			f.Disposition = exceptions.DispositionExpiredWaiver
 			f.DispositionRef = ref("WV-2")
 		}),
-		sampleFinding(&invoice, &store, FPWaived, "CO-LYR-001", func(f *conformance.Finding) {
+		sampleFinding(invoice, store, FPWaived, "CO-LYR-001", func(f *conformance.Finding) {
 			f.Kind = conformance.KindLayerViolation
 			f.Severity = policy.SeverityWarning
 			f.Message = "layer violation"
@@ -190,6 +199,10 @@ func SampleRun() *conformance.Run {
 		return canonjson.CompareUTF16(a.Fingerprint, b.Fingerprint)
 	})
 
+	return findings
+}
+
+func sampleRules(plans *sampleRulePlans) []conformance.RuleResult {
 	reason := func(code, msg string) func(*conformance.RuleResult) {
 		return func(r *conformance.RuleResult) { r.Reasons = []conformance.Reason{{Code: code, Message: msg}} }
 	}
@@ -204,17 +217,30 @@ func SampleRun() *conformance.Run {
 	}
 
 	rules := []conformance.RuleResult{
-		sampleRule(&bnd, conformance.VerdictViolation, 2, withCoverage(0.987, 0.95, nil)),
-		sampleRule(&cov, conformance.VerdictUnknown, 0, withCoverage(0.5, 0.9, reason("CO-CON-021", "minimum coverage not met: 0.500 < 0.9"))),
-		sampleRule(&cyc, conformance.VerdictViolation, 1, withCoverage(0.987, 0.95, nil)),
-		sampleRule(&decl, conformance.VerdictPass, 0, withCoverage(0.987, 0.95, nil)),
-		sampleRule(&broken, conformance.VerdictError, 0, reason("CO-CON-099", "rule evaluation error: boom")),
-		sampleRule(&lyr, conformance.VerdictViolation, 1, withCoverage(0.987, 0.95, nil)),
-		sampleRule(&notApplicable, conformance.VerdictNotApplicable, 0, reason("CO-CON-022", "rule selects no subject")),
-		sampleRule(&warnUnknown, conformance.VerdictUnknown, 0, withCoverage(0.99, 0.95, reason("CO-CON-023", "evidence below the confidence threshold: 2 edge(s)"))),
+		sampleRule(&plans.bnd, conformance.VerdictViolation, 2, withCoverage(0.987, 0.95, nil)),
+		sampleRule(&plans.cov, conformance.VerdictUnknown, 0, withCoverage(0.5, 0.9, reason("CO-CON-021", "minimum coverage not met: 0.500 < 0.9"))),
+		sampleRule(&plans.cyc, conformance.VerdictViolation, 1, withCoverage(0.987, 0.95, nil)),
+		sampleRule(&plans.decl, conformance.VerdictPass, 0, withCoverage(0.987, 0.95, nil)),
+		sampleRule(&plans.broken, conformance.VerdictError, 0, reason("CO-CON-099", "rule evaluation error: boom")),
+		sampleRule(&plans.lyr, conformance.VerdictViolation, 1, withCoverage(0.987, 0.95, nil)),
+		sampleRule(&plans.notApplicable, conformance.VerdictNotApplicable, 0, reason("CO-CON-022", "rule selects no subject")),
+		sampleRule(&plans.warnUnknown, conformance.VerdictUnknown, 0, withCoverage(0.99, 0.95, reason("CO-CON-023", "evidence below the confidence threshold: 2 edge(s)"))),
 	}
 	slices.SortFunc(rules, func(a, b conformance.RuleResult) int { return canonjson.CompareUTF16(a.RuleID, b.RuleID) })
 
+	return rules
+}
+
+// SampleRun is a check run with every verdict and every disposition. Rules and findings are
+// sorted as the pipeline sorts them. It lives here, not in `internal/reporting`, because the CLI
+// tests use it too.
+func SampleRun() *conformance.Run {
+	invoice := observedNode("services.billing.src.InvoiceService", "services/billing/src/InvoiceService.ts", "Class", 18)
+	store := observedNode("services.fulfillment.src.internal.ShipmentStore", "services/fulfillment/src/internal/ShipmentStore.ts", "File", 1)
+
+	plans := samplePlans()
+	findings := sampleFindings(&invoice, &store)
+	rules := sampleRules(&plans)
 	digestOf := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
 
 	run := &conformance.Run{

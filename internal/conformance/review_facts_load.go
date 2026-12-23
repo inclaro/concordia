@@ -25,6 +25,44 @@ func reviewNativeKinds() []string {
 	return kinds
 }
 
+type reviewFrozenState struct {
+	wspace       *workspace.Workspace
+	state        *frozen
+	environments RunEnvironments
+}
+
+func prepareReviewState(ctx context.Context, opts *CheckOptions, env *runEnv) (*reviewFrozenState, error) {
+	if err := validateFlags(opts); err != nil {
+		return nil, err
+	}
+
+	wspace, err := workspace.Load(opts.Env.WorkspacePath, opts.Env.Profile)
+	if err != nil {
+		return nil, err
+	}
+
+	selected, err := SelectProjects(wspace, opts.Projects)
+	if err != nil {
+		return nil, err
+	}
+
+	environments, err := SelectEnvironments(wspace, opts.Environments)
+	if err != nil {
+		return nil, err
+	}
+
+	state, _, err := freeze(ctx, env, freezeIn{workspace: wspace, projects: selected})
+	if err != nil {
+		return nil, err
+	}
+
+	if err := prepareFrozen(ctx, opts, wspace, state); err != nil {
+		return nil, err
+	}
+
+	return &reviewFrozenState{wspace: wspace, state: state, environments: environments}, nil
+}
+
 // LoadReviewFacts builds the impact.FactSource of the workspace without a full check: it runs the stages of
 // RunCheck that produce the facts (freeze the graph, load the model and the bindings, fetch the evidence kinds that
 // review dependencies read, resolve the bindings, compute the predicate coverage) and none of the rule evaluation,
@@ -35,45 +73,27 @@ func reviewNativeKinds() []string {
 //
 //nolint:ireturn // the fact source is the interface that the review code reads.
 func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource, error) {
-	chk := newChecker(opts)
-	defer chk.closeClient()
+	env := newRunEnv(opts)
+	defer env.closeClient()
 
-	if err := validateFlags(opts); err != nil {
-		return nil, err
-	}
-
-	wspace, err := workspace.Load(opts.Env.WorkspacePath, opts.Env.Profile)
-	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
-	}
-
-	selected, err := SelectProjects(wspace, opts.Projects)
+	prepared, err := prepareReviewState(ctx, opts, env)
 	if err != nil {
 		return nil, err
 	}
 
-	chk.environments, err = SelectEnvironments(wspace, opts.Environments)
-	if err != nil {
-		return nil, err
-	}
-
-	state, err := chk.freeze(ctx, wspace, selected)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := prepareFrozen(ctx, opts, wspace, state); err != nil {
-		return nil, err
-	}
-
+	wspace, state := prepared.wspace, prepared.state
 	caps := &policy.ProviderCaps{SupportedCanonicalKinds: state.caps.SupportedCanonicalKinds, Profile: state.caps.Profile, Families: state.caps.Families}
 
-	inp, err := chk.loadInputs(ctx, wspace, state, caps)
+	loaded, _, err := loadRunInputs(ctx, env, loadInputsIn{workspace: wspace, state: state, caps: caps})
 	if err != nil {
 		return nil, err
 	}
 
-	evidence, err := chk.fetchEvidenceOf(ctx, wspace, state, inp, reviewNativeKinds())
+	inp := loaded.inputs
+
+	evidence, _, err := fetchEvidence(ctx, env, &evidenceIn{
+		workspace: wspace, state: state, inputs: inp, assurance: loaded.assurance, nativeKinds: reviewNativeKinds(),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +103,10 @@ func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource
 		return nil, err
 	}
 
-	_, runCov := chk.buildScope(&coverageInput{wspace: wspace, state: state, evidence: evidence, bindings: &inp.bindings, workspaceFiles: workspaceFiles})
+	coverage, _ := buildScope(&coverageInput{
+		wspace: wspace, state: state, evidence: evidence, bindings: &inp.bindings,
+		workspaceFiles: workspaceFiles, selected: prepared.environments.Selected,
+	})
 
 	// The same helpers as `check`: the profile ID and the item digests go into approvals and the cache key.
 	profile := profileOf(&state.caps)
@@ -92,8 +115,8 @@ func LoadReviewFacts(ctx context.Context, opts *CheckOptions) (impact.FactSource
 	bindingSet := evidence.bindingSet
 
 	return NewReviewFacts(&ReviewFactsInput{
-		Evidence: &evidence.result, BindingSet: &bindingSet, Profile: profile, Model: inp.model, Git: chk.newGit(wspace.Root),
+		Evidence: &evidence.result, BindingSet: &bindingSet, Profile: profile, Model: inp.model, Git: env.newGit(wspace.Root),
 		Root: wspace.Root, ProviderVersion: state.caps.ExecutableVersion, AdapterSchema: state.caps.AdapterSchema,
-		Coverage: runCov.Predicates, Bindings: inp.bindings.Bindings, Environments: declared, Assurance: chk.reviewAssurance(),
+		Coverage: coverage.runCov.Predicates, Bindings: inp.bindings.Bindings, Environments: declared, Assurance: reviewAssurance(loaded.assurance),
 	}), nil
 }

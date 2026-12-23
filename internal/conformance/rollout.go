@@ -121,77 +121,94 @@ func modeOf(mode policy.Enforcement) policy.Enforcement {
 	return mode
 }
 
-// BuildRolloutReport builds the rollout report from a run: no new evaluation and no new evidence.
-func BuildRolloutReport(run *Run) *RolloutReport {
-	report := &RolloutReport{
-		SchemaVersion: RolloutSchemaVersion, RunID: run.Run.ID, FailOn: run.Summary.FailOn,
-		Rollback: run.Summary.Rollback, Families: []RolloutFamily{},
+type rolloutBuilder struct {
+	rows       map[rolloutKey]*RolloutFamily
+	byRule     map[string]*RuleResult
+	superseded map[string]bool
+}
+
+func newRolloutBuilder(ruleCount int) *rolloutBuilder {
+	return &rolloutBuilder{
+		rows:       map[rolloutKey]*RolloutFamily{},
+		byRule:     make(map[string]*RuleResult, ruleCount),
+		superseded: map[string]bool{},
 	}
+}
 
-	rows := map[rolloutKey]*RolloutFamily{}
-	byRule := make(map[string]*RuleResult, len(run.Rules))
-	superseded := map[string]bool{}
-
-	row := func(family, environment string) *RolloutFamily {
-		key := rolloutKey{family, environment}
-		if rows[key] == nil {
-			rows[key] = &RolloutFamily{Family: family, Environment: environment, Rules: []RolloutRule{}, Unknown: []RolloutUnknown{}, WouldBlock: []RolloutBlock{}}
-		}
-
-		return rows[key]
-	}
-
-	for i := range run.Rules {
-		rule := &run.Rules[i]
-		byRule[rule.RuleID] = rule
-
-		if len(rule.Obligations) == 0 {
-			addRuleResult(row(rule.Plan.Family, ""), rule)
-
-			continue
-		}
-
-		for j := range rule.Obligations {
-			obl := &rule.Obligations[j]
-			target := row(rule.Plan.Family, obl.Environment)
-			addMode(target, rule.RuleID, obl.Enforcement)
-
-			if obl.Superseded() {
-				superseded[obl.ID] = true
-				target.Superseded++
-
-				continue
-			}
-
-			target.Verdicts.add(obl.Verdict)
-
-			if obl.Verdict == VerdictUnknown {
-				target.Unknown = append(target.Unknown, obligationUnknown(rule, obl))
-			}
+func (b *rolloutBuilder) row(family, environment string) *RolloutFamily {
+	key := rolloutKey{family, environment}
+	if b.rows[key] == nil {
+		b.rows[key] = &RolloutFamily{
+			Family: family, Environment: environment, Rules: []RolloutRule{}, Unknown: []RolloutUnknown{}, WouldBlock: []RolloutBlock{},
 		}
 	}
 
-	for i := range run.Findings {
-		f := &run.Findings[i]
+	return b.rows[key]
+}
 
-		rule := byRule[f.RuleID]
-		if rule == nil || superseded[f.ObligationID] || !wouldBlock(f, run.Summary.FailOn) {
-			continue
-		}
+func (b *rolloutBuilder) addRule(rule *RuleResult) {
+	b.byRule[rule.RuleID] = rule
 
-		target := row(rule.Plan.Family, f.Environment)
-		target.WouldBlock = append(target.WouldBlock, RolloutBlock{
-			RuleID: f.RuleID, Fingerprint: f.Fingerprint, Severity: f.Severity, Kind: f.Kind, Message: f.Message,
-			ObligationID: f.ObligationID, Subject: f.Subject, Location: f.Location, Enforcement: f.Enforcement,
-		})
+	if len(rule.Obligations) == 0 {
+		addRuleResult(b.row(rule.Plan.Family, ""), rule)
+
+		return
 	}
 
-	for _, r := range rows {
+	for j := range rule.Obligations {
+		b.addObligation(rule, &rule.Obligations[j])
+	}
+}
+
+func (b *rolloutBuilder) addObligation(rule *RuleResult, obl *ObligationResult) {
+	target := b.row(rule.Plan.Family, obl.Environment)
+	addMode(target, rule.RuleID, obl.Enforcement)
+
+	if obl.Superseded() {
+		b.superseded[obl.ID] = true
+		target.Superseded++
+
+		return
+	}
+
+	target.Verdicts.Add(obl.Verdict)
+
+	if obl.Verdict == VerdictUnknown {
+		target.Unknown = append(target.Unknown, obligationUnknown(rule, obl))
+	}
+}
+
+func (b *rolloutBuilder) addFinding(f *Finding, failOn diag.Severity) {
+	rule, ok := b.blockingRule(f, failOn)
+	if !ok {
+		return
+	}
+
+	target := b.row(rule.Plan.Family, f.Environment)
+	target.WouldBlock = append(target.WouldBlock, RolloutBlock{
+		RuleID: f.RuleID, Fingerprint: f.Fingerprint, Severity: f.Severity, Kind: f.Kind, Message: f.Message,
+		ObligationID: f.ObligationID, Subject: f.Subject, Location: f.Location, Enforcement: f.Enforcement,
+	})
+}
+
+func (b *rolloutBuilder) blockingRule(f *Finding, failOn diag.Severity) (*RuleResult, bool) {
+	rule := b.byRule[f.RuleID]
+	if rule == nil || b.superseded[f.ObligationID] {
+		return nil, false
+	}
+
+	return rule, wouldBlock(f, failOn)
+}
+
+func (b *rolloutBuilder) families() []RolloutFamily {
+	out := make([]RolloutFamily, 0, len(b.rows))
+
+	for _, r := range b.rows {
 		finishRow(r)
-		report.Families = append(report.Families, *r)
+		out = append(out, *r)
 	}
 
-	slices.SortFunc(report.Families, func(a, b RolloutFamily) int {
+	slices.SortFunc(out, func(a, b RolloutFamily) int {
 		if c := canonjson.CompareUTF16(a.Family, b.Family); c != 0 {
 			return c
 		}
@@ -199,7 +216,25 @@ func BuildRolloutReport(run *Run) *RolloutReport {
 		return canonjson.CompareUTF16(a.Environment, b.Environment)
 	})
 
-	return report
+	return out
+}
+
+// BuildRolloutReport builds the rollout report from a run: no new evaluation and no new evidence.
+func BuildRolloutReport(run *Run) *RolloutReport {
+	builder := newRolloutBuilder(len(run.Rules))
+
+	for i := range run.Rules {
+		builder.addRule(&run.Rules[i])
+	}
+
+	for i := range run.Findings {
+		builder.addFinding(&run.Findings[i], run.Summary.FailOn)
+	}
+
+	return &RolloutReport{
+		SchemaVersion: RolloutSchemaVersion, RunID: run.Run.ID, FailOn: run.Summary.FailOn,
+		Rollback: run.Summary.Rollback, Families: builder.families(),
+	}
 }
 
 // wouldBlock says whether a finding blocks as soon as its mode gates: it is a live violation at or above the failure
@@ -213,21 +248,6 @@ func wouldBlock(f *Finding, failOn diag.Severity) bool {
 	asMandatory.Enforcement = policy.EnforcementMandatory
 
 	return IsFailing(&asMandatory, failOn)
-}
-
-func (c *RuleCounts) add(verdict RuleVerdict) {
-	switch verdict {
-	case VerdictPass:
-		c.Pass++
-	case VerdictViolation:
-		c.Violation++
-	case VerdictUnknown:
-		c.Unknown++
-	case VerdictNotApplicable:
-		c.NotApplicable++
-	case VerdictError:
-		c.Error++
-	}
 }
 
 func addMode(fam *RolloutFamily, ruleID string, mode policy.Enforcement) {
@@ -244,7 +264,7 @@ func addMode(fam *RolloutFamily, ruleID string, mode policy.Enforcement) {
 // no obligation).
 func addRuleResult(r *RolloutFamily, rule *RuleResult) {
 	addMode(r, rule.RuleID, rule.Enforcement)
-	r.Verdicts.add(rule.Verdict)
+	r.Verdicts.Add(rule.Verdict)
 
 	if rule.Verdict == VerdictUnknown {
 		r.Unknown = append(r.Unknown, ruleUnknown(rule))
@@ -366,32 +386,48 @@ func ruleUnknown(rule *RuleResult) RolloutUnknown {
 		out.Reason, out.Detail = rule.Reasons[0].Code, rule.Reasons[0].Message
 	}
 
-	if cov := rule.Coverage; cov != nil {
-		if cov.UnboundEndpoints > 0 {
-			out.Missing = append(out.Missing, RolloutMissing{
-				Kind:       MissingBinding,
-				Detail:     fmt.Sprintf("%d candidate edges have an endpoint that no binding maps to a CALM element", cov.UnboundEndpoints),
-				NextAction: NextActionResolveBinding,
-			})
-		}
-
-		for i := range cov.Predicates {
-			if p := &cov.Predicates[i]; !p.Complete() {
-				out.Missing = append(out.Missing, RolloutMissing{Kind: MissingCoverage, Subject: p.Predicate, Detail: predicateDetail(p), NextAction: nextActionEvidence})
-			}
-		}
-
-		if cov.Files.Ratio < cov.Required {
-			out.Missing = append(out.Missing, RolloutMissing{
-				Kind: MissingCoverage, Subject: "files", NextAction: nextActionConfig,
-				Detail: fmt.Sprintf("file coverage %.2f is below the required %.2f", cov.Files.Ratio, cov.Required),
-			})
-		}
+	if rule.Coverage != nil {
+		out.Missing = append(out.Missing, coverageMissing(rule.Coverage)...)
 	}
 
 	sortMissing(out.Missing)
 
 	return out
+}
+
+func coverageMissing(cov *Coverage) []RolloutMissing {
+	var missing []RolloutMissing
+
+	if cov.UnboundEndpoints > 0 {
+		missing = append(missing, RolloutMissing{
+			Kind:       MissingBinding,
+			Detail:     fmt.Sprintf("%d candidate edges have an endpoint that no binding maps to a CALM element", cov.UnboundEndpoints),
+			NextAction: NextActionResolveBinding,
+		})
+	}
+
+	missing = append(missing, incompletePredicateMissing(cov.Predicates)...)
+
+	if cov.Files.Ratio < cov.Required {
+		missing = append(missing, RolloutMissing{
+			Kind: MissingCoverage, Subject: "files", NextAction: nextActionConfig,
+			Detail: fmt.Sprintf("file coverage %.2f is below the required %.2f", cov.Files.Ratio, cov.Required),
+		})
+	}
+
+	return missing
+}
+
+func incompletePredicateMissing(predicates []observation.PredicateCoverage) []RolloutMissing {
+	var missing []RolloutMissing
+
+	for i := range predicates {
+		if p := &predicates[i]; !p.Complete() {
+			missing = append(missing, RolloutMissing{Kind: MissingCoverage, Subject: p.Predicate, Detail: predicateDetail(p), NextAction: nextActionEvidence})
+		}
+	}
+
+	return missing
 }
 
 func predicateDetail(p *observation.PredicateCoverage) string {
@@ -445,56 +481,64 @@ func (r *RolloutReport) Text(path string) string {
 	return out.String()
 }
 
+func rolloutLabel(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+
+	return value
+}
+
 func writeRolloutRow(out *strings.Builder, fam *RolloutFamily) {
-	family := fam.Family
-	if family == "" {
-		family = "(no family)"
-	}
-
-	environment := fam.Environment
-	if environment == "" {
-		environment = "(no environment)"
-	}
-
 	counts := fam.Verdicts
 	fmt.Fprintf(out, "  %s / %s: %s; pass %d, violation %d, unknown %d, not-applicable %d, error %d",
-		family, environment, fam.Enforcement, counts.Pass, counts.Violation, counts.Unknown, counts.NotApplicable, counts.Error)
+		rolloutLabel(fam.Family, "(no family)"), rolloutLabel(fam.Environment, "(no environment)"),
+		fam.Enforcement, counts.Pass, counts.Violation, counts.Unknown, counts.NotApplicable, counts.Error)
 
 	if fam.Superseded > 0 {
 		fmt.Fprintf(out, ", superseded %d", fam.Superseded)
 	}
 
 	out.WriteString("\n")
+	writeRolloutUnknowns(out, fam.Unknown)
+	writeRolloutBlocks(out, fam.WouldBlock)
+}
 
-	for i := range fam.Unknown {
+func writeRolloutUnknowns(out *strings.Builder, unknowns []RolloutUnknown) {
+	for i := range unknowns {
 		if i == previewLimit {
-			fmt.Fprintf(out, "    unknown: and %d more\n", len(fam.Unknown)-previewLimit)
+			fmt.Fprintf(out, "    unknown: and %d more\n", len(unknowns)-previewLimit)
 
-			break
+			return
 		}
 
-		unknown := &fam.Unknown[i]
-		fmt.Fprintf(out, "    unknown %s %s: %s", unknown.RuleID, unknown.Subject, unknown.Reason)
+		writeRolloutUnknown(out, &unknowns[i])
+	}
+}
 
-		for _, missing := range unknown.Missing {
-			fmt.Fprintf(out, "; missing %s", missing.Kind)
+func writeRolloutUnknown(out *strings.Builder, unknown *RolloutUnknown) {
+	fmt.Fprintf(out, "    unknown %s %s: %s", unknown.RuleID, unknown.Subject, unknown.Reason)
 
-			if missing.Subject != "" {
-				out.WriteString(" " + missing.Subject)
-			}
+	for _, missing := range unknown.Missing {
+		fmt.Fprintf(out, "; missing %s", missing.Kind)
+
+		if missing.Subject != "" {
+			out.WriteString(" " + missing.Subject)
 		}
-
-		out.WriteString("\n")
 	}
 
-	for i := range fam.WouldBlock {
-		if i == previewLimit {
-			fmt.Fprintf(out, "    would block if mandatory: and %d more\n", len(fam.WouldBlock)-previewLimit)
+	out.WriteString("\n")
+}
 
-			break
+func writeRolloutBlocks(out *strings.Builder, blocks []RolloutBlock) {
+	for i := range blocks {
+		if i == previewLimit {
+			fmt.Fprintf(out, "    would block if mandatory: and %d more\n", len(blocks)-previewLimit)
+
+			return
 		}
 
-		block := &fam.WouldBlock[i]
+		block := &blocks[i]
 		fmt.Fprintf(out, "    would block if mandatory: %s %s %s\n", block.RuleID, shortFingerprint(block.Fingerprint), block.Message)
 	}
 }

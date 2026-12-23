@@ -296,6 +296,34 @@ func (w *reviewAssessmentWorld) approve(bind *assessment.Binding) {
 	})
 }
 
+func requireReviewBaselineSecretBinding(t *testing.T, bind *assessment.Binding) {
+	t.Helper()
+
+	if len(bind.Unknown) != 0 || len(bind.Subject.Dependencies) != 1 {
+		t.Fatalf("binding = %+v", bind)
+	}
+
+	if bind.Subject.Dependencies[0].Identity != reviewSecretItem {
+		t.Fatalf("binding = %+v", bind)
+	}
+}
+
+func requireReviewRequiredAfterSecretDelete(t *testing.T, after *assessment.Result) {
+	t.Helper()
+
+	if after.Currency.State == assessment.CurrencyCurrent {
+		t.Fatalf("the assessment is current after the Secret declaration was deleted: %+v", after.Currency)
+	}
+
+	if !reviewHasRemovedSecretItem(after.Currency.Undisposed) {
+		t.Errorf("undisposed = %+v", after.Currency.Undisposed)
+	}
+
+	if after.Currency.State != assessment.CurrencyReviewRequired {
+		t.Errorf("state = %s (unknown %q, reasons %v), want review-required", after.Currency.State, after.Currency.UnknownReason, after.Currency.Reasons)
+	}
+}
+
 // Scenario: Secret declaration deleted (the removal trigger and the currency of the assessment).
 func TestReviewDeletedSecretDeclarationMakesTheAssessmentReviewRequired(t *testing.T) {
 	t.Parallel()
@@ -310,10 +338,7 @@ func TestReviewDeletedSecretDeclarationMakesTheAssessmentReviewRequired(t *testi
 		t.Fatal(err)
 	}
 
-	if len(bind.Unknown) != 0 || len(bind.Subject.Dependencies) != 1 || bind.Subject.Dependencies[0].Identity != reviewSecretItem {
-		t.Fatalf("binding = %+v", bind)
-	}
-
+	requireReviewBaselineSecretBinding(t, bind)
 	world.approve(bind)
 
 	current := evaluateReview(t, world.input(baseline.facts))
@@ -322,19 +347,7 @@ func TestReviewDeletedSecretDeclarationMakesTheAssessmentReviewRequired(t *testi
 	}
 
 	// The Secret manifest is deleted and the reference stays: the baseline item is removed, never "no change".
-	after := evaluateReview(t, world.input(variant.facts))
-
-	if after.Currency.State == assessment.CurrencyCurrent {
-		t.Fatalf("the assessment is current after the Secret declaration was deleted: %+v", after.Currency)
-	}
-
-	if !reviewHasRemovedSecretItem(after.Currency.Undisposed) {
-		t.Errorf("undisposed = %+v", after.Currency.Undisposed)
-	}
-
-	if after.Currency.State != assessment.CurrencyReviewRequired {
-		t.Errorf("state = %s (unknown %q, reasons %v), want review-required", after.Currency.State, after.Currency.UnknownReason, after.Currency.Reasons)
-	}
+	requireReviewRequiredAfterSecretDelete(t, evaluateReview(t, world.input(variant.facts)))
 }
 
 func evaluateReview(t *testing.T, in *assessment.EvalInput) *assessment.Result {

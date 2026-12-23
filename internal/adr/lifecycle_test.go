@@ -107,7 +107,7 @@ func TestLifecycleKeepsTheOriginalStatus(t *testing.T) {
 	ev := adr.EvidenceDecision{Status: "unknown", StatusText: "Ratified"}
 
 	mapped, _ := lc.Classify(ev.Status, ev.StatusText)
-	if mapped != "accepted" || ev.Status != "unknown" || ev.StatusText != "Ratified" {
+	if [3]string{mapped, ev.Status, ev.StatusText} != [3]string{"accepted", "unknown", "Ratified"} {
 		t.Errorf("mapped %q; original %q/%q must stay", mapped, ev.Status, ev.StatusText)
 	}
 }
@@ -120,4 +120,15 @@ func TestLifecycleRejectsABadStatusMap(t *testing.T) {
 
 	_, err = adr.NewLifecycle(nil, map[string]string{"Ratified": "accepted", "ratified": "draft"})
 	_ = wantDiag(t, err, diag.ADR005)
+}
+
+func TestLifecycleReportsFirstInvalidStatusMapKey(t *testing.T) {
+	t.Parallel()
+
+	for range 20 {
+		_, err := adr.NewLifecycle(nil, map[string]string{"b": "bad", "a": "bad"})
+		if err == nil || !strings.Contains(err.Error(), `"a"`) {
+			t.Fatalf("error = %v", err)
+		}
+	}
 }

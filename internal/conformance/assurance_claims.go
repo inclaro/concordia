@@ -10,48 +10,10 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/evidence"
 	"github.com/inclaro/concordia/internal/assurance/provenance"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/sarif"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/policy"
 )
-
-// LineageEntry is one container occurrence of `assurance.lineage` (spec artifact-provenance, "Provenance results are
-// reported and bundled"). It is the result of the exact lineage claim for the occurrence, with the deployment evidence
-// next to it, kept as separate facts: the rendered digest, the deployment record, and the workload observation.
-type LineageEntry struct {
-	// Environment is the declared environment of the rendered occurrence.
-	Environment string `json:"environment"`
-	// Occurrence names the workload, the container, and the image parts. A tag is shown as written and is never a
-	// version.
-	Occurrence provenance.OccurrenceRef `json:"occurrence"`
-	// Verdict is the result of the exact lineage claim: pass, violation, or unknown.
-	Verdict RuleVerdict `json:"verdict"`
-	// Reason is the closed reason of an unknown result.
-	Reason UnknownReason `json:"reason,omitempty"`
-	// Missing lists what an unknown result lacks (`digest`, `provenance`, `source-repository`).
-	Missing []string `json:"missing"`
-	Detail  string   `json:"detail"`
-	// Builder and Source are the builder and the declared source repository of the statement that decided the result.
-	// For a violation the builder is the observed evidence.
-	Builder string                `json:"builder,omitempty"`
-	Source  *provenance.SourceRef `json:"source,omitempty"`
-	// Statement is the provenance statement that decided the result.
-	Statement *provenance.Ref `json:"statement,omitempty"`
-	// TrustContract names the trust contract that the result was reached under, for every verdict.
-	TrustContract provenance.ContractRef `json:"trustContract"`
-	// Rejected are the statements that name the digest and cannot support the claim, with their reasons.
-	Rejected []provenance.Rejected `json:"rejected"`
-	// Deployment is what the admissible deployment records and workload observations say about the container.
-	Deployment LineageDeployment `json:"deployment"`
-}
-
-// LineageDeployment is the deployment evidence of one occurrence.
-type LineageDeployment struct {
-	DeployedDigest      provenance.DeployedDigest      `json:"deployedDigest"`
-	DeploymentSucceeded provenance.DeploymentSucceeded `json:"deploymentSucceeded"`
-	RuntimeDrift        provenance.RuntimeDrift        `json:"runtimeDrift"`
-	// Rejected are the records and observations of this container that cannot support a claim, with their reasons.
-	Rejected []provenance.Rejected `json:"rejected"`
-}
 
 // entry is the lineage section line of the occurrence.
 func (o *occurrenceEvidence) entry() LineageEntry {
@@ -82,28 +44,178 @@ func (o *occurrenceEvidence) entry() LineageEntry {
 // `check-outcome`, `quality-scenario-verdict`) have their own evaluators and rule families, with their own outcome
 // per subject; a `require.claim` rule that names one of them has no evaluation here and returns false, so the family
 // default applies: `unknown`, never a pass.
-func (c *checker) claimOutcomes(plan *policy.RulePlan) ([]ExternalOutcome, bool) {
+func claimOutcomes(input *assuranceIn, plan *policy.RulePlan) ([]ExternalOutcome, bool) {
 	claim := plan.Predicate.AssuranceClaim
-	if !c.hasAssuranceEvidence() || claim == nil {
+	if !hasAssuranceEvidence(input.assurance) || claim == nil {
 		return nil, false
 	}
 
-	id, environments := claims.ID(claim.ID), c.claimEnvironments(claim)
+	id, environments := claims.ID(claim.ID), claimEnvironments(input, claim)
 
 	if slices.Contains(renderedClaimIDs, id) {
-		return renderedOutcomes(c.assurance.ev, id, environments), true
+		return renderedOutcomes(input.assurance.ev, id, environments), true
 	}
 
 	if outcome, ok := occurrenceClaims[id]; ok {
-		return c.occurrenceOutcomes(environments, outcome), true
+		return occurrenceOutcomes(input.assurance, environments, outcome), true
+	}
+
+	if outcomes, ok := sarifClaimOutcomes(input.assurance.ev, id, environments); ok {
+		return outcomes, true
 	}
 
 	return nil, false
 }
 
+func sarifClaimOutcomes(assurEv *evidence.Evidence, claimID claims.ID, environments []string) ([]ExternalOutcome, bool) {
+	matching := matchingSARIFReports(assurEv, string(claimID))
+	if len(matching) == 0 {
+		if claimID != claims.EncryptedInTransit {
+			return nil, false
+		}
+
+		out := make([]ExternalOutcome, 0, len(environments))
+		for _, env := range environments {
+			out = append(out, ExternalOutcome{
+				Environment: env,
+				Verdict:     VerdictUnknown,
+				Reason:      ReasonNoEvidenceSupplied,
+				Detail:      "no SARIF scanner in assurance.scanners maps to claim " + string(claimID),
+			})
+		}
+
+		return out, true
+	}
+
+	var outcomes []ExternalOutcome
+	for _, env := range environments {
+		outcomes = append(outcomes, sarifOutcomesForEnv(string(claimID), env, matching)...)
+	}
+
+	return outcomes, true
+}
+
+func matchingSARIFReports(assurEv *evidence.Evidence, claimID string) []*sarif.Report {
+	if assurEv == nil {
+		return nil
+	}
+
+	var out []*sarif.Report
+
+	for _, report := range assurEv.Scanners {
+		if report != nil && report.MapsToClaim == claimID {
+			out = append(out, report)
+		}
+	}
+
+	return out
+}
+
+func sarifOutcomesForEnv(claimID, env string, reports []*sarif.Report) []ExternalOutcome {
+	var scoped []*sarif.Report
+
+	for _, report := range reports {
+		if sarifReportCoversEnv(report, env) {
+			scoped = append(scoped, report)
+		}
+	}
+
+	if len(scoped) == 0 {
+		return []ExternalOutcome{{
+			Environment: env,
+			Verdict:     VerdictUnknown,
+			Reason:      ReasonNoEvidenceSupplied,
+			Detail:      fmt.Sprintf("no SARIF scanner in assurance.scanners covers %s for claim %s", environmentName(env), claimID),
+		}}
+	}
+
+	var out []ExternalOutcome
+
+	for _, report := range scoped {
+		out = append(out, sarifOutcomesForReport(env, report)...)
+	}
+
+	return out
+}
+
+func sarifReportCoversEnv(report *sarif.Report, env string) bool {
+	if env == "" || report.Environment == "" {
+		return true
+	}
+
+	return report.Environment == env
+}
+
+func sarifOutcomesForReport(env string, report *sarif.Report) []ExternalOutcome {
+	switch {
+	case report.Status == sarif.StatusUnknown:
+		return []ExternalOutcome{sarifUnknownOutcome(env, report)}
+	case len(report.Findings) > 0 || report.Status == sarif.StatusViolation:
+		return sarifViolationOutcomes(env, report)
+	default:
+		return []ExternalOutcome{{
+			Environment: env,
+			Verdict:     VerdictPass,
+			Occurrence:  report.ScannerID,
+			Location:    &Location{Path: report.File},
+		}}
+	}
+}
+
+func sarifUnknownOutcome(env string, report *sarif.Report) ExternalOutcome {
+	label := report.ScannerID
+	if report.Tool != "" {
+		label = fmt.Sprintf("%s (%s)", report.ScannerID, report.Tool)
+	}
+
+	detail := fmt.Sprintf("SARIF scanner %s reported unknown status", label)
+	if report.Error != "" {
+		detail = fmt.Sprintf("SARIF scanner %s failed: %s", label, report.Error)
+	}
+
+	return ExternalOutcome{
+		Environment: env,
+		Verdict:     VerdictUnknown,
+		Reason:      ReasonCoverageIncomplete,
+		Occurrence:  report.ScannerID,
+		Location:    &Location{Path: report.File},
+		Detail:      detail,
+	}
+}
+
+func sarifViolationOutcomes(env string, report *sarif.Report) []ExternalOutcome {
+	out := make([]ExternalOutcome, 0, len(report.Findings))
+	for i := range report.Findings {
+		out = append(out, sarifFindingOutcome(env, report, &report.Findings[i]))
+	}
+
+	return out
+}
+
+func sarifFindingOutcome(env string, report *sarif.Report, finding *sarif.Finding) ExternalOutcome {
+	subject := ""
+	if len(finding.CalmNodes) > 0 {
+		subject = finding.CalmNodes[0]
+	}
+
+	var loc *Location
+	if finding.FilePath != "" {
+		loc = &Location{Path: finding.FilePath, Line: finding.StartLine}
+	}
+
+	return ExternalOutcome{
+		Environment: env,
+		Subject:     subject,
+		Verdict:     VerdictViolation,
+		Occurrence:  fmt.Sprintf("%s:%s:%s:%d", report.Tool, finding.RuleID, finding.FilePath, finding.StartLine),
+		Location:    loc,
+		Detail:      finding.Message,
+	}
+}
+
 // hasAssuranceEvidence says whether the run loaded assurance evidence.
-func (c *checker) hasAssuranceEvidence() bool {
-	return c.assurance != nil && c.assurance.ev != nil
+func hasAssuranceEvidence(run *assuranceRun) bool {
+	return run != nil && run.ev != nil
 }
 
 // renderedClaimIDs are the claims that the rendered documents give.
@@ -121,20 +233,20 @@ var occurrenceClaims = map[claims.ID]func(*occurrenceEvidence) ExternalOutcome{
 // claimEnvironments gives the environments that a claim rule is evaluated for: the environment that the rule names, or
 // else the environments of the run. A run with no declared environment evaluates the environments that the rendered
 // sources name; with none of those it has one unnamed environment, which the rendered claims report as missing.
-func (c *checker) claimEnvironments(claim *policy.ClaimRequirement) []string {
+func claimEnvironments(input *assuranceIn, claim *policy.ClaimRequirement) []string {
 	switch {
 	case claim.Environment != "":
-		return c.namedClaimEnvironment(claim)
-	case len(c.environments.Selected) > 0:
-		return slices.Clone(c.environments.Selected)
+		return namedClaimEnvironment(claim, input.environments.Excluded)
+	case len(input.environments.Selected) > 0:
+		return slices.Clone(input.environments.Selected)
 	}
 
-	return c.renderedEnvironments()
+	return renderedEnvironments(input.assurance)
 }
 
 // namedClaimEnvironment gives the environment that the claim names, none when the run excludes it.
-func (c *checker) namedClaimEnvironment(claim *policy.ClaimRequirement) []string {
-	if slices.Contains(c.environments.Excluded, claim.Environment) {
+func namedClaimEnvironment(claim *policy.ClaimRequirement, excluded []string) []string {
+	if slices.Contains(excluded, claim.Environment) {
 		return nil
 	}
 
@@ -142,10 +254,10 @@ func (c *checker) namedClaimEnvironment(claim *policy.ClaimRequirement) []string
 }
 
 // renderedEnvironments gives the environments that the rendered sources name, sorted, or one unnamed environment.
-func (c *checker) renderedEnvironments() []string {
+func renderedEnvironments(run *assuranceRun) []string {
 	var out []string
 
-	for _, result := range c.assurance.ev.Renders {
+	for _, result := range run.ev.Renders {
 		if !slices.Contains(out, result.Environment) {
 			out = append(out, result.Environment)
 		}
@@ -290,16 +402,16 @@ func renderedOutcomes(ev *evidence.Evidence, id claims.ID, environments []string
 // An environment with no rendered source, or with a source that is not complete, adds an `unknown` outcome of its own
 // with `rendered-evidence-missing`: its occurrences cannot all be known, so the claim never passes for the
 // environment as a whole.
-func (c *checker) occurrenceOutcomes(environments []string, outcome func(*occurrenceEvidence) ExternalOutcome) []ExternalOutcome {
-	return append(c.occurrenceGaps(environments), c.occurrenceResults(environments, outcome)...)
+func occurrenceOutcomes(run *assuranceRun, environments []string, outcome func(*occurrenceEvidence) ExternalOutcome) []ExternalOutcome {
+	return append(occurrenceGaps(run, environments), occurrenceResults(run, environments, outcome)...)
 }
 
 // occurrenceGaps gives the `unknown` outcome of each environment whose occurrences are not all known.
-func (c *checker) occurrenceGaps(environments []string) []ExternalOutcome {
+func occurrenceGaps(run *assuranceRun, environments []string) []ExternalOutcome {
 	var out []ExternalOutcome
 
 	for _, environment := range environments {
-		if gap, found := c.occurrenceGap(environment); found {
+		if gap, found := occurrenceGap(run, environment); found {
 			out = append(out, gap)
 		}
 	}
@@ -308,10 +420,10 @@ func (c *checker) occurrenceGaps(environments []string) []ExternalOutcome {
 }
 
 // occurrenceResults gives the outcome of each rendered container occurrence of the environments.
-func (c *checker) occurrenceResults(environments []string, outcome func(*occurrenceEvidence) ExternalOutcome) []ExternalOutcome {
+func occurrenceResults(run *assuranceRun, environments []string, outcome func(*occurrenceEvidence) ExternalOutcome) []ExternalOutcome {
 	var out []ExternalOutcome
 
-	claim := c.assurance.claimEvidence()
+	claim := run.claimEvidence()
 
 	for i := range claim.occurrences {
 		if occ := &claim.occurrences[i]; slices.Contains(environments, occ.occ.Workload.Environment) {
@@ -324,8 +436,8 @@ func (c *checker) occurrenceResults(environments []string, outcome func(*occurre
 
 // occurrenceGap gives the `unknown` outcome of an environment whose occurrences are not all known: it has no rendered
 // source, or a source that is not complete.
-func (c *checker) occurrenceGap(environment string) (ExternalOutcome, bool) {
-	sources := sourcesOf(c.assurance.ev, environment)
+func occurrenceGap(run *assuranceRun, environment string) (ExternalOutcome, bool) {
+	sources := sourcesOf(run.ev, environment)
 	if len(sources) == 0 {
 		return renderedEnvironment(claims.CompleteResourceSet, environment, sources), true
 	}

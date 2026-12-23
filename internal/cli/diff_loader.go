@@ -156,7 +156,7 @@ func (l *diffLoader) worktreeModel(ctx context.Context, wsp *workspace.Workspace
 
 	local, _, err := remote.ResolvePath(ctx, res, source)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	if !strings.HasPrefix(source, "https://") {
@@ -190,7 +190,7 @@ func (l *diffLoader) worktree(ctx context.Context) (*diffSide, error) {
 		return nil, err
 	}
 
-	side := &diffSide{kind: sideWorktree, value: sideWorktree}
+	side := &diffSide{kind: sideWorktree, value: sideWorktree, wsp: wsp}
 
 	if side.model, err = l.worktreeModel(ctx, wsp); err != nil {
 		return nil, err
@@ -240,47 +240,59 @@ type gitSnapshot struct {
 }
 
 func (l *diffLoader) gitRef(ctx context.Context, ref string) (*diffSide, error) {
-	wsp, err := l.workspace()
-	if err != nil {
-		return nil, err
-	}
-
-	git := l.app.Git(wsp.Root)
-
-	rev, err := git.ResolveRef(ctx, ref)
-	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
-	}
-
-	dir, err := l.tempDir()
+	snapshot, source, err := l.prepareGitSnapshot(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
 
 	side := &diffSide{kind: sideGitRef, value: ref}
 
-	source, err := gitRefSource(wsp)
-	if err != nil {
-		return nil, err
-	}
-
-	clone := *wsp
-	clone.Root = dir
-	snapshot := gitSnapshot{git: git, rev: rev, wsp: &clone, disk: wsp}
-
 	if side.model, err = snapshot.model(ctx, source); err != nil {
 		return nil, err
 	}
 
-	if err := snapshot.writeBindingFiles(ctx, wsp.Bindings.Files); err != nil {
+	if err := snapshot.writeBindingFiles(ctx, snapshot.disk.Bindings.Files); err != nil {
 		return nil, err
 	}
 
-	if side.bindings, err = bindingsOf(&clone, side.model); err != nil {
+	if side.bindings, err = bindingsOf(snapshot.wsp, side.model); err != nil {
 		return nil, err
+	}
+
+	if refWsp := snapshot.workspace(ctx, l.app.Opts.Profile); refWsp != nil {
+		side.wsp = refWsp
 	}
 
 	return side, nil
+}
+
+func (l *diffLoader) prepareGitSnapshot(ctx context.Context, ref string) (gitSnapshot, string, error) {
+	wsp, err := l.workspace()
+	if err != nil {
+		return gitSnapshot{}, "", err
+	}
+
+	git := l.app.Git(wsp.Root)
+
+	rev, err := git.ResolveRef(ctx, ref)
+	if err != nil {
+		return gitSnapshot{}, "", err
+	}
+
+	dir, err := l.tempDir()
+	if err != nil {
+		return gitSnapshot{}, "", err
+	}
+
+	source, err := gitRefSource(wsp)
+	if err != nil {
+		return gitSnapshot{}, "", err
+	}
+
+	clone := *wsp
+	clone.Root = dir
+
+	return gitSnapshot{git: git, rev: rev, wsp: &clone, disk: wsp}, source, nil
 }
 
 // gitRefSource gives the workspace-relative architecture source that a git ref can read.
@@ -303,7 +315,7 @@ func gitRefSource(wsp *workspace.Workspace) (string, error) {
 func (s gitSnapshot) model(ctx context.Context, source string) (*intent.ArchitectureModel, error) {
 	data, found, err := s.git.ShowFile(ctx, s.rev, source)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	if !found {
@@ -323,11 +335,46 @@ func (s gitSnapshot) model(ctx context.Context, source string) (*intent.Architec
 	return loadModelFile(ctx, target, modelLoadContext(s.wsp, urlMapping), nil)
 }
 
+// workspace loads the workspace configuration as of the revision, or nil if absent/unloadable.
+func (s gitSnapshot) workspace(ctx context.Context, profile string) *workspace.Workspace {
+	wsRel := workspaceRelPath(s.disk)
+
+	data, found, err := s.git.ShowFile(ctx, s.rev, wsRel)
+	if err != nil || !found {
+		return nil
+	}
+
+	target := filepath.Join(s.wsp.Root, filepath.FromSlash(wsRel))
+	if err := fsutil.WriteFileAtomic(target, data); err != nil {
+		return nil
+	}
+
+	loaded, err := workspace.Load(target, profile)
+	if err != nil {
+		return nil
+	}
+
+	return loaded
+}
+
+func workspaceRelPath(disk *workspace.Workspace) string {
+	if disk == nil || disk.Path == "" {
+		return workspace.DefaultFile
+	}
+
+	rel, err := filepath.Rel(disk.Root, disk.Path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return workspace.DefaultFile
+	}
+
+	return filepath.ToSlash(rel)
+}
+
 // writeBindingFiles copies the binding files that patterns match from the revision into the directory.
 func (s gitSnapshot) writeBindingFiles(ctx context.Context, patterns []string) error {
 	all, err := s.git.ListFilesAt(ctx, s.rev)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	match := fsutil.GlobMatcher(patterns)
@@ -339,7 +386,7 @@ func (s gitSnapshot) writeBindingFiles(ctx context.Context, patterns []string) e
 
 		content, ok, showErr := s.git.ShowFile(ctx, s.rev, file)
 		if showErr != nil {
-			return showErr //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return showErr
 		}
 
 		if !ok {
@@ -362,7 +409,7 @@ func (l *diffLoader) bundle(ctx context.Context, arg, abs string) (*diffSide, er
 	}
 
 	if _, err := bundle.Open(abs, dir); err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, err
 	}
 
 	text, err := os.ReadFile(filepath.Join(dir, "results", "results.json")) //nolint:gosec // the bundle was extracted into our temporary directory.
@@ -380,7 +427,7 @@ func (l *diffLoader) bundle(ctx context.Context, arg, abs string) (*diffSide, er
 		return nil, err
 	}
 
-	side := &diffSide{kind: sideBundle, value: arg, run: run}
+	side := &diffSide{kind: sideBundle, value: arg, run: run, wsp: wsp}
 
 	if side.model, err = bundleModel(ctx, wsp); err != nil {
 		return nil, err
@@ -400,6 +447,15 @@ func bundleModel(ctx context.Context, wsp *workspace.Workspace) (*intent.Archite
 		return nil, diag.Fail(diag.WRK010, diag.Detail("the bundle has no local architecture.source"))
 	}
 
+	abs, err := fsutil.Confine(wsp.Root, filepath.ToSlash(source))
+	if errors.Is(err, fsutil.ErrOutsideRoot) {
+		return nil, diag.Fail(diag.REP006, diag.Params{keyPath: source, keyDetail: err.Error()})
+	}
+
+	if err != nil {
+		abs = filepath.Join(wsp.Root, filepath.FromSlash(source))
+	}
+
 	urlMapping := map[string]string{}
 
 	if bundleHasFile(wsp, wsp.Architecture.URLMapping) {
@@ -411,7 +467,7 @@ func bundleModel(ctx context.Context, wsp *workspace.Workspace) (*intent.Archite
 		urlMapping = confinedMapping(wsp.Root, mapping)
 	}
 
-	return loadModelFile(ctx, wsp.ResolveInRoot(source), modelLoadContext(wsp, urlMapping), nil)
+	return loadModelFile(ctx, abs, modelLoadContext(wsp, urlMapping), nil)
 }
 
 // bundleHasFile says whether the workspace-relative path is a file that the bundle holds below the root of its
@@ -421,9 +477,9 @@ func bundleHasFile(wsp *workspace.Workspace, rel string) bool {
 		return false
 	}
 
-	abs, err := fsutil.Confine(wsp.Root, filepath.ToSlash(rel))
+	info, err := fsutil.StatConfined(wsp.Root, filepath.ToSlash(rel))
 
-	return err == nil && isFile(abs)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // confinedMapping keeps the entries of a bundle's URL mapping whose file stays below the root of the bundle. A bundle
@@ -455,7 +511,16 @@ func (l *diffLoader) bundleWorkspace(run *conformance.Run, inputs string) (*work
 		wsPath = "concordia.yaml"
 	}
 
-	wsp, err := workspace.Load(filepath.Join(inputs, filepath.FromSlash(wsPath)), l.app.Opts.Profile)
+	abs, err := fsutil.Confine(inputs, filepath.ToSlash(wsPath))
+	if errors.Is(err, fsutil.ErrOutsideRoot) {
+		return nil, diag.Fail(diag.REP006, diag.Params{keyPath: wsPath, keyDetail: err.Error()})
+	}
+
+	if err != nil {
+		abs = filepath.Join(inputs, filepath.FromSlash(wsPath))
+	}
+
+	wsp, err := workspace.Load(abs, l.app.Opts.Profile)
 	if err != nil {
 		return nil, fmt.Errorf("load the workspace of the bundle: %w", err)
 	}

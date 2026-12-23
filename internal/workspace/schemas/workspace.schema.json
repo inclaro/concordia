@@ -60,6 +60,9 @@
     "report": {
       "$ref": "#/$defs/report"
     },
+    "calibrate": {
+      "$ref": "#/$defs/calibrate"
+    },
     "profiles": {
       "type": "object",
       "additionalProperties": {
@@ -68,6 +71,21 @@
     }
   },
   "$defs": {
+    "calibrate": {
+      "description": "Configuration for active oracle calibration (`concordia calibrate`).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vigilanceProbes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "rate": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        }
+      }
+    },
     "adr": {
       "description": "ADR governance: the decision register files, the lifecycle profile and the scope triggers.",
       "type": "object",
@@ -139,6 +157,26 @@
         "paths": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
+        },
+        "digestMode": {
+          "type": "string",
+          "enum": ["strict", "tiered"]
+        },
+        "preAuthorizedEnvelopes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "maxTier"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "maxTier": { "type": "string", "enum": ["tier-2-recommended", "tier-3-no-impact"] },
+              "approvedBy": { "type": "string", "minLength": 1 },
+              "allowedPaths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "allowedKinds": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "allowNewExternalTargets": { "type": "boolean" }
+            }
+          }
         },
         "trustAnchor": {
           "type": "object",
@@ -399,6 +437,41 @@
               "items": { "type": "string", "minLength": 1 }
             }
           }
+        },
+        "scanners": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "tool", "format", "file", "mapsToClaim"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "tool": { "type": "string", "minLength": 1 },
+              "format": { "enum": ["sarif"] },
+              "file": { "type": "string", "minLength": 1 },
+              "mapsToClaim": { "type": "string", "minLength": 1 },
+              "environment": { "type": "string", "minLength": 1 },
+              "sha256": { "type": "string", "minLength": 1 },
+              "ruleIds": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "telemetry": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "format", "file"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "format": { "enum": ["otel-service-graph", "hubble", "tempo"] },
+              "file": { "type": "string", "minLength": 1 },
+              "environment": { "type": "string", "minLength": 1 }
+            }
+          }
         }
       }
     },
@@ -645,6 +718,9 @@
         },
         "runtime": {
           "$ref": "#/$defs/runtime"
+        },
+        "strictPin": {
+          "type": "boolean"
         }
       }
     },
@@ -684,6 +760,9 @@
         },
         "runtime": {
           "$ref": "#/$defs/runtime"
+        },
+        "strictPin": {
+          "type": "boolean"
         }
       }
     },

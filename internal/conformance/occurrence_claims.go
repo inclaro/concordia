@@ -43,7 +43,7 @@ func (r *obligationRun) computeBlock(need policy.Completeness) *claimBlock {
 			family, reg.Was, reg.LockDigest, reg.Now, reg.CurrentDigest)}
 	}
 
-	projects := scope.projectsOfNodes(slices.Concat([]string{r.ob.Subject}, r.ob.Relation.Target))
+	projects := scope.ProjectsOfNodes(slices.Concat([]string{r.ob.Subject}, r.ob.Relation.Target))
 
 	if failed := scope.FailedScopesOf(projects); len(failed) > 0 {
 		return &claimBlock{ReasonCoverageIncomplete, fmt.Sprintf("the scope %s failed: %s", failed[0].Project, failed[0].Reason)}
@@ -60,17 +60,10 @@ func (r *obligationRun) coverageBlock(family string, hasFamily bool, projects []
 
 	switch need {
 	case policy.CompletenessAny:
-		// Nothing is needed of the coverage, but an unsupported family stays unsupported: it blocks every claim.
-		if !supported || slices.ContainsFunc(records, func(p observation.PredicateCoverage) bool { return p.Status == observation.CoverageUnsupported }) {
-			return unsupportedObservationBlock()
-		}
-
-		return nil
+		return anyCompletenessBlock(supported, records)
 	case policy.CompletenessPartial:
-		claim.Coverage = slices.DeleteFunc(slices.Clone(records), func(p observation.PredicateCoverage) bool { return p.Status == observation.CoveragePartial })
-
-		if len(records) > 0 && len(claim.Coverage) == 0 {
-			return partialOnlyBlock(supported)
+		if block, done := partialCompletenessBlock(claim, records, supported); done {
+			return block
 		}
 	case policy.CompletenessComplete:
 	}
@@ -80,6 +73,47 @@ func (r *obligationRun) coverageBlock(family string, hasFamily bool, projects []
 	}
 
 	return nil
+}
+
+// anyCompletenessBlock checks whether an unsupported family blocks a CompletenessAny claim.
+func anyCompletenessBlock(supported bool, records []observation.PredicateCoverage) *claimBlock {
+	if !supported || hasUnsupportedCoverage(records) {
+		return unsupportedObservationBlock()
+	}
+
+	return nil
+}
+
+func hasUnsupportedCoverage(records []observation.PredicateCoverage) bool {
+	for i := range records {
+		if records[i].Status == observation.CoverageUnsupported {
+			return true
+		}
+	}
+
+	return false
+}
+
+func withoutPartialCoverage(records []observation.PredicateCoverage) []observation.PredicateCoverage {
+	out := make([]observation.PredicateCoverage, 0, len(records))
+
+	for i := range records {
+		if records[i].Status != observation.CoveragePartial {
+			out = append(out, records[i])
+		}
+	}
+
+	return out
+}
+
+// partialCompletenessBlock removes partial records for a CompletenessPartial claim and reports when all records were partial.
+func partialCompletenessBlock(claim *AbsenceInput, records []observation.PredicateCoverage, supported bool) (*claimBlock, bool) {
+	claim.Coverage = withoutPartialCoverage(records)
+	if len(records) > 0 && len(claim.Coverage) == 0 {
+		return partialOnlyBlock(supported), true
+	}
+
+	return nil, false
 }
 
 // familyUnsupported says whether the run reports the family as unsupported.

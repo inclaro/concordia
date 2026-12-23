@@ -17,6 +17,16 @@
         "classification": { "type": "string", "minLength": 1 }
       }
     },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin"],
+      "properties": {
+        "origin": { "enum": ["agent-inferred", "human-ratified"] },
+        "ratifiedBy": { "type": "string", "minLength": 1 },
+        "attestationRef": { "type": "string", "minLength": 1 }
+      }
+    },
     "node": {
       "type": "object",
       "additionalProperties": false,
@@ -25,6 +35,7 @@
         "owner": { "type": "string", "minLength": 1 },
         "tags": { "type": "array", "items": { "type": "string" } },
         "trust": { "$ref": "#/$defs/trust" },
+        "provenance": { "$ref": "#/$defs/provenance" },
         "bindings": {
           "type": "array",
           "items": {
@@ -357,7 +368,8 @@
       "additionalProperties": false,
       "properties": {
         "observation": { "$ref": "#/$defs/relationshipObservation" },
-        "trust": { "$ref": "#/$defs/trust" }
+        "trust": { "$ref": "#/$defs/trust" },
+        "provenance": { "$ref": "#/$defs/provenance" }
       }
     },
     "controlConfig": {

@@ -244,6 +244,7 @@ func TestDisjoint(t *testing.T) {
 		want bool
 	}{
 		{"nil applies to everything", nil, https, false},
+		{"not of nil conservatively may overlap", policy.Not(nil), https, false},
 		{"leaves with no common value", https, admin, true},
 		{"leaves with a common value", policy.Match(policy.DimensionProtocol, "https", "grpc"), policy.Match(policy.DimensionProtocol, "grpc"), false},
 		{"different dimensions may overlap", https, prod, false},
@@ -263,5 +264,19 @@ func TestDisjoint(t *testing.T) {
 		if got := policy.Disjoint(tc.b, tc.a); got != tc.want {
 			t.Errorf("%s: Disjoint(b, a) = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestConflictsWithNilNegationOperand(t *testing.T) {
+	t.Parallel()
+
+	refs := []policy.ObligationRef{
+		ref("required", "RULE-001", policy.ObligationRequired, policy.Not(nil)),
+		ref("forbidden", "RULE-002", policy.ObligationForbidden, policy.Match(policy.DimensionProtocol, "https")),
+	}
+
+	report := policy.DetectConflicts(refs, nil)
+	if len(report.Conflicts) != 1 || len(report.Losses) != 0 {
+		t.Errorf("conservative conflict report = %+v", report)
 	}
 }

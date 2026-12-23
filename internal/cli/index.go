@@ -21,9 +21,11 @@ import (
 const (
 	statusUnknown = "unknown"
 	statusError   = "error"
+	statusFailed  = "failed"
 	keyProject    = "project"
 
 	keyName            = "name"
+	keyMode            = "mode"
 	keyGraphGeneration = "graphGeneration"
 	keySourceRevision  = "sourceRevision"
 
@@ -37,6 +39,7 @@ type indexOptions struct {
 	include  []string
 	exclude  []string
 	persist  bool
+	force    bool
 }
 
 // Git gives the git port of a workspace root: Deps.NewGit, else the git CLI.
@@ -66,8 +69,9 @@ func newIndexCmd(host *Host) *cobra.Command {
 	}
 
 	cmd.Flags().StringArrayVar(&opts.projects, "project", nil, "workspace project name; repeatable (default: all projects)")
-	addChoiceFlag(cmd, false, &opts.mode, "mode", "CBM index mode", "fast", "moderate", "full")
+	addChoiceFlag(cmd, choiceFlag{target: &opts.mode, name: keyMode, usage: "CBM index mode", choices: []string{"fast", "moderate", "full"}})
 	cmd.Flags().BoolVar(&opts.persist, "persist", false, "write the CBM graph artifact to the repository")
+	cmd.Flags().BoolVar(&opts.force, "force", false, "re-index even when the repository files have not changed")
 	cmd.Flags().StringArrayVar(&opts.include, "include", nil, "coverage include glob; repeatable")
 	cmd.Flags().StringArrayVar(&opts.exclude, "exclude", nil, "coverage exclude glob; repeatable")
 
@@ -180,6 +184,10 @@ type indexSummary struct {
 }
 
 func indexHandler(ctx context.Context, app *Context, repoPath string, opts *indexOptions) error {
+	if err := requireFormat(app, modelFormatPretty, modelFormatJSON); err != nil {
+		return err
+	}
+
 	wsp, err := app.LoadWorkspace()
 	if err != nil {
 		return err
@@ -187,7 +195,7 @@ func indexHandler(ctx context.Context, app *Context, repoPath string, opts *inde
 
 	selected, err := conformance.SelectProjects(wsp, opts.projects)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	if repoPath != "" && len(selected) != 1 {
@@ -203,13 +211,15 @@ func indexHandler(ctx context.Context, app *Context, repoPath string, opts *inde
 }
 
 // indexProjects indexes the selected projects of the workspace and writes their coverage files.
-func indexProjects(ctx context.Context, app *Context, wsp *workspace.Workspace, opts *indexOptions) ([]indexSummary, error) {
+func indexProjects(ctx context.Context, app *Context, wsp *workspace.Workspace, opts *indexOptions) error {
 	selected, err := conformance.SelectProjects(wsp, opts.projects)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
-	return indexSelected(ctx, &indexRequest{app: app, wsp: wsp, opts: opts, selected: selected})
+	_, err = indexSelected(ctx, &indexRequest{app: app, wsp: wsp, opts: opts, selected: selected})
+
+	return err
 }
 
 // indexRepository calls `index_repository` and gives CO-OBS-001 when CBM reports an error. It gives the
@@ -217,7 +227,7 @@ func indexProjects(ctx context.Context, app *Context, wsp *workspace.Workspace, 
 func indexRepository(ctx context.Context, client observation.Client, args map[string]any) (observation.IndexResult, error) {
 	raw, err := client.Call(ctx, "index_repository", args)
 	if err != nil {
-		return observation.IndexResult{}, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return observation.IndexResult{}, err
 	}
 
 	var indexed indexRepositoryResult
@@ -225,7 +235,7 @@ func indexRepository(ctx context.Context, client observation.Client, args map[st
 		return observation.IndexResult{}, fmt.Errorf("decode index_repository: %w", err)
 	}
 
-	if indexed.Status == statusError {
+	if indexed.Status == statusError || indexed.Status == statusFailed {
 		detail := "index_repository failed"
 		if indexed.Hint != "" {
 			detail += ": " + indexed.Hint
@@ -234,7 +244,7 @@ func indexRepository(ctx context.Context, client observation.Client, args map[st
 		return observation.IndexResult{}, diag.Fail(diag.OBS001, diag.Detail(detail))
 	}
 
-	return observation.ParseIndexResult(raw) //nolint:wrapcheck // already has context.
+	return observation.ParseIndexResult(raw)
 }
 
 // writeIndexSummaries writes the summaries: the text of each project, or the JSON of the one summary or of the

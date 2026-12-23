@@ -43,6 +43,7 @@ func NewRegistry() *Registry {
 	c := jsonschema.NewCompiler()
 	c.DefaultDraft(jsonschema.Draft2020)
 	c.AssertFormat()
+	c.UseLoader(nil)
 
 	return &Registry{compiler: c}
 }
@@ -77,6 +78,15 @@ func (r *Registry) Add(doc []byte) (string, error) {
 	}
 
 	return id, nil
+}
+
+// AddParsed registers an already parsed schema. The caller must keep tree immutable.
+func (r *Registry) AddParsed(id string, tree any) error {
+	if err := r.compiler.AddResource(id, tree); err != nil {
+		return fmt.Errorf("add schema %s: %w", id, err)
+	}
+
+	return nil
 }
 
 // AddFS registers every "*.json" file directly inside dir of fsys.

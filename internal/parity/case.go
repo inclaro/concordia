@@ -79,49 +79,98 @@ func LoadCase(dir string) (Case, error) {
 	return parsed, nil
 }
 
+var modeRequiredFields = map[string][3]bool{
+	ModeArchitecture:            {true, false, false},
+	ModeArchitectureWithPattern: {true, true, false},
+	ModePattern:                 {false, true, false},
+	ModeTimeline:                {false, false, true},
+}
+
+type runField struct {
+	name  string
+	value string
+}
+
+type caseRunCheck struct {
+	run *Run
+	dir string
+}
+
 // checkRun checks that the run has exactly the files of its mode and that they exist.
 func checkRun(dir string, run *Run) error {
-	var want [3]bool // architecture, pattern, timeline
-
-	switch run.Mode {
-	case ModeArchitecture:
-		want = [3]bool{true, false, false}
-	case ModeArchitectureWithPattern:
-		want = [3]bool{true, true, false}
-	case ModePattern:
-		want = [3]bool{false, true, false}
-	case ModeTimeline:
-		want = [3]bool{false, false, true}
-	default:
-		return fmt.Errorf("unknown mode %q", run.Mode)
+	check := &caseRunCheck{dir: dir, run: run}
+	if err := check.checkModeFields(); err != nil {
+		return err
 	}
 
-	fields := []struct {
-		name  string
-		value string
-	}{{"architecture", run.Architecture}, {"pattern", run.Pattern}, {"timeline", run.Timeline}}
+	return check.checkFilesExist()
+}
+
+func (c *caseRunCheck) checkModeFields() error {
+	want, ok := modeRequiredFields[c.run.Mode]
+	if !ok {
+		return fmt.Errorf("unknown mode %q", c.run.Mode)
+	}
+
+	fields := []runField{
+		{"architecture", c.run.Architecture},
+		{"pattern", c.run.Pattern},
+		{"timeline", c.run.Timeline},
+	}
 
 	for i, f := range fields {
-		switch {
-		case want[i] && f.value == "":
-			return fmt.Errorf("mode %s needs %s", run.Mode, f.name)
-		case !want[i] && f.value != "":
-			return fmt.Errorf("mode %s does not allow %s", run.Mode, f.name)
+		if err := c.checkField(f, want[i]); err != nil {
+			return err
 		}
 	}
 
-	for _, file := range []string{run.Architecture, run.Pattern, run.Timeline, run.URLMapping} {
-		if file == "" {
-			continue
+	return nil
+}
+
+func (c *caseRunCheck) checkField(field runField, required bool) error {
+	if required {
+		if field.value == "" {
+			return fmt.Errorf("mode %s needs %s", c.run.Mode, field.name)
 		}
 
-		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(file))); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("missing file %s", file)
-			}
+		return nil
+	}
 
-			return fmt.Errorf("stat %s: %w", file, err)
+	if field.value != "" {
+		return fmt.Errorf("mode %s does not allow %s", c.run.Mode, field.name)
+	}
+
+	return nil
+}
+
+func (c *caseRunCheck) checkFilesExist() error {
+	files := []runField{
+		{value: c.run.Architecture},
+		{value: c.run.Pattern},
+		{value: c.run.Timeline},
+		{value: c.run.URLMapping},
+	}
+
+	for _, f := range files {
+		if err := c.checkFile(f); err != nil {
+			return err
 		}
+	}
+
+	return nil
+}
+
+func (c *caseRunCheck) checkFile(field runField) error {
+	if field.value == "" {
+		return nil
+	}
+
+	if _, err := os.Stat(filepath.Join(c.dir, filepath.FromSlash(field.value))); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("missing file %s", field.value)
+		}
+
+		return fmt.Errorf("stat %s: %w", field.value, err)
 	}
 
 	return nil

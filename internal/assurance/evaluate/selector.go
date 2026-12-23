@@ -37,15 +37,30 @@ type LabelSelector struct {
 // selector that Kubernetes would reject (an unknown operator, `In` without values, `Exists` with values) gives an
 // error, and the caller must not read it as match or as no match.
 func (s LabelSelector) Matches(labels map[string]string) (bool, error) {
-	matched := true
+	labelsMatched := matchesLabels(s.MatchLabels, labels)
 
-	for key, want := range s.MatchLabels {
-		if got, ok := labels[key]; !ok || got != want {
-			matched = false
+	exprMatched, err := matchesExpressions(s.MatchExpressions, labels)
+	if err != nil {
+		return false, err
+	}
+
+	return labelsMatched && exprMatched, nil
+}
+
+func matchesLabels(want, labels map[string]string) bool {
+	for key, val := range want {
+		if got, ok := labels[key]; !ok || got != val {
+			return false
 		}
 	}
 
-	for _, req := range s.MatchExpressions {
+	return true
+}
+
+func matchesExpressions(reqs []Requirement, labels map[string]string) (bool, error) {
+	matched := true
+
+	for _, req := range reqs {
 		ok, err := req.matches(labels)
 		if err != nil {
 			return false, err

@@ -43,6 +43,12 @@ func TestFakeCBM(t *testing.T) {
 	os.Exit(serveFake(mode))
 }
 
+type fakeServer struct {
+	in          *bufio.Reader
+	starts      int
+	initialized bool
+}
+
 // serveFake answers the requests on stdin until it closes, and gives the exit code.
 func serveFake(mode string) int {
 	starts := appendLine(os.Getenv(fakeStartsEnv), "start")
@@ -53,11 +59,14 @@ func serveFake(mode string) int {
 		return 1
 	}
 
-	in := bufio.NewReader(os.Stdin)
-	initialized := false
+	srv := &fakeServer{in: bufio.NewReader(os.Stdin), starts: starts}
 
+	return srv.run()
+}
+
+func (s *fakeServer) run() int {
 	for {
-		line, err := in.ReadBytes('\n')
+		line, err := s.in.ReadBytes('\n')
 		if err != nil {
 			appendLine(os.Getenv(fakeStoppedEnv), "stopped")
 
@@ -69,70 +78,99 @@ func serveFake(mode string) int {
 			continue
 		}
 
-		switch req.Method {
-		case "initialize":
-			reply(*req.ID, map[string]any{"protocolVersion": "2025-06-18", "serverInfo": map[string]any{"name": "fake"}})
-		case "notifications/initialized":
-			initialized = true
-		case "tools/call":
-			if !initialized {
-				replyError(*req.ID, "not initialized")
+		s.handleRequest(&req)
+	}
+}
 
-				continue
-			}
-
-			serveTool(*req.ID, &req, starts, in)
-		default:
-			if req.ID != nil {
-				replyError(*req.ID, "method not found")
-			}
+func (s *fakeServer) handleRequest(req *fakeRequest) {
+	switch req.Method {
+	case "initialize":
+		reply(*req.ID, map[string]any{"protocolVersion": "2025-06-18", "serverInfo": map[string]any{"name": "fake"}})
+	case "notifications/initialized":
+		s.initialized = true
+	case "tools/call":
+		s.handleToolCall(req)
+	default:
+		if req.ID != nil {
+			replyError(*req.ID, "method not found")
 		}
 	}
 }
 
-// serveTool answers a tool call. The argument `behave` picks what the fake does.
-func serveTool(id int64, req *fakeRequest, starts int, in *bufio.Reader) {
-	behave, _ := req.Params.Arguments["behave"].(string)
+func (s *fakeServer) handleToolCall(req *fakeRequest) {
+	if !s.initialized {
+		replyError(*req.ID, "not initialized")
 
-	switch behave {
-	case "error-body":
+		return
+	}
+
+	s.serveTool(*req.ID, req)
+}
+
+type fakeBehaviorHandler func(s *fakeServer, id int64, req *fakeRequest)
+
+var fakeToolBehaviors = map[string]fakeBehaviorHandler{
+	"error-body": func(_ *fakeServer, id int64, _ *fakeRequest) {
 		replyText(id, `{"error":"project not found or not indexed","hint":"x"}`, false)
-	case "boom":
+	},
+	"boom": func(_ *fakeServer, id int64, _ *fakeRequest) {
 		replyText(id, `{"error":"boom"}`, false)
-	case "not-json":
+	},
+	"not-json": func(_ *fakeServer, id int64, _ *fakeRequest) {
 		replyText(id, "hello", false)
-	case "is-error":
+	},
+	"is-error": func(_ *fakeServer, id int64, _ *fakeRequest) {
 		replyText(id, "unknown tool: x", true)
-	case "rpc-error":
+	},
+	"rpc-error": func(_ *fakeServer, id int64, _ *fakeRequest) {
 		replyError(id, "invalid params")
-	case "noise":
+	},
+	"noise": func(_ *fakeServer, id int64, req *fakeRequest) {
 		writeLine(`{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info"}}`)
 		writeLine("")
 		replyEcho(id, req)
-	case "server-request":
-		pingClient(in)
+	},
+	"server-request": func(s *fakeServer, id int64, req *fakeRequest) {
+		pingClient(s.in)
 		replyEcho(id, req)
-	case "wrong-id":
+	},
+	"wrong-id": func(_ *fakeServer, id int64, req *fakeRequest) {
 		replyEcho(id+100, req)
-	case "garbage":
+	},
+	"garbage": func(_ *fakeServer, _ int64, _ *fakeRequest) {
 		writeLine("this is not json")
-	case "hang":
+	},
+	"hang": func(_ *fakeServer, _ int64, _ *fakeRequest) {
 		time.Sleep(time.Minute)
-	case "hang-first":
-		if starts == 1 {
+	},
+	"hang-first": func(s *fakeServer, id int64, req *fakeRequest) {
+		if s.starts == 1 {
 			time.Sleep(time.Minute)
 		}
 
 		replyEcho(id, req)
-	case "die":
+	},
+	"die": func(_ *fakeServer, _ int64, _ *fakeRequest) {
 		_, _ = fmt.Fprint(os.Stderr, "level=info noise\nbad cypher here\n")
 
 		os.Exit(1)
-	case "big":
+	},
+	"big": func(_ *fakeServer, id int64, _ *fakeRequest) {
 		replyText(id, mustJSON(map[string]string{"data": strings.Repeat("x", fakeBigBytes)}), false)
-	default:
-		replyEcho(id, req)
+	},
+}
+
+// serveTool answers a tool call. The argument `behave` picks what the fake does.
+func (s *fakeServer) serveTool(id int64, req *fakeRequest) {
+	behave, _ := req.Params.Arguments["behave"].(string)
+
+	if handler, ok := fakeToolBehaviors[behave]; ok {
+		handler(s, id, req)
+
+		return
 	}
+
+	replyEcho(id, req)
 }
 
 // pingClient sends a request of the server, as CBM can do during a call, and waits for the client's answer. It
@@ -145,6 +183,12 @@ func pingClient(in *bufio.Reader) {
 		os.Exit(1)
 	}
 
+	if !isExpectedPingError(line) {
+		time.Sleep(time.Minute)
+	}
+}
+
+func isExpectedPingError(line []byte) bool {
 	var answer struct {
 		ID    string `json:"id"`
 		Error struct {
@@ -152,9 +196,11 @@ func pingClient(in *bufio.Reader) {
 		} `json:"error"`
 	}
 
-	if json.Unmarshal(line, &answer) != nil || answer.ID != "server-1" || answer.Error.Code != -32601 {
-		time.Sleep(time.Minute)
+	if json.Unmarshal(line, &answer) != nil {
+		return false
 	}
+
+	return answer.ID == "server-1" && answer.Error.Code == -32601
 }
 
 // replyEcho answers with the process ID, the working directory, the tool, and the arguments.

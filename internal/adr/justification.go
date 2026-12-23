@@ -34,47 +34,13 @@ type JustificationResult struct {
 //
 // The results are sorted by rule ref.
 func EvaluateJustification(decisions []*Decision, class Classifier) []JustificationResult {
-	linked := map[string]*JustificationResult{}
-
-	for _, d := range decisions {
-		for _, link := range d.Entry.EnforcedBy {
-			res := linked[link.String()]
-			if res == nil {
-				res = &JustificationResult{Rule: RuleRef{Rule: link.Rule, PackID: link.PackID, PackVersion: link.PackVersion}}
-				linked[link.String()] = res
-			}
-
-			if !slices.Contains(res.LinkedBy, d) {
-				res.LinkedBy = append(res.LinkedBy, d)
-			}
-		}
-	}
-
+	linked := groupLinkedDecisions(decisions)
 	results := make([]JustificationResult, 0, len(linked))
 
 	for _, res := range linked {
-		plan := class.Plan(res.Rule)
-		if plan == nil {
-			continue
+		if judgeJustification(res, class) {
+			results = append(results, *res)
 		}
-
-		res.Mandatory = class.Mandatory(plan)
-
-		switch {
-		case !res.Mandatory:
-			res.Verdict = conformance.VerdictNotApplicable
-		case slices.ContainsFunc(res.LinkedBy, (*Decision).Justifies):
-			res.Verdict = conformance.VerdictPass
-		default:
-			res.Open = slices.Clone(res.LinkedBy)
-			res.Verdict = conformance.VerdictViolation
-
-			if !slices.ContainsFunc(res.LinkedBy, func(d *Decision) bool { return !d.Unresolved() }) {
-				res.Verdict = conformance.VerdictUnknown
-			}
-		}
-
-		results = append(results, *res)
 	}
 
 	slices.SortFunc(results, func(x, y JustificationResult) int {
@@ -82,4 +48,59 @@ func EvaluateJustification(decisions []*Decision, class Classifier) []Justificat
 	})
 
 	return results
+}
+
+func groupLinkedDecisions(decisions []*Decision) map[string]*JustificationResult {
+	linked := map[string]*JustificationResult{}
+
+	for _, dec := range decisions {
+		for _, link := range dec.Entry.EnforcedBy {
+			addLinkedDecision(linked, dec, link)
+		}
+	}
+
+	return linked
+}
+
+func addLinkedDecision(linked map[string]*JustificationResult, dec *Decision, link RuleRef) {
+	key := link.String()
+
+	res := linked[key]
+	if res == nil {
+		res = &JustificationResult{Rule: RuleRef{Rule: link.Rule, PackID: link.PackID, PackVersion: link.PackVersion}}
+		linked[key] = res
+	}
+
+	if !slices.Contains(res.LinkedBy, dec) {
+		res.LinkedBy = append(res.LinkedBy, dec)
+	}
+}
+
+func judgeJustification(res *JustificationResult, class Classifier) bool {
+	plan := class.Plan(res.Rule)
+	if plan == nil {
+		return false
+	}
+
+	res.Mandatory = class.Mandatory(plan)
+	if !res.Mandatory {
+		res.Verdict = conformance.VerdictNotApplicable
+
+		return true
+	}
+
+	if slices.ContainsFunc(res.LinkedBy, (*Decision).Justifies) {
+		res.Verdict = conformance.VerdictPass
+
+		return true
+	}
+
+	res.Open = slices.Clone(res.LinkedBy)
+	res.Verdict = conformance.VerdictViolation
+
+	if !slices.ContainsFunc(res.LinkedBy, func(d *Decision) bool { return !d.Unresolved() }) {
+		res.Verdict = conformance.VerdictUnknown
+	}
+
+	return true
 }

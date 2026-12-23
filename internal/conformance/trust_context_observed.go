@@ -30,24 +30,35 @@ func (d *trustDerivation) observedCrossings(declared map[[2]string]struct{}) []t
 	scan := ScanEdges(d.input.Reconcile, remoteCallKinds)
 	set := &observedFlowSet{d: d, seen: map[string]struct{}{}}
 
-	for _, edge := range scan.Bound {
-		if pair, ok := undeclaredBoundPair(edge, declared); ok {
-			set.add(d.boundFlow(pair))
-		}
-	}
-
-	for _, edge := range scan.HalfBound {
-		if hasOneBoundSource(edge) {
-			set.add(d.externalFlow(edge))
-		}
-	}
+	set.addBoundEdges(scan.Bound, declared)
+	set.addHalfBoundEdges(scan.HalfBound)
 
 	return set.out
 }
 
+func (s *observedFlowSet) addBoundEdges(edges []*BoundEdge, declared map[[2]string]struct{}) {
+	for _, edge := range edges {
+		if pair, ok := undeclaredBoundPair(edge, declared); ok {
+			s.add(s.d.boundFlow(pair))
+		}
+	}
+}
+
+func (s *observedFlowSet) addHalfBoundEdges(edges []*BoundEdge) {
+	for _, edge := range edges {
+		if hasOneBoundSource(edge) {
+			s.add(s.d.externalFlow(edge))
+		}
+	}
+}
+
 // undeclaredBoundPair gives the nodes of a call between two distinct bound nodes that no relationship declares.
 func undeclaredBoundPair(edge *BoundEdge, declared map[[2]string]struct{}) ([2]string, bool) {
-	if len(edge.FromIDs) != 1 || len(edge.ToIDs) != 1 || edge.FromIDs[0] == edge.ToIDs[0] {
+	if len(edge.FromIDs) != 1 || len(edge.ToIDs) != 1 {
+		return [2]string{}, false
+	}
+
+	if edge.FromIDs[0] == edge.ToIDs[0] {
 		return [2]string{}, false
 	}
 

@@ -3,21 +3,13 @@ package conformance
 import (
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/intent"
 	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/trust"
 )
-
-// TrustResult is the `trust` object of results.json: the boundary crossings of the
-// evaluated relationships, flow steps and observed flows. The key is left out when
-// the workspace declares no trust value, so the result of such a run is the one of
-// before (schemaVersion stays 1.1).
-type TrustResult struct {
-	// Crossings has one entry for each flow and dimension, sorted by (flow, dimension). Never nil.
-	Crossings []trust.Crossing `json:"crossings"`
-}
 
 // remoteCallKinds are the observed edge kinds that cross a process boundary. Only
 // they give observed flows; a plain call inside one process is not a flow between two
@@ -39,17 +31,22 @@ type trustInput struct {
 	Vocab     trust.Vocabulary
 }
 
+type trustOut struct {
+	// trust is nil when no node, relationship, or binding declares trust.
+	trust *TrustResult
+}
+
 // deriveTrust gives the trust section of a run: one crossing per dimension for each
 // `connects` and `interacts` relationship, each declared flow step, and each observed
 // remote call between bound nodes that no relationship declares, or to a destination
-// that no binding maps. It gives nil when no node, relationship, or binding declares
+// that no binding maps. Its trust result is nil when no node, relationship, or binding declares
 // any trust value, because then every crossing would be `unknown` and say nothing.
 //
 // The result depends on explicit values only: node names, namespaces, tags, and
 // paths never produce a value (SEC-02).
-func deriveTrust(input *trustInput) *TrustResult {
+func deriveTrust(input *trustInput) trustOut {
 	if input.Model == nil || !declaresTrust(input) {
-		return nil
+		return trustOut{}
 	}
 
 	derivation := &trustDerivation{input: input, ends: endpointTrust(input)}
@@ -73,7 +70,7 @@ func deriveTrust(input *trustInput) *TrustResult {
 
 	trust.Sort(crossings)
 
-	return &TrustResult{Crossings: crossings}
+	return trustOut{trust: &TrustResult{Crossings: crossings}}
 }
 
 // trustDerivation derives the crossings of one run from the trust of its endpoints.
@@ -107,18 +104,77 @@ func (d *trustDerivation) relationshipCrossings(rel *intent.RelationshipDeclarat
 func (d *trustDerivation) flowStepCrossings(flow *intent.FlowDeclaration, rels map[string]*intent.RelationshipDeclaration) []trust.Crossing {
 	var out []trust.Crossing
 
+	labels := flowStepLabels(flow.ID, flow.Transitions)
+
 	for i := range flow.Transitions {
 		step := &flow.Transitions[i]
 		if rel, ok := rels[step.RelationshipID]; ok {
-			out = append(out, d.stepCrossings(flow.ID, step, rel)...)
+			out = append(out, d.stepCrossings(labels[i], step, rel)...)
 		}
 	}
 
 	return out
 }
 
+type stepGroupKey struct {
+	relID string
+	seq   int
+}
+
+type stepMultiplicity struct {
+	seqTotal  int
+	pairTotal int
+	pairIndex int
+}
+
+// flowStepLabels gives a unique base ID per transition in a flow. Unique
+// sequence numbers keep "<flow>/<seq>"; parallel transitions sharing a sequence
+// number append "/<relID>", and repeated "(seq, relID)" pairs append ":<n>".
+func flowStepLabels(flowName string, transitions []intent.FlowTransition) []string {
+	seqCounts := map[int]int{}
+	pairCounts := map[stepGroupKey]int{}
+
+	for i := range transitions {
+		t := &transitions[i]
+		seqCounts[t.Sequence]++
+		pairCounts[stepGroupKey{seq: t.Sequence, relID: t.RelationshipID}]++
+	}
+
+	seen := map[stepGroupKey]int{}
+	labels := make([]string, len(transitions))
+
+	for i := range transitions {
+		t := &transitions[i]
+		key := stepGroupKey{seq: t.Sequence, relID: t.RelationshipID}
+		seen[key]++
+		labels[i] = formatStepLabel(flowName, t, stepMultiplicity{
+			seqTotal:  seqCounts[t.Sequence],
+			pairTotal: pairCounts[key],
+			pairIndex: seen[key],
+		})
+	}
+
+	return labels
+}
+
+var stepRelIDEscaper = strings.NewReplacer("%", "%25", "/", "%2F", ":", "%3A")
+
+func formatStepLabel(flowName string, step *intent.FlowTransition, mult stepMultiplicity) string {
+	base := flowName + "/" + strconv.Itoa(step.Sequence)
+	if mult.seqTotal <= 1 {
+		return base
+	}
+
+	base += "/" + stepRelIDEscaper.Replace(step.RelationshipID)
+	if mult.pairTotal <= 1 {
+		return base
+	}
+
+	return base + ":" + strconv.Itoa(mult.pairIndex)
+}
+
 // stepCrossings gives the crossings of one step: the pairs of its relationship, reversed when the step runs backwards.
-func (d *trustDerivation) stepCrossings(flowName string, step *intent.FlowTransition, rel *intent.RelationshipDeclaration) []trust.Crossing {
+func (d *trustDerivation) stepCrossings(baseID string, step *intent.FlowTransition, rel *intent.RelationshipDeclaration) []trust.Crossing {
 	pairs := relationshipPairs(rel)
 	out := make([]trust.Crossing, 0, len(pairs))
 
@@ -129,7 +185,7 @@ func (d *trustDerivation) stepCrossings(flowName string, step *intent.FlowTransi
 		}
 
 		out = append(out, trust.Crossings(d.input.Vocab, &trust.Flow{
-			ID:   flowName + "/" + strconv.Itoa(step.Sequence) + stepSuffix(rel, pair[1]),
+			ID:   baseID + stepSuffix(rel, pair[1]),
 			Kind: trust.FlowStep, Relationship: rel.ID,
 			Source: d.endpoint(src), Destination: d.endpoint(dst), Classification: relationshipClass(rel),
 		})...)
@@ -148,19 +204,35 @@ func relationshipClass(rel *intent.RelationshipDeclaration) string {
 
 // declaresTrust says whether any node, relationship, or binding assigns a trust value.
 func declaresTrust(input *trustInput) bool {
-	for i := range input.Model.Nodes {
-		if assignsTrust(input.Model.Nodes[i].Trust) {
-			return true
-		}
+	if nodesDeclareTrust(input.Model.Nodes) {
+		return true
 	}
 
-	for i := range input.Model.Relationships {
-		if assignsTrust(input.Model.Relationships[i].Trust) {
-			return true
-		}
+	if relationshipsDeclareTrust(input.Model.Relationships) {
+		return true
 	}
 
 	return slices.ContainsFunc(input.Bindings, func(b binding.Binding) bool { return assignsTrust(b.Trust) })
+}
+
+func nodesDeclareTrust(nodes []intent.NodeDeclaration) bool {
+	for i := range nodes {
+		if assignsTrust(nodes[i].Trust) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func relationshipsDeclareTrust(rels []intent.RelationshipDeclaration) bool {
+	for i := range rels {
+		if assignsTrust(rels[i].Trust) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // assignsTrust says whether a declaration has at least one value.

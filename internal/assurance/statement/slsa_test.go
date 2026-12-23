@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,22 +45,39 @@ func TestParseSLSAKeepsTheFourFactsAndTheVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(got.Subjects) != 1 || got.Subjects[0].Digest["sha256"] != "aaa" {
-		t.Errorf("subjects = %+v", got.Subjects)
+	assertSLSASubjects(t, got.Subjects)
+	assertSLSADependencies(t, got.ResolvedDependencies)
+	assertSLSAMetadata(t, &got, verification)
+}
+
+func assertSLSASubjects(t *testing.T, subjects []statement.Subject) {
+	t.Helper()
+
+	if len(subjects) != 1 || subjects[0].Digest["sha256"] != "aaa" {
+		t.Errorf("subjects = %+v", subjects)
+	}
+}
+
+func assertSLSADependencies(t *testing.T, deps []statement.ResourceDescriptor) {
+	t.Helper()
+
+	if len(deps) != 1 {
+		t.Errorf("resolved dependencies = %+v", deps)
+
+		return
 	}
 
-	if got.BuildType != "https://actions.github.io/buildtypes/workflow/v1" {
-		t.Errorf("build type = %q", got.BuildType)
+	dep := deps[0]
+	if dep.Digest["gitCommit"] == "" || !strings.HasPrefix(dep.URI, "git+https://") {
+		t.Errorf("resolved dependencies = %+v", deps)
 	}
+}
 
-	if len(got.ResolvedDependencies) != 1 || got.ResolvedDependencies[0].Digest["gitCommit"] == "" ||
-		!strings.HasPrefix(got.ResolvedDependencies[0].URI, "git+https://") {
-		t.Errorf("resolved dependencies = %+v", got.ResolvedDependencies)
-	}
+func assertSLSAMetadata(t *testing.T, got *statement.SLSA, verification statement.Verification) {
+	t.Helper()
 
-	if got.BuilderID != "https://github.com/acme/shop/.github/workflows/build.yml@refs/heads/main" {
-		t.Errorf("builder = %q", got.BuilderID)
-	}
+	expectEqual(t, "build type", got.BuildType, "https://actions.github.io/buildtypes/workflow/v1")
+	expectEqual(t, "builder", got.BuilderID, "https://github.com/acme/shop/.github/workflows/build.yml@refs/heads/main")
 
 	if !got.Time().Equal(time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)) || got.InvocationID != "run-1" {
 		t.Errorf("time = %v, invocation = %q", got.Time(), got.InvocationID)
@@ -101,13 +119,8 @@ func TestSLSALevelIsIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for typ, name := range map[reflect.Type]string{reflect.TypeOf(got): "SLSA", reflect.TypeOf(got.ResolvedDependencies).Elem(): "ResourceDescriptor"} {
-		for i := range typ.NumField() {
-			if strings.Contains(strings.ToLower(typ.Field(i).Name), "level") {
-				t.Errorf("%s has the field %s: Concordia claims no SLSA level", name, typ.Field(i).Name)
-			}
-		}
-	}
+	assertNoLevelFields(t, reflect.TypeOf(got), "SLSA")
+	assertNoLevelFields(t, reflect.TypeOf(got.ResolvedDependencies).Elem(), "ResourceDescriptor")
 
 	persisted, err := statement.Persist(&loaded, redact.Default())
 	if err != nil {
@@ -124,15 +137,27 @@ func TestSLSALevelIsIgnored(t *testing.T) {
 	}
 
 	// The producer's field is removed and the removal is recorded, not shown as a claim.
-	found := false
-
-	for _, rec := range persisted.Redactions {
-		found = found || rec.Property == "slsaLevel" || rec.Property == "verificationSummary" || rec.Property == "runDetails.metadata.buildLevel"
-	}
-
-	if !found {
+	if !hasRemovedLevelRecord(persisted.Redactions) {
 		t.Errorf("no record of the removed level fields: %+v", persisted.Redactions)
 	}
+}
+
+func assertNoLevelFields(t *testing.T, typ reflect.Type, name string) {
+	t.Helper()
+
+	for i := range typ.NumField() {
+		if strings.Contains(strings.ToLower(typ.Field(i).Name), "level") {
+			t.Errorf("%s has the field %s: Concordia claims no SLSA level", name, typ.Field(i).Name)
+		}
+	}
+}
+
+func hasRemovedLevelRecord(records []redact.Record) bool {
+	removed := []string{"slsaLevel", "verificationSummary", "runDetails.metadata.buildLevel"}
+
+	return slices.ContainsFunc(records, func(rec redact.Record) bool {
+		return slices.Contains(removed, rec.Property)
+	})
 }
 
 // levelKey finds the keys that state a SLSA level: `slsaLevel`, `slsa_level`, `slsa-build-level`, `buildLevel`.
@@ -159,49 +184,71 @@ func TestLevelKeyScannerFindsLevels(t *testing.T) {
 func TestNoOutputSchemaOrGoldenStatesASLSALevel(t *testing.T) {
 	t.Parallel()
 
-	root := filepath.Join("..", "..", "..")
-	scanned := 0
-
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-
-		rel, _ := filepath.Rel(root, path)
-		rel = filepath.ToSlash(rel)
-
-		if entry.IsDir() {
-			switch rel {
-			case ".git", ".bin", "node_modules", "docs":
-				return filepath.SkipDir
-			}
-
-			return nil
-		}
-
-		isSchema := strings.HasPrefix(rel, "internal/") && strings.Contains(rel, "/schemas/") && strings.HasSuffix(rel, ".json")
-		if !isSchema && !strings.HasPrefix(rel, "test/golden/") {
-			return nil
-		}
-
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return readErr
-		}
-
-		scanned++
-
-		if loc := levelKey.FindIndex(data); loc != nil {
-			t.Errorf("%s states a SLSA level: %q", rel, data[loc[0]:loc[1]])
-		}
-
-		return nil
-	})
-	if err != nil {
+	scanner := slsaLevelScanner{t: t, root: filepath.Join("..", "..", "..")}
+	if err := filepath.WalkDir(scanner.root, scanner.visit); err != nil {
 		t.Fatal(err)
 	}
 
-	if scanned < 10 {
-		t.Fatalf("scanned %d files; the walk does not reach the schemas and goldens", scanned)
+	if scanner.scanned < 10 {
+		t.Fatalf("scanned %d files; the walk does not reach the schemas and goldens", scanner.scanned)
 	}
+}
+
+type slsaLevelScanner struct {
+	t       *testing.T
+	root    string
+	scanned int
+}
+
+func (s *slsaLevelScanner) visit(path string, entry fs.DirEntry, walkErr error) error {
+	s.t.Helper()
+
+	if walkErr != nil {
+		return walkErr
+	}
+
+	rel, _ := filepath.Rel(s.root, path)
+	rel = filepath.ToSlash(rel)
+
+	if entry.IsDir() {
+		return skipScanDir(rel)
+	}
+
+	if !isSchemaOrGolden(rel) {
+		return nil
+	}
+
+	data, readErr := os.ReadFile(path)
+	if readErr != nil {
+		return readErr
+	}
+
+	s.scanned++
+
+	if loc := levelKey.FindIndex(data); loc != nil {
+		s.t.Errorf("%s states a SLSA level: %q", rel, data[loc[0]:loc[1]])
+	}
+
+	return nil
+}
+
+func skipScanDir(rel string) error {
+	switch rel {
+	case ".", "internal", "test":
+		return nil
+	}
+
+	if strings.HasPrefix(rel, "internal/") || strings.HasPrefix(rel, "test/") {
+		return nil
+	}
+
+	return filepath.SkipDir
+}
+
+func isSchemaOrGolden(rel string) bool {
+	if strings.HasPrefix(rel, "test/golden/") {
+		return true
+	}
+
+	return strings.HasPrefix(rel, "internal/") && strings.Contains(rel, "/schemas/") && strings.HasSuffix(rel, ".json")
 }

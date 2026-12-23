@@ -177,7 +177,9 @@ func TestUnsupportedKindsGivePOL009(t *testing.T) {
 		t.Errorf("plan = %+v", p)
 	}
 
-	if len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != diag.POL009 || res.Diagnostics[0].Severity != diag.SeverityWarning {
+	wantCodes(t, &res, diag.POL009)
+
+	if res.Diagnostics[0].Severity != diag.SeverityWarning {
 		t.Fatalf("diagnostics = %+v", res.Diagnostics)
 	}
 

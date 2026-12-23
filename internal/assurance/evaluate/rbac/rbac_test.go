@@ -168,6 +168,7 @@ clusterRoles:
   - {metadata: {name: pods-only}, rules: [{apiGroups: [""], resources: [pods], verbs: [get]}]}
   - {metadata: {name: pod-subs}, rules: [{apiGroups: [""], resources: ["pods/*"], verbs: [get]}]}
   - {metadata: {name: scale}, rules: [{apiGroups: [apps], resources: ["*/scale"], verbs: [update]}]}
+  - {metadata: {name: all-subs}, rules: [{apiGroups: [""], resources: ["*/*"], verbs: [get]}]}
   - {metadata: {name: named}, rules: [{apiGroups: [""], resources: [secrets], resourceNames: [db-password], verbs: [get]}]}
   - {metadata: {name: health}, rules: [{nonResourceURLs: ["/healthz", "/metrics/*"], verbs: [get]}]}
   - {metadata: {name: two-rules}, rules: [{apiGroups: [""], resources: [pods], verbs: [list]}, {apiGroups: [""], resources: [secrets], verbs: [delete]}]}
@@ -182,6 +183,7 @@ clusterRoleBindings:
   - {metadata: {name: b8}, subjects: [{kind: User, name: named}], roleRef: {kind: ClusterRole, name: named}}
   - {metadata: {name: b9}, subjects: [{kind: User, name: health}], roleRef: {kind: ClusterRole, name: health}}
   - {metadata: {name: b10}, subjects: [{kind: User, name: two-rules}], roleRef: {kind: ClusterRole, name: two-rules}}
+  - {metadata: {name: b11}, subjects: [{kind: User, name: all-subs}], roleRef: {kind: ClusterRole, name: all-subs}}
 `)
 	ev := newEval(in)
 
@@ -209,6 +211,8 @@ clusterRoleBindings:
 		{"resource rule grants the resource", "pods-only", req("get", "", "pods", ""), rbac.Granted},
 		{"resource/* grants every subresource", "pod-subs", req("get", "", "pods/exec", ""), rbac.Granted},
 		{"resource/* does not grant the resource", "pod-subs", req("get", "", "pods", ""), rbac.NotGranted},
+		{"*/* grants every subresource", "all-subs", req("get", "", "pods/log", ""), rbac.Granted},
+		{"*/* does not grant the resource", "all-subs", req("get", "", "pods", ""), rbac.NotGranted},
 		{"*/subresource", "scale", req("update", "apps", "deployments/scale", ""), rbac.Granted},
 		{"*/subresource, other subresource", "scale", req("update", "apps", "deployments/status", ""), rbac.NotGranted},
 		{"resourceNames matches the name", "named", req("get", "", "secrets", "db-password"), rbac.Granted},
@@ -350,6 +354,37 @@ clusterRoleBindings:
 		if got := ev.Evaluate(tt.q).Verdict; got != tt.want {
 			t.Errorf("%s: verdict = %s, want %s", tt.name, got, tt.want)
 		}
+	}
+}
+
+func TestAnonymousUserGroups(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		group string
+		want  rbac.Verdict
+	}{
+		{"authenticated excludes anonymous", "system:authenticated", rbac.NotGranted},
+		{"unauthenticated includes anonymous", "system:unauthenticated", rbac.Granted},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ev := newEval(build(t, `
+clusterRoles:
+  - {metadata: {name: view-pods}, rules: [{apiGroups: [""], resources: [pods], verbs: [get]}]}
+clusterRoleBindings:
+  - {metadata: {name: readers}, subjects: [{kind: Group, name: "`+tt.group+`"}], roleRef: {kind: ClusterRole, name: view-pods}}
+`))
+
+			subject := rbac.Subject{Kind: rbac.KindUser, Name: "system:anonymous"}
+			if got := ev.Evaluate(query(subject, "get", "pods", "shop")).Verdict; got != tt.want {
+				t.Fatalf("verdict = %s, want %s", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -508,6 +543,49 @@ clusterRoleBindings:
 
 	if none := ev.Who(&rbac.Request{Verb: "get", Resource: "nodes", Namespace: "shop"}); none.Verdict != rbac.NotGranted {
 		t.Fatalf("nodes: %s", none.Verdict)
+	}
+}
+
+func TestWhoOrdersUniqueGrantsByRuleThenSubject(t *testing.T) {
+	t.Parallel()
+
+	ev := newEval(build(t, `
+roles:
+  - metadata: {name: secret-reader, namespace: shop}
+    rules:
+      - {apiGroups: [""], resources: [secrets], verbs: [get]}
+      - {apiGroups: [""], resources: [secrets], verbs: ["*"]}
+roleBindings:
+  - metadata: {name: local, namespace: shop}
+    subjects: [{kind: User, name: bob}, {kind: User, name: alice}, {kind: User, name: bob}]
+    roleRef: {kind: Role, name: secret-reader}
+`))
+	res := ev.Who(&rbac.Request{Verb: "get", Resource: "secrets", Namespace: "shop"})
+	binding := rbac.Ref{Kind: "RoleBinding", Namespace: "shop", Name: "local"}
+	role := rbac.Ref{Kind: "Role", Namespace: "shop", Name: "secret-reader"}
+	alice := rbac.Subject{Kind: rbac.KindUser, Name: "alice"}
+	bob := rbac.Subject{Kind: rbac.KindUser, Name: "bob"}
+
+	want := []rbac.Grant{
+		{Binding: binding, Role: role, Rule: 0, Subject: alice},
+		{Binding: binding, Role: role, Rule: 0, Subject: bob},
+		{Binding: binding, Role: role, Rule: 1, Subject: alice},
+		{Binding: binding, Role: role, Rule: 1, Subject: bob},
+	}
+	if res.Verdict != rbac.Granted || !slices.Equal(res.Grants, want) {
+		t.Fatalf("Who = %s, %+v; want granted, %+v", res.Verdict, res.Grants, want)
+	}
+}
+
+func TestCompareGrantsIsAntisymmetric(t *testing.T) {
+	t.Parallel()
+
+	a := rbac.Grant{Rule: 1}
+	b := rbac.Grant{Rule: 2}
+
+	forward, backward := rbac.CompareGrants(&a, &b), rbac.CompareGrants(&b, &a)
+	if forward != -backward {
+		t.Fatalf("compare(a, b) = %d, compare(b, a) = %d; want opposite signs", forward, backward)
 	}
 }
 

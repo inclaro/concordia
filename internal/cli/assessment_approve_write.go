@@ -71,24 +71,34 @@ func decisionRecordTarget(wsp *workspace.Workspace, f *decisionFile) (string, er
 
 // writeDecisionFiles writes the signature bundle when --sign is set, then the record. A record that fails to write
 // leaves no bundle behind.
-func writeDecisionFiles(ctx context.Context, f *decisionFile, abs string) error { //nolint:varnamelen // f is the one record that the function writes.
+func writeDecisionFiles(ctx context.Context, f *decisionFile, abs string) error {
 	bundle := cosign.BundlePath(abs)
 
-	if f.sign {
-		if err := signRecord(ctx, f, abs, bundle); err != nil {
-			return err
-		}
+	if err := signRecordIfNeeded(ctx, f, abs, bundle); err != nil {
+		return err
 	}
 
 	if err := fsutil.WriteFileAtomic(abs, f.text); err != nil {
-		if f.sign {
-			_ = os.Remove(bundle)
-		}
+		cleanupSignedBundle(f, bundle)
 
 		return diag.Fail(diag.REP001, diag.Params{keyPath: f.path, keyDetail: err.Error()})
 	}
 
 	return nil
+}
+
+func signRecordIfNeeded(ctx context.Context, f *decisionFile, abs, bundle string) error {
+	if !f.sign {
+		return nil
+	}
+
+	return signRecord(ctx, f, abs, bundle)
+}
+
+func cleanupSignedBundle(f *decisionFile, bundle string) {
+	if f.sign {
+		_ = os.Remove(bundle)
+	}
 }
 
 // signRecord signs the canonical JSON of the record into the bundle beside the record file.
@@ -104,10 +114,12 @@ func signRecord(ctx context.Context, f *decisionFile, abs, bundle string) error 
 
 	defer func() { _ = os.Remove(blob) }()
 
-	if err := cosign.SignBlobTo(ctx, f.cosign, blob, bundle, f.signKey); err != nil {
+	if err := cosign.SignBlobTo(ctx, &cosign.SignRequest{
+		Cosign: f.cosign, Blob: blob, Bundle: bundle, Key: f.signKey,
+	}); err != nil {
 		_ = os.Remove(bundle)
 
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	return nil

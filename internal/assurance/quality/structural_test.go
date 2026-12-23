@@ -29,20 +29,48 @@ func TestEvaluateStructural(t *testing.T) {
 		detailsLen int
 	}{
 		{"all pass", []string{"a", "b"}, map[string]quality.RuleResult{"a": pass, "b": pass}, quality.VerdictPass, "", 2},
-		{"violation outranks pass", []string{"a", "b"},
-			map[string]quality.RuleResult{"a": pass, "b": {Verdict: quality.VerdictViolation}}, quality.VerdictViolation, "", 2},
-		{"error outranks violation", []string{"a", "b"},
-			map[string]quality.RuleResult{"a": {Verdict: quality.VerdictError}, "b": {Verdict: quality.VerdictViolation}}, quality.VerdictError, "", 2},
-		{"coverage unknown propagates", []string{"a", "b"},
-			map[string]quality.RuleResult{"a": pass, "b": coverage}, quality.VerdictUnknown, quality.ReasonCoverageIncomplete, 2},
-		{"violation outranks unknown", []string{"a", "b"},
-			map[string]quality.RuleResult{"a": coverage, "b": {Verdict: quality.VerdictViolation}}, quality.VerdictViolation, "", 2},
-		{"rule that was not evaluated", []string{"a", "b"},
-			map[string]quality.RuleResult{"a": pass}, quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, 2},
-		{"not-applicable rule is no pass", []string{"a"},
-			map[string]quality.RuleResult{"a": {Verdict: quality.VerdictNotApplicable}}, quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, 1},
-		{"unknown without a reason", []string{"a"},
-			map[string]quality.RuleResult{"a": {Verdict: quality.VerdictUnknown}}, quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, 1},
+		{
+			"violation outranks pass",
+			[]string{"a", "b"},
+			map[string]quality.RuleResult{"a": pass, "b": {Verdict: quality.VerdictViolation}},
+			quality.VerdictViolation, "", 2,
+		},
+		{
+			"error outranks violation",
+			[]string{"a", "b"},
+			map[string]quality.RuleResult{"a": {Verdict: quality.VerdictError}, "b": {Verdict: quality.VerdictViolation}},
+			quality.VerdictError, "", 2,
+		},
+		{
+			"coverage unknown propagates",
+			[]string{"a", "b"},
+			map[string]quality.RuleResult{"a": pass, "b": coverage},
+			quality.VerdictUnknown, quality.ReasonCoverageIncomplete, 2,
+		},
+		{
+			"violation outranks unknown",
+			[]string{"a", "b"},
+			map[string]quality.RuleResult{"a": coverage, "b": {Verdict: quality.VerdictViolation}},
+			quality.VerdictViolation, "", 2,
+		},
+		{
+			"rule that was not evaluated",
+			[]string{"a", "b"},
+			map[string]quality.RuleResult{"a": pass},
+			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, 2,
+		},
+		{
+			"not-applicable rule is no pass",
+			[]string{"a"},
+			map[string]quality.RuleResult{"a": {Verdict: quality.VerdictNotApplicable}},
+			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, 1,
+		},
+		{
+			"unknown without a reason",
+			[]string{"a"},
+			map[string]quality.RuleResult{"a": {Verdict: quality.VerdictUnknown}},
+			quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, 1,
+		},
 		{"no rules named", nil, nil, quality.VerdictUnknown, quality.ReasonNoEvidenceSupplied, 1},
 	}
 

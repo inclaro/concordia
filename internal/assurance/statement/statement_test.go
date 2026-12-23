@@ -174,3 +174,44 @@ func TestLoadAllWarnsForEachBadFileAndKeepsTheOthers(t *testing.T) {
 		expectContains(t, fmt.Sprintf("message of diagnostic %d", i), diags[i].Message, name)
 	}
 }
+
+func TestParseRejectsAmbiguousJSON(t *testing.T) {
+	t.Parallel()
+
+	payload := statementJSON(t, statement.PredicatePlan, map[string]string{"environment": "production"})
+	env := string(envelopeJSON(t, payload))
+
+	tests := []struct{ name, data, want string }{
+		{"duplicate payload", strings.Replace(env, `"payload":`, `"payload":"e30=","payload":`, 1), `duplicate key "payload"`},
+		{"case payload", strings.Replace(env, `"payload":`, `"Payload":`, 1), `unknown key "Payload"`},
+		{"trailing envelope", env + `{}`, "trailing data"},
+		{"duplicate statement", string(envelopeJSON(t, []byte(strings.Replace(string(payload), `"subject":`, `"subject":[],"subject":`, 1)))), `duplicate key "subject"`},
+		{"case statement", string(envelopeJSON(t, []byte(strings.Replace(string(payload), `"subject":`, `"Subject":`, 1)))), `unknown key "Subject"`},
+		{"trailing statement", string(envelopeJSON(t, append(payload, []byte(`{}`)...))), "trailing data"},
+		{"nested envelope case", strings.Replace(string(bundleJSON(t, payload)), `"payload":`, `"Payload":`, 1), `unknown key "Payload"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := statement.Parse("x.json", []byte(tt.data))
+			_ = expectMalformed(t, err, tt.want)
+		})
+	}
+}
+
+func TestDecodePredicateRejectsNestedDuplicates(t *testing.T) {
+	t.Parallel()
+
+	st := statement.Statement{
+		PredicateType: statement.PredicatePlan,
+		Predicate:     []byte(`{"items":[{"environment":"production","environment":"staging"}]}`),
+	}
+
+	var out map[string]any
+
+	_, err := statement.DecodePredicate(&st, statement.PredicatePlan, &out)
+	if err == nil || !strings.Contains(err.Error(), `duplicate key "environment"`) {
+		t.Fatalf("DecodePredicate = %v, want duplicate environment error", err)
+	}
+}

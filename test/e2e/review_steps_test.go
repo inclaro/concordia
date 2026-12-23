@@ -23,7 +23,7 @@ func rvRequireVerdict(t *testing.T, doc *rvDoc, rule, want string) {
 // rvAllContained tells whether the list has every part.
 func rvAllContained(list []string, parts ...string) bool {
 	for _, part := range parts {
-		if !contains(list, part) {
+		if !slices.Contains(list, part) {
 			return false
 		}
 	}
@@ -84,9 +84,12 @@ func rvRequireRouteCurrent(t *testing.T, r *repo) {
 func rvExposeAdminPath(r *repo) {
 	r.t.Helper()
 
-	r.editFile("k8s/prod/ingress.yaml", "          - path: /\n            pathType: Prefix\n",
-		"          - path: /admin\n            pathType: Prefix\n            backend:\n              service:\n                name: api\n                port:\n                  number: 80\n"+
-			"          - path: /\n            pathType: Prefix\n")
+	r.editFile(fileEdit{
+		rel:  "k8s/prod/ingress.yaml",
+		from: "          - path: /\n            pathType: Prefix\n",
+		to: "          - path: /admin\n            pathType: Prefix\n            backend:\n              service:\n                name: api\n                port:\n                  number: 80\n" +
+			"          - path: /\n            pathType: Prefix\n",
+	})
 	r.commit("feat: expose /admin")
 }
 
@@ -244,7 +247,7 @@ func rvEnvironmentMismatch(req *rvRequiredResult) bool {
 		return false
 	}
 
-	return contains(req.Reasons, "environment mismatch")
+	return slices.Contains(req.Reasons, "environment mismatch")
 }
 
 // rvEdgeTriggerNamesBoth tells whether the trigger reaches ASM-EDGE@1, asks for a review and has both identities as
@@ -445,7 +448,7 @@ func rvWaiverViolation(t *testing.T, exception string) {
 	}
 
 	r.rvRemoveFile(rvWaiverRegister)
-	r.toAnchor("docs: waive the review of ASM-EDGE", map[string]string{rvWaiverRegister: register})
+	r.toAnchor(anchorCommit{message: "docs: waive the review of ASM-EDGE", files: map[string]string{rvWaiverRegister: register}})
 
 	doc := r.check(0)
 	rvWantWaived(t, doc, "ASM-EDGE")
@@ -483,8 +486,11 @@ func rvWaiverUnknown(t *testing.T, exception string) {
 	register := rvAddWaiver(t, r, "ASM-TERRAFORM")
 
 	r.rvRemoveFile(rvWaiverRegister)
-	r.toAnchor("docs: approve ASM-TERRAFORM v1 and waive its review", map[string]string{
-		rvTerraformRecord: rvTerraformApproval(t, authorityDigest), rvWaiverRegister: register,
+	r.toAnchor(anchorCommit{
+		message: "docs: approve ASM-TERRAFORM v1 and waive its review",
+		files: map[string]string{
+			rvTerraformRecord: rvTerraformApproval(t, authorityDigest), rvWaiverRegister: register,
+		},
 	})
 
 	// The currency is unknown, and a waived unknown still exits 4.

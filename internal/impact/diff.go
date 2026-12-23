@@ -76,6 +76,18 @@ func (d Disposition) matches(removed *Change) bool {
 	return d.Identity == removed.Identity && (d.Kind == "" || d.Kind == removed.Kind)
 }
 
+func (d Disposition) appliesTo(removed *Change) bool {
+	if !d.Verified {
+		return false
+	}
+
+	if !d.Valid() {
+		return false
+	}
+
+	return d.matches(removed)
+}
+
 // Disposed is a removed item with the disposition that accounts for it.
 type Disposed struct {
 	Change      Change      `json:"change"`
@@ -102,6 +114,11 @@ type DiffResult struct {
 	Undisposed []Change `json:"undisposed"`
 }
 
+type entryKey struct {
+	kind     Kind
+	identity string
+}
+
 // Diff compares the items that the approval bound (baseline) with the current items. The compared
 // set is the union of both sides, so a selector that now matches fewer items, a deleted binding, a
 // removed control, or a reference whose target declaration was deleted shows as `removed`; the
@@ -115,71 +132,83 @@ func Diff(baseline, current []Entry, dispositions []Disposition) DiffResult {
 		Unknown: []Entry{}, Disposed: []Disposed{}, Undisposed: []Change{},
 	}
 
-	type key struct {
-		kind     Kind
-		identity string
+	base := indexEntries(baseline)
+	cur := indexEntries(current)
+
+	res.classifyCurrent(base, cur)
+	res.collectRemoved(base, cur)
+	res.sortEntries()
+	res.applyDispositions(dispositions)
+
+	return res
+}
+
+func indexEntries(entries []Entry) map[entryKey]Entry {
+	indexed := make(map[entryKey]Entry, len(entries))
+	for _, e := range entries {
+		indexed[entryKey{e.Kind, e.Identity}] = e
 	}
 
-	base := make(map[key]Entry, len(baseline))
-	for _, e := range baseline {
-		base[key{e.Kind, e.Identity}] = e
-	}
+	return indexed
+}
 
-	cur := make(map[key]Entry, len(current))
-	for _, e := range current {
-		cur[key{e.Kind, e.Identity}] = e
-	}
-
+func (r *DiffResult) classifyCurrent(base, cur map[entryKey]Entry) {
 	for k, now := range cur {
 		b, had := base[k]
 
 		switch {
 		case now.Reason != "":
-			res.Unknown = append(res.Unknown, now)
+			r.Unknown = append(r.Unknown, now)
 		case !had:
-			res.Added = append(res.Added, Change{Op: ChangeAdded, Kind: k.kind, Identity: k.identity, CurrentDigest: now.Digest})
+			r.Added = append(r.Added, Change{Op: ChangeAdded, Kind: k.kind, Identity: k.identity, CurrentDigest: now.Digest})
 		case b.Digest != now.Digest:
-			res.Modified = append(res.Modified, Change{
+			r.Modified = append(r.Modified, Change{
 				Op: ChangeModified, Kind: k.kind, Identity: k.identity, BaselineDigest: b.Digest, CurrentDigest: now.Digest,
 			})
 		default:
-			res.Unchanged = append(res.Unchanged, now)
+			r.Unchanged = append(r.Unchanged, now)
 		}
 	}
+}
 
+func (r *DiffResult) collectRemoved(base, cur map[entryKey]Entry) {
 	for k, b := range base {
 		if _, still := cur[k]; still {
 			continue
 		}
 
-		res.Removed = append(res.Removed, Change{Op: ChangeRemoved, Kind: k.kind, Identity: k.identity, BaselineDigest: b.Digest})
+		r.Removed = append(r.Removed, Change{Op: ChangeRemoved, Kind: k.kind, Identity: k.identity, BaselineDigest: b.Digest})
 	}
+}
 
+func (r *DiffResult) sortEntries() {
 	byChange := func(a, b Change) int { return compareKey(a.Kind, a.Identity, b.Kind, b.Identity) }
-	slices.SortFunc(res.Added, byChange)
-	slices.SortFunc(res.Removed, byChange)
-	slices.SortFunc(res.Modified, byChange)
-	slices.SortFunc(res.Unchanged, func(a, b Entry) int { return compareKey(a.Kind, a.Identity, b.Kind, b.Identity) })
-	slices.SortFunc(res.Unknown, func(a, b Entry) int { return compareKey(a.Kind, a.Identity, b.Kind, b.Identity) })
+	byEntry := func(a, b Entry) int { return compareKey(a.Kind, a.Identity, b.Kind, b.Identity) }
 
-	for _, removed := range res.Removed {
+	slices.SortFunc(r.Added, byChange)
+	slices.SortFunc(r.Removed, byChange)
+	slices.SortFunc(r.Modified, byChange)
+	slices.SortFunc(r.Unchanged, byEntry)
+	slices.SortFunc(r.Unknown, byEntry)
+}
+
+func (r *DiffResult) applyDispositions(dispositions []Disposition) {
+	for _, removed := range r.Removed {
 		if d, ok := findDisposition(dispositions, &removed); ok {
-			res.Disposed = append(res.Disposed, Disposed{Change: removed, Disposition: d})
+			r.Disposed = append(r.Disposed, Disposed{Change: removed, Disposition: d})
 		} else {
-			res.Undisposed = append(res.Undisposed, removed)
+			r.Undisposed = append(r.Undisposed, removed)
 		}
 	}
-
-	return res
 }
 
 // findDisposition gives the verified, valid disposition for a removed item. Several matches give
-// the one that sorts first by type, then by moved-to identity, so the choice is stable.
+// the one that sorts first by kind, then type, then moved-to identity, so the choice is stable.
 func findDisposition(all []Disposition, removed *Change) (Disposition, bool) {
 	var matches []Disposition
 
 	for _, d := range all {
-		if d.Verified && d.Valid() && d.matches(removed) {
+		if d.appliesTo(removed) {
 			matches = append(matches, d)
 		}
 	}
@@ -189,6 +218,10 @@ func findDisposition(all []Disposition, removed *Change) (Disposition, bool) {
 	}
 
 	slices.SortFunc(matches, func(a, b Disposition) int {
+		if c := canonjson.CompareUTF16(string(a.Kind), string(b.Kind)); c != 0 {
+			return c
+		}
+
 		if c := canonjson.CompareUTF16(string(a.Type), string(b.Type)); c != 0 {
 			return c
 		}

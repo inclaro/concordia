@@ -34,25 +34,17 @@ func (f failingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // put on PATH: when the code starts one, it leaves a line in the log.
 var sentinelCommands = []string{"sh", "bash", "zsh", "curl", "wget", "git", "touch", "open", "xdg-open", "codebase-memory-mcp", "cosign", "dot", "java"}
 
-// The ingestion of a repository with embedded commands, diagram links, and include directives
-// starts no process and makes no network call because of that content (`--offline`), and the
-// content stays text.
-func TestIngestionOfHostileRepositoryContentStartsNoProcessAndMakesNoNetworkCall(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell scripts")
-	}
+type hostileGuard struct {
+	calls     *atomic.Int32
+	served    *atomic.Int32
+	serverURL string
+	marker    string
+	spawnLog  string
+}
 
-	var served atomic.Int32
+func setupSentinelPath(t *testing.T, dir string) string {
+	t.Helper()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		served.Add(1)
-		t.Errorf("a link of the repository was fetched: %s", r.URL)
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer server.Close()
-
-	dir := t.TempDir()
-	marker := filepath.Join(dir, "MARKER")
 	spawnLog := filepath.Join(dir, "spawned.log")
 	bin := filepath.Join(dir, "bin")
 
@@ -82,9 +74,15 @@ func TestIngestionOfHostileRepositoryContentStartsNoProcessAndMakesNoNetworkCall
 		t.Fatal(err)
 	}
 
-	command := "$(touch " + marker + ") `touch " + marker + "`; touch " + marker
-	link := server.URL + "/diagram.png"
-	include := "!include " + server.URL + "/included.yaml"
+	return spawnLog
+}
+
+func setupHostileRepo(t *testing.T, guard *hostileGuard) *chkSetup {
+	t.Helper()
+
+	command := "$(touch " + guard.marker + ") `touch " + guard.marker + "`; touch " + guard.marker
+	link := guard.serverURL + "/diagram.png"
+	include := "!include " + guard.serverURL + "/included.yaml"
 
 	arch := strings.Replace(chkArch(), `"description":"billing-service"`, `"description":"`+command+` see `+link+` `+include+`"`, 1)
 	if arch == chkArch() {
@@ -92,7 +90,6 @@ func TestIngestionOfHostileRepositoryContentStartsNoProcessAndMakesNoNetworkCall
 	}
 
 	graph := chkGraph()
-
 	for _, e := range graph.Edges {
 		if e.From.Path == chkBillingFile {
 			e.From.Line = 2
@@ -101,18 +98,63 @@ func TestIngestionOfHostileRepositoryContentStartsNoProcessAndMakesNoNetworkCall
 
 	s := newChkSetup(t, map[string]string{
 		"architecture/a.calm.json": arch,
-		chkBillingFile:             "// " + command + "\n// ![diagram](" + link + ")\n#include \"" + server.URL + "/header.h\"\n",
+		chkBillingFile:             "// " + command + "\n// ![diagram](" + link + ")\n#include \"" + guard.serverURL + "/header.h\"\n",
 		"docs/README.md": "```sh\n" + command + "\n```\n\n```mermaid\nclick A href \"" + link + "\"\n```\n" +
 			"<!--" + include + "-->\n!include ../../etc/passwd\n",
 		"policies/demo.policy.yaml": strings.Replace(chkPolicy, "Billing must not import fulfillment internals.", command+" "+link+" "+include, 1),
 	}, graph)
 
-	var calls atomic.Int32
-
-	s.cfg.Deps.HTTPClient = &http.Client{Transport: failingTransport{t: t, hits: &calls}}
+	s.cfg.Deps.HTTPClient = &http.Client{Transport: failingTransport{t: t, hits: guard.calls}}
 	s.cfg.Deps.NewClient = func(*workspace.Workspace, *cli.Context) observation.Client {
 		return observation.NewFakeClient(s.graph.Handler, "")
 	}
+
+	return s
+}
+
+func (g *hostileGuard) assertNoSideEffects(t *testing.T) {
+	t.Helper()
+
+	if _, err := os.Stat(g.marker); err == nil {
+		t.Error("an embedded command ran: the marker file exists")
+	}
+
+	if log, err := os.ReadFile(g.spawnLog); err == nil {
+		t.Errorf("a process was started:\n%s", log)
+	}
+
+	if g.calls.Load() != 0 || g.served.Load() != 0 {
+		t.Errorf("network calls: transport %d, server %d", g.calls.Load(), g.served.Load())
+	}
+}
+
+// The ingestion of a repository with embedded commands, diagram links, and include directives
+// starts no process and makes no network call because of that content (`--offline`), and the
+// content stays text.
+func TestIngestionOfHostileRepositoryContentStartsNoProcessAndMakesNoNetworkCall(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell scripts")
+	}
+
+	var served, calls atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served.Add(1)
+		t.Errorf("a link of the repository was fetched: %s", r.URL)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	guard := &hostileGuard{
+		calls:     &calls,
+		served:    &served,
+		serverURL: server.URL,
+		marker:    filepath.Join(dir, "MARKER"),
+		spawnLog:  setupSentinelPath(t, dir),
+	}
+
+	s := setupHostileRepo(t, guard)
 
 	commands := [][]string{
 		{"--offline", "check"},
@@ -127,17 +169,7 @@ func TestIngestionOfHostileRepositoryContentStartsNoProcessAndMakesNoNetworkCall
 		}
 	}
 
-	if _, err := os.Stat(marker); err == nil {
-		t.Error("an embedded command ran: the marker file exists")
-	}
-
-	if log, err := os.ReadFile(spawnLog); err == nil {
-		t.Errorf("a process was started:\n%s", log)
-	}
-
-	if calls.Load() != 0 || served.Load() != 0 {
-		t.Errorf("network calls: transport %d, server %d", calls.Load(), served.Load())
-	}
+	guard.assertNoSideEffects(t)
 
 	// The content is kept as text with its location: the snippet of the violation shows the hostile line.
 	res := s.run(t, "--offline", "explain", "CO-BND-001", "--source")

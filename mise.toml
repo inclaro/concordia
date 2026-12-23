@@ -9,8 +9,8 @@ shell = '{{ "powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypa
 dir = "{{config_root}}"
 
 [vars]
-go_version = "1.27.4"
-node_version = "24"
+go_version = "1.27.5"
+node_version = "24.23.0"
 golangci_lint_version = "v2.15.0"
 gofumpt_version = "v0.12.0"
 goimports_version = "v0.52.0"
@@ -91,7 +91,7 @@ if [[ ! -x $bin/go/bin/go ]] || [[ $($bin/go/bin/go version 2>/dev/null) != "go 
   rm -rf "$bin/go"
   mv "$stage/go" "$bin/go"
 fi
-if [[ ! -x $bin/node/bin/node ]] || [[ $($bin/node/bin/node --version 2>/dev/null) != "v${node_version}."* ]]; then
+if [[ ! -x $bin/node/bin/node ]] || [[ $($bin/node/bin/node --version 2>/dev/null) != "v${node_version}" ]]; then
   "{{mise_bin}}" install-into "node@${node_version}" "$stage/node"
   rm -rf "$bin/node"
   mv "$stage/node" "$bin/node"
@@ -227,7 +227,7 @@ try {
     $installNode = -not (Test-Path -LiteralPath $nodeExecutable -PathType Leaf)
     if (-not $installNode) {
         $reportedNodeVersion = (& $nodeExecutable --version 2>$null) -join "`n"
-        $installNode = $LASTEXITCODE -ne 0 -or $reportedNodeVersion -notlike "v$nodeVersion.*"
+        $installNode = $LASTEXITCODE -ne 0 -or $reportedNodeVersion -ne "v$nodeVersion"
     }
     if ($installNode) {
         $stagedNode = Join-Path $stage 'node'
@@ -327,7 +327,7 @@ try {
     # npm.cmd delegates through cmd.exe, which cannot use UNC paths.
     # Install locally, then move only the completed package tree into .bin.
     $npmStage = Join-Path $env:TEMP (
-        'go-project-template-npm.' + [System.Guid]::NewGuid().ToString('N')
+        'concordia-npm.' + [System.Guid]::NewGuid().ToString('N')
     )
     Invoke-NativeCommand -Command $npmExecutable -Arguments @(
         'install',
@@ -375,6 +375,7 @@ trap cleanup EXIT INT TERM
 
 [[ ! -L $bin ]] || fail '.bin must not be a symlink'
 [[ ! -L $bin/goreleaser ]] || fail 'GoReleaser destination must not be a symlink'
+[[ -x $bin/cosign ]] || fail 'missing local cosign; run mise run tools:install'
 mkdir -p "$bin" "$root/.tmp"
 case "$(uname -s)" in
   Linux) os=Linux ;;
@@ -392,6 +393,11 @@ stage=$(mktemp -d "$root/.tmp/goreleaser-install.XXXXXX")
 mkdir -p "$stage/extract"
 curl --fail --location --silent --show-error "$base/$asset" --output "$stage/$asset"
 curl --fail --location --silent --show-error "$base/checksums.txt" --output "$stage/checksums.txt"
+curl --fail --location --silent --show-error "$base/checksums.txt.sigstore.json" --output "$stage/checksums.txt.sigstore.json"
+"$bin/cosign" verify-blob --bundle "$stage/checksums.txt.sigstore.json" \
+  --certificate-identity "https://github.com/goreleaser/goreleaser-pro-internal/.github/workflows/release-pro.yml@refs/tags/$version" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com "$stage/checksums.txt" ||
+  fail 'GoReleaser checksum signature verification failed'
 expected=
 while read -r checksum filename; do
   if [[ $filename == "$asset" ]]; then
@@ -443,6 +449,10 @@ New-Item -ItemType Directory -Path $bin -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $root '.tmp') -Force | Out-Null
 $destination = Join-Path $bin 'goreleaser.exe'
 Assert-NotReparsePoint -Path $destination
+$cosign = Join-Path $bin 'cosign.exe'
+if (-not (Test-Path -LiteralPath $cosign -PathType Leaf)) {
+    Stop-ReleaseInstall 'missing local cosign; run mise run tools:install'
+}
 
 $architecture = switch ($env:PROCESSOR_ARCHITECTURE) {
     'AMD64' { 'x86_64' }
@@ -460,6 +470,14 @@ try {
     $checksums = Join-Path $stage 'checksums.txt'
     Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/$asset" -OutFile $archive
     Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/checksums.txt" -OutFile $checksums
+    $bundle = Join-Path $stage 'checksums.txt.sigstore.json'
+    Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/checksums.txt.sigstore.json" -OutFile $bundle
+    & $cosign verify-blob --bundle $bundle `
+        --certificate-identity "https://github.com/goreleaser/goreleaser-pro-internal/.github/workflows/release-pro.yml@refs/tags/$version" `
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com $checksums
+    if ($LASTEXITCODE -ne 0) {
+        Stop-ReleaseInstall 'GoReleaser checksum signature verification failed'
+    }
 
     $expected = $null
     foreach ($line in [System.IO.File]::ReadAllLines($checksums)) {
@@ -687,14 +705,13 @@ checksum_of() {
   awk -v name="$1" '$2 == name {print $1}' "$stage/checksums.txt"
 }
 selection_sha=$(checksum_of release-selection.tsv)
-if [[ -n $selection_sha ]]; then
-  if command -v sha256sum >/dev/null 2>&1; then
-    actual=$(sha256sum "$stage/release-selection.tsv")
-  else
-    actual=$(shasum -a 256 "$stage/release-selection.tsv")
-  fi
-  [[ ${actual%% *} == "$selection_sha" ]] || fail 'release-selection.tsv does not match checksums.txt'
+[[ -n $selection_sha ]] || fail 'release-selection.tsv is not in checksums.txt'
+if command -v sha256sum >/dev/null 2>&1; then
+  actual=$(sha256sum "$stage/release-selection.tsv")
+else
+  actual=$(shasum -a 256 "$stage/release-selection.tsv")
 fi
+[[ ${actual%% *} == "$selection_sha" ]] || fail 'release-selection.tsv does not match checksums.txt'
 
 out=$stage/cbm-pin.tsv
 {
@@ -733,7 +750,7 @@ description = "Tidy the application module."
 run = '''
 set -euo pipefail
 [[ -x .bin/go/bin/go ]] || { printf 'missing local Go; run mise run tools:install\n' >&2; exit 1; }
-.bin/go/bin/go mod tidy -compat=1.26
+.bin/go/bin/go mod tidy -compat=1.27
 '''
 run_windows = '''
 $ErrorActionPreference = 'Stop'
@@ -742,7 +759,7 @@ $go = Join-Path (Get-Location).ProviderPath '.bin\go\bin\go.exe'
 if (-not (Test-Path -LiteralPath $go -PathType Leaf)) {
     throw 'missing local Go; run mise run tools:install'
 }
-& $go mod tidy -compat=1.26
+& $go mod tidy -compat=1.27
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 '''
 
@@ -999,7 +1016,7 @@ if ! { npm ci --ignore-scripts --no-audit --no-fund --include-workspace-root \
         --workspace calm-models --workspace calm-widgets --workspace shared --workspace cli &&
       npm run build:cli; }; then
   printf 'calm:build: workspace build failed; retrying with all workspaces\n' >&2
-  npm ci --no-audit --no-fund || fail 'npm ci failed'
+  npm ci --ignore-scripts --no-audit --no-fund || fail 'npm ci failed'
   npm run build:cli || fail 'npm run build:cli failed'
 fi
 printf '%s\n' "$commit" > "$checkout/.concordia-commit"
@@ -1103,13 +1120,30 @@ exit 1
 description = "Run the oracle on every bench task; every task must score 1.0 (no LLM)."
 depends = ["tools:cbm"]
 dir = "{{config_root}}/bench"
-usage = 'flag "--repo <id>" help "run only the tasks of this repository of bench/tasks.json"'
+usage = '''
+flag "--repo <id>" help "run only the tasks of this repository of bench/tasks.json"
+flag "--shard <index/total>" help "run only 1-based shard <index> of <total> for the selected repository"
+flag "--ci" help "fit trials to a standard private GitHub Actions Linux runner"
+'''
 run = '''
 set -euo pipefail
 repo_args=() include=()
+shard=${usage_shard:-}
+if [[ -n $shard && -z ${usage_repo:-} ]]; then
+  printf 'bench:smoke: --shard requires --repo\n' >&2; exit 1
+fi
 if [[ -n ${usage_repo:-} ]]; then
   repo_args=(--repo "$usage_repo")
-  mapfile -t names < <(jq -r --arg r "$usage_repo" '.[] | select(.repo == $r) | "\(.repo)-\(.scenario)"' tasks.json)
+  if [[ -n $shard ]]; then
+    [[ $shard =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || { printf 'bench:smoke: invalid --shard %s (expected index/total)\n' "$shard" >&2; exit 1; }
+    shard_index=${BASH_REMATCH[1]}
+    shard_total=${BASH_REMATCH[2]}
+    (( shard_index <= shard_total )) || { printf 'bench:smoke: shard index %s exceeds total %s\n' "$shard_index" "$shard_total" >&2; exit 1; }
+    mapfile -t names < <(jq -r --arg r "$usage_repo" --argjson idx "$((shard_index - 1))" --argjson tot "$shard_total" \
+      '[.[] | select(.repo == $r) | "\(.repo)-\(.scenario)"] | to_entries[] | select(.key % $tot == $idx) | .value' tasks.json)
+  else
+    mapfile -t names < <(jq -r --arg r "$usage_repo" '.[] | select(.repo == $r) | "\(.repo)-\(.scenario)"' tasks.json)
+  fi
   [[ -n ${names[*]:-} ]] || { printf 'bench:smoke: no tasks for %s in tasks.json\n' "$usage_repo" >&2; exit 1; }
   # harbor accepts --include-task-name only together with an explicit dataset path.
   include=(--path datasets/concordia-bench)
@@ -1117,9 +1151,16 @@ if [[ -n ${usage_repo:-} ]]; then
 fi
 bash scripts/build-images.sh "${repo_args[@]}"
 uv run --frozen python scripts/check_tasks.py datasets/concordia-bench "${repo_args[@]}"
-# A named job: concurrent smoke runs of different repositories must not read each other's results.
-job="smoke-${usage_repo:-all}-$(date -u +%Y%m%dT%H%M%S)"
-uv run --frozen harbor run -c configs/smoke.yaml --job-name "$job" "${include[@]}"
+# A named job: concurrent smoke runs of different repositories or shards must not read each other's results.
+shard_suffix=${shard:+-$shard}
+shard_suffix=${shard_suffix//\//of}
+job="smoke-${usage_repo:-all}${shard_suffix}-$(date -u +%Y%m%dT%H%M%S)"
+resources=()
+if [[ ${usage_ci:-false} == true ]]; then
+  # The runner has 2 CPUs and 8 GB RAM. Run one trial at a time and reserve memory for the host.
+  resources=(--n-concurrent 1 --override-cpus 2 --override-memory-mb 5120)
+fi
+uv run --frozen harbor run -c configs/smoke.yaml --job-name "$job" "${resources[@]}" "${include[@]}"
 uv run --frozen python scripts/analyze_results.py "jobs/$job" --require 1.0
 '''
 run_windows = '''
@@ -1166,8 +1207,7 @@ dir = "{{config_root}}/bench"
 usage = 'arg "<args>" var=#true help "a job dir, or --latest <jobs-dir>, plus --csv/--require"'
 run = '''
 set -euo pipefail
-eval "set -- ${usage_args:-}"
-uv run --frozen python scripts/analyze_results.py "$@"
+printf '%s\n' "${usage_args:-}" | xargs uv run --frozen python scripts/analyze_results.py
 '''
 run_windows = '''
 [Console]::Error.WriteLine('bench tasks need bash and Docker; run them on Linux or macOS')
@@ -1427,7 +1467,7 @@ mapfile -t direct_modules < <(.bin/go/bin/go mod edit -json | jq -r '.Require //
 if [[ -n ${direct_modules[*]-} ]]; then
   .bin/go/bin/go get -u "${direct_modules[@]}"
 fi
-.bin/go/bin/go mod tidy -compat=1.26
+.bin/go/bin/go mod tidy -compat=1.27
 '''
 run_windows = '''
 $ErrorActionPreference = 'Stop'
@@ -1448,7 +1488,7 @@ if ($directModules.Count -gt 0) {
     & $go get -u @directModules
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
-& $go mod tidy -compat=1.26
+& $go mod tidy -compat=1.27
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 '''
 

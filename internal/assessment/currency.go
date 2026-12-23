@@ -152,7 +152,11 @@ type Currency struct {
 	Disposed []impact.Disposed `json:"disposed"`
 	// Regressions are the capability losses that touch an approved dependency (rule REV-CAP-001). Never nil.
 	Regressions []impact.Regression `json:"regressions"`
-	Analysis    Analysis            `json:"analysis"`
+	// RecommendationDetails describes non-blocking review recommendations from tiered materiality evaluation.
+	RecommendationDetails []string `json:"recommendationDetails,omitempty"`
+	Analysis              Analysis `json:"analysis"`
+	// RecommendedReview is true when tiered materiality classified changes as review-recommended without blocking.
+	RecommendedReview bool `json:"recommendedReview,omitempty"`
 }
 
 // Result is the currency of one assessment version.
@@ -247,11 +251,15 @@ type EvalInput struct {
 	PolicyDigest string
 	// AuthorityDigest is the digest of the authority configuration read at the trust anchor. Empty: not compared.
 	AuthorityDigest string
+	// DigestMode controls strict (`review-digest/1`) vs materiality-aware tiered (`review-digest/2`) currency.
+	DigestMode string
 	// Contract is the current digest contract. Zero value: impact.V1().
 	Contract impact.Contract
 	// Required are the required assessments: from the trust anchor when one is configured, else from the
 	// workspace.
 	Required []workspace.RequiredAssessment
+	// PreAuthorizedEnvelopes are bounded change envelopes evaluated when DigestMode is `tiered`.
+	PreAuthorizedEnvelopes []impact.PreAuthorizedEnvelope
 	// Limits are assessments.analysisLimits.
 	Limits impact.Limits
 }
@@ -306,46 +314,85 @@ func newEvaluator(ctx context.Context, input *EvalInput) (*evaluator, error) {
 		in: input, set: input.Set, contract: input.Contract, registry: input.Contracts,
 		graph: impact.NewGraph(), matches: map[string]impact.Match{}, subjects: map[string]*subject{},
 		choices: map[string]*choice{}, cycles: map[string]impact.Cycle{}, seenDiag: map[string]bool{},
+		verified: Verified{Approvals: []*Approval{}, Revocations: []*Revocation{}, Results: []Verification{}},
 	}
 
-	if eval.set == nil {
-		eval.set = &Set{}
+	eval.initDefaults()
+	eval.openCache()
+
+	if err := eval.verifyRecords(ctx); err != nil {
+		return nil, err
 	}
 
-	nowFn := input.Now
+	return eval, nil
+}
+
+// initDefaults fills in default set, clock, digest contract, registry, and capability profile from the input.
+func (e *evaluator) initDefaults() {
+	if e.set == nil {
+		e.set = &Set{}
+	}
+
+	nowFn := e.in.Now
 	if nowFn == nil {
 		nowFn = clock.Now
 	}
 
-	eval.now = nowFn().UTC()
+	e.now = nowFn().UTC()
 
-	if eval.contract.Version == "" {
-		eval.contract = impact.V1()
+	e.resolveContract()
+	e.resolveRegistry()
+
+	if e.in.Facts != nil {
+		e.profile = e.in.Facts.Profile()
+	}
+}
+
+// resolveContract selects the default digest contract when the caller did not supply one.
+func (e *evaluator) resolveContract() {
+	if e.contract.Version != "" {
+		return
 	}
 
-	if len(eval.registry.Versions()) == 0 {
-		eval.registry = impact.NewRegistry(eval.contract)
+	if e.in.DigestMode == DigestModeTiered {
+		e.contract = impact.V2()
+
+		return
 	}
 
-	if input.Facts != nil {
-		eval.profile = input.Facts.Profile()
+	e.contract = impact.V1()
+}
+
+// resolveRegistry selects the default contract registry when the caller did not supply one.
+func (e *evaluator) resolveRegistry() {
+	if len(e.registry.Versions()) > 0 {
+		return
 	}
 
-	eval.openCache()
+	if e.contract.Version == impact.ReviewDigestV2 {
+		e.registry = impact.Builtin()
 
-	eval.verified = Verified{Approvals: []*Approval{}, Revocations: []*Revocation{}, Results: []Verification{}}
-
-	if input.Verifier != nil {
-		verified, err := input.Verifier.VerifySet(ctx, eval.set)
-		if err != nil {
-			return nil, fmt.Errorf("verify the decision records: %w", err)
-		}
-
-		eval.verified = verified
-		eval.diags = append(eval.diags, verified.Diagnostics...)
+		return
 	}
 
-	return eval, nil
+	e.registry = impact.NewRegistry(e.contract)
+}
+
+// verifyRecords runs the configured decision record verifier and records its diagnostics.
+func (e *evaluator) verifyRecords(ctx context.Context) error {
+	if e.in.Verifier == nil {
+		return nil
+	}
+
+	verified, err := e.in.Verifier.VerifySet(ctx, e.set)
+	if err != nil {
+		return fmt.Errorf("verify the decision records: %w", err)
+	}
+
+	e.verified = verified
+	e.diags = append(e.diags, verified.Diagnostics...)
+
+	return nil
 }
 
 func (e *evaluator) run(ctx context.Context) (*Evaluation, error) {

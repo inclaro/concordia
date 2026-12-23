@@ -61,12 +61,12 @@ func firstOr(list []string, fallback string) string {
 type caseOpening string
 
 func newCaseOpening(classname string, rule *conformance.RuleResult) caseOpening {
-	return caseOpening(`    <testcase classname="` + xmlEscape(classname) + `" name="` + xmlEscape(rule.RuleID+" "+rule.Name) + `"`)
+	return caseOpening(`    <testcase classname="` + XMLEscape(classname) + `" name="` + XMLEscape(rule.RuleID+" "+rule.Name) + `"`)
 }
 
 // suiteOpenTag gives the opening line of a testsuite element with its counts.
 func suiteOpenTag(name string, c caseCounts) string {
-	return `  <testsuite name="` + xmlEscape(name) + `"` +
+	return `  <testsuite name="` + XMLEscape(name) + `"` +
 		fmt.Sprintf(` tests="%d" failures="%d" errors="%d" skipped="%d">`, c.tests, c.failures, c.errors, c.skipped)
 }
 
@@ -76,14 +76,14 @@ func passedCase(open caseOpening) renderedCase {
 
 func skippedCase(open caseOpening, reasons []string) renderedCase {
 	return renderedCase{caseCounts: caseCounts{tests: 1, skipped: 1}, xml: []string{
-		string(open) + ">", `      <skipped message="` + xmlEscape(strings.Join(reasons, "; ")) + `"/>`, endCase,
+		string(open) + ">", `      <skipped message="` + XMLEscape(strings.Join(reasons, "; ")) + `"/>`, endCase,
 	}}
 }
 
 func erroredCase(open caseOpening, reasons []string, fallback string) renderedCase {
 	return renderedCase{caseCounts: caseCounts{tests: 1, errors: 1}, xml: []string{
 		string(open) + ">",
-		`      <error type="error" message="` + xmlEscape(firstOr(reasons, fallback)) + `">` + xmlEscape(strings.Join(reasons, "\n")) + `</error>`,
+		`      <error type="error" message="` + XMLEscape(firstOr(reasons, fallback)) + `">` + XMLEscape(strings.Join(reasons, "\n")) + `</error>`,
 		endCase,
 	}}
 }
@@ -92,7 +92,7 @@ func erroredCase(open caseOpening, reasons []string, fallback string) renderedCa
 func failedCase(open caseOpening, kind string, reasons []string) renderedCase {
 	return renderedCase{caseCounts: caseCounts{tests: 1, failures: 1}, xml: []string{
 		string(open) + ">",
-		`      <failure type="` + kind + `" message="` + xmlEscape(firstOr(reasons, kind)) + `">` + xmlEscape(strings.Join(reasons, "\n")) + `</failure>`,
+		`      <failure type="` + kind + `" message="` + XMLEscape(firstOr(reasons, kind)) + `">` + XMLEscape(strings.Join(reasons, "\n")) + `</failure>`,
 		endCase,
 	}}
 }
@@ -100,7 +100,7 @@ func failedCase(open caseOpening, kind string, reasons []string) renderedCase {
 // noteCase renders a counted case that carries only an output note.
 func noteCase(open caseOpening, note string) renderedCase {
 	return renderedCase{caseCounts: caseCounts{tests: 1}, xml: []string{
-		string(open) + ">", "      <system-out>" + xmlEscape(note) + "</system-out>", endCase,
+		string(open) + ">", "      <system-out>" + XMLEscape(note) + "</system-out>", endCase,
 	}}
 }
 
@@ -166,7 +166,7 @@ func renderViolation(run *conformance.Run, open caseOpening, own []*conformance.
 	if len(failing) > 0 {
 		return renderedCase{caseCounts: caseCounts{tests: 1, failures: 1}, xml: []string{
 			string(open) + ">",
-			fmt.Sprintf(`      <failure type="violation" message="%d active finding(s)">%s</failure>`, len(failing), xmlEscape(strings.Join(failing, "\n"))),
+			fmt.Sprintf(`      <failure type="violation" message="%d active finding(s)">%s</failure>`, len(failing), XMLEscape(strings.Join(failing, "\n"))),
 			endCase,
 		}}
 	}

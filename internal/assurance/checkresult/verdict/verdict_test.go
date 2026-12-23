@@ -76,58 +76,86 @@ func input(result *checkresult.Result) verdict.Input {
 	}
 }
 
-func TestAdmitCollectsEveryReason(t *testing.T) {
-	t.Parallel()
+type admitCase struct {
+	change func(*verdict.Input, map[string]any)
+	name   string
+	want   []assurance.Detail
+}
 
-	tests := []struct {
-		name   string
-		change func(*verdict.Input, map[string]any)
-		want   []assurance.Detail
-	}{
-		{"trusted passed result for the evaluated revision", func(*verdict.Input, map[string]any) {}, nil},
-		{"A36 failed run is admissible", func(_ *verdict.Input, p map[string]any) { p["outcome"] = "failed" }, nil},
-		{"A36 different revision", func(_ *verdict.Input, p map[string]any) { p["revision"] = other },
-			[]assurance.Detail{assurance.DetailDifferentRevision}},
-		{"different environment", func(_ *verdict.Input, p map[string]any) { p["environment"] = "staging" },
-			[]assurance.Detail{assurance.DetailDifferentEnvironment}},
-		{"stale", func(_ *verdict.Input, p map[string]any) {
-			p["time"] = now.Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+func admitCases() []admitCase {
+	return []admitCase{
+		{func(*verdict.Input, map[string]any) {}, "trusted passed result for the evaluated revision", nil},
+		{func(_ *verdict.Input, p map[string]any) { p["outcome"] = "failed" }, "A36 failed run is admissible", nil},
+		{
+			func(_ *verdict.Input, p map[string]any) { p["revision"] = other },
+			"A36 different revision",
+			[]assurance.Detail{assurance.DetailDifferentRevision},
 		},
-			[]assurance.Detail{assurance.DetailStale}},
-		{"no age limit configured", func(in *verdict.Input, p map[string]any) {
+		{
+			func(_ *verdict.Input, p map[string]any) { p["environment"] = "staging" },
+			"different environment",
+			[]assurance.Detail{assurance.DetailDifferentEnvironment},
+		},
+		{
+			func(_ *verdict.Input, p map[string]any) {
+				p["time"] = now.Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+			},
+			"stale",
+			[]assurance.Detail{assurance.DetailStale},
+		},
+		{func(in *verdict.Input, p map[string]any) {
 			in.MaxAge = verdict.MaxAge(0)
 			p["time"] = now.Add(-300 * 24 * time.Hour).Format(time.RFC3339)
-		}, nil},
-		{"uncommitted changes", func(in *verdict.Input, _ map[string]any) { in.Context.DirtyTree = true },
-			[]assurance.Detail{assurance.DetailSubjectNotEvaluatedState}},
-		{"producer not declared", func(in *verdict.Input, _ map[string]any) { in.Verification = verified("stranger") },
-			[]assurance.Detail{assurance.DetailProducerNotTrusted}},
-		{"producer not trusted for check results", func(in *verdict.Input, _ map[string]any) { in.Verification = verified("builder") },
-			[]assurance.Detail{assurance.DetailProducerNotTrustedForClaim}},
-		{"unsigned", func(in *verdict.Input, _ map[string]any) {
+		}, "no age limit configured", nil},
+		{
+			func(in *verdict.Input, _ map[string]any) { in.Context.DirtyTree = true },
+			"uncommitted changes",
+			[]assurance.Detail{assurance.DetailSubjectNotEvaluatedState},
+		},
+		{
+			func(in *verdict.Input, _ map[string]any) { in.Verification = verified("stranger") },
+			"producer not declared",
+			[]assurance.Detail{assurance.DetailProducerNotTrusted},
+		},
+		{
+			func(in *verdict.Input, _ map[string]any) { in.Verification = verified("builder") },
+			"producer not trusted for check results",
+			[]assurance.Detail{assurance.DetailProducerNotTrustedForClaim},
+		},
+		{func(in *verdict.Input, _ map[string]any) {
 			in.Verification = statement.Verification{Signature: statement.SignatureNone, Subject: statement.SubjectUnchecked}
-		}, []assurance.Detail{assurance.DetailNotAuthenticated}},
-		{"missing environment", func(_ *verdict.Input, p map[string]any) { delete(p, "environment") },
-			[]assurance.Detail{assurance.MissingField("environment")}},
-		{"invalid outcome", func(_ *verdict.Input, p map[string]any) { p["outcome"] = "maybe" },
-			[]assurance.Detail{assurance.DetailInvalidOutcome}},
-		{"other environment and untrusted producer", func(in *verdict.Input, p map[string]any) {
+		}, "unsigned", []assurance.Detail{assurance.DetailNotAuthenticated}},
+		{
+			func(_ *verdict.Input, p map[string]any) { delete(p, "environment") },
+			"missing environment",
+			[]assurance.Detail{assurance.MissingField("environment")},
+		},
+		{
+			func(_ *verdict.Input, p map[string]any) { p["outcome"] = "maybe" },
+			"invalid outcome",
+			[]assurance.Detail{assurance.DetailInvalidOutcome},
+		},
+		{func(in *verdict.Input, p map[string]any) {
 			p["environment"] = "staging"
 			in.Verification = verified("stranger")
-		}, []assurance.Detail{assurance.DetailDifferentEnvironment, assurance.DetailProducerNotTrusted}},
-		{"every condition at once", func(in *verdict.Input, p map[string]any) {
+		}, "other environment and untrusted producer", []assurance.Detail{assurance.DetailDifferentEnvironment, assurance.DetailProducerNotTrusted}},
+		{func(in *verdict.Input, p map[string]any) {
 			p["environment"] = "staging"
 			p["revision"] = other
 			p["time"] = now.Add(-30 * 24 * time.Hour).Format(time.RFC3339)
 			in.Verification = verified("builder")
 			in.Context.DirtyTree = true
-		}, []assurance.Detail{
+		}, "every condition at once", []assurance.Detail{
 			assurance.DetailDifferentEnvironment, assurance.DetailDifferentRevision, assurance.DetailProducerNotTrustedForClaim,
 			assurance.DetailStale, assurance.DetailSubjectNotEvaluatedState,
 		}},
 	}
+}
 
-	for _, test := range tests {
+func TestAdmitCollectsEveryReason(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range admitCases() {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -140,25 +168,31 @@ func TestAdmitCollectsEveryReason(t *testing.T) {
 
 			got := verdict.Admit(&in)
 
-			want := slices.Clone(test.want)
-			slices.Sort(want)
-
-			if want == nil {
-				want = []assurance.Detail{}
-			}
-
-			if !slices.Equal(got.Admission.Details, want) {
-				t.Errorf("details = %v, want %v", got.Admission.Details, want)
-			}
-
-			if got.Admission.Admissible != (len(want) == 0) {
-				t.Errorf("admissible = %v for details %v", got.Admission.Admissible, want)
-			}
-
-			if len(want) == 0 && got.Admission.Integrity != assurance.IntegrityAuthenticated {
-				t.Errorf("integrity = %s, want producer-authenticated", got.Admission.Integrity)
-			}
+			expectAdmitted(t, &got, test.want)
 		})
+	}
+}
+
+func expectAdmitted(t *testing.T, got *verdict.Admitted, wantDetails []assurance.Detail) {
+	t.Helper()
+
+	want := slices.Clone(wantDetails)
+	slices.Sort(want)
+
+	if want == nil {
+		want = []assurance.Detail{}
+	}
+
+	if !slices.Equal(got.Admission.Details, want) {
+		t.Errorf("details = %v, want %v", got.Admission.Details, want)
+	}
+
+	if got.Admission.Admissible != (len(want) == 0) {
+		t.Errorf("admissible = %v for details %v", got.Admission.Admissible, want)
+	}
+
+	if len(want) == 0 && got.Admission.Integrity != assurance.IntegrityAuthenticated {
+		t.Errorf("integrity = %s, want producer-authenticated", got.Admission.Integrity)
 	}
 }
 
@@ -199,15 +233,26 @@ func TestEvaluateMapsOutcomesToVerdicts(t *testing.T) {
 		{"passed and admissible", []verdict.Admitted{admitted(t, "passed", "a", nil)}, verdict.Pass, "", []string{"sha256:a"}, nil},
 		{"failed and admissible", []verdict.Admitted{admitted(t, "failed", "a", nil)}, verdict.Violation, "", []string{"sha256:a"}, nil},
 		{"errored and admissible", []verdict.Admitted{admitted(t, "errored", "a", nil)}, verdict.Violation, "", []string{"sha256:a"}, nil},
-		{"skipped only", []verdict.Admitted{admitted(t, "skipped", "a", nil)}, verdict.Unknown, verdict.ReasonNoEvidenceSupplied,
-			[]string{"sha256:a"}, []string{verdict.DetailSkipped}},
+		{
+			"skipped only",
+			[]verdict.Admitted{admitted(t, "skipped", "a", nil)},
+			verdict.Unknown, verdict.ReasonNoEvidenceSupplied,
+			[]string{"sha256:a"},
+			[]string{verdict.DetailSkipped},
+		},
 		{"no result", nil, verdict.Unknown, verdict.ReasonNoEvidenceSupplied, nil, []string{verdict.DetailNoAdmissibleResult}},
-		{"A36 different revision passed", []verdict.Admitted{admitted(t, "passed", "a", differentRevision)},
+		{
+			"A36 different revision passed",
+			[]verdict.Admitted{admitted(t, "passed", "a", differentRevision)},
 			verdict.Unknown, verdict.ReasonNoEvidenceSupplied, nil,
-			[]string{verdict.DetailNoAdmissibleResult, "a is inadmissible: different-revision"}},
-		{"inadmissible failure is not a violation", []verdict.Admitted{admitted(t, "failed", "a", untrusted)},
+			[]string{verdict.DetailNoAdmissibleResult, "a is inadmissible: different-revision"},
+		},
+		{
+			"inadmissible failure is not a violation",
+			[]verdict.Admitted{admitted(t, "failed", "a", untrusted)},
 			verdict.Unknown, verdict.ReasonNoEvidenceSupplied, nil,
-			[]string{verdict.DetailNoAdmissibleResult, "a is inadmissible: producer-not-trusted"}},
+			[]string{verdict.DetailNoAdmissibleResult, "a is inadmissible: producer-not-trusted"},
+		},
 		{"inadmissible pass next to an admissible failure", []verdict.Admitted{
 			admitted(t, "passed", "a", untrusted), admitted(t, "failed", "b", nil),
 		}, verdict.Violation, "", []string{"sha256:b"}, []string{"a is inadmissible: producer-not-trusted"}},
@@ -279,30 +324,42 @@ func TestDisagreeingAdmissibleResultsConflict(t *testing.T) {
 
 			got := verdict.Evaluate("unit-tests", test.results)
 
-			if got.Verdict != verdict.Unknown || got.Reason != verdict.ReasonEvidenceConflict {
-				t.Fatalf("verdict = %s (%q), want unknown (evidence-conflict)", got.Verdict, got.Reason)
-			}
-
-			if !slices.Equal(got.Evidence, []string{"sha256:a", "sha256:b"}) {
-				t.Errorf("evidence = %v", got.Evidence)
-			}
-
-			if len(got.Diagnostics) != 1 || got.Diagnostics[0].Code != diag.PRV012 {
-				t.Fatalf("diagnostics = %v, want one %s", got.Diagnostics, diag.PRV012)
-			}
-
-			if got.Diagnostics[0].Severity != diag.SeverityWarning {
-				t.Errorf("severity = %v, want a warning", got.Diagnostics[0].Severity)
-			}
-
-			// The message names both results.
-			message := got.Diagnostics[0].Message
-			for _, name := range []string{"a (sha256:a)", "b (sha256:b)"} {
-				if !strings.Contains(message, name) {
-					t.Errorf("message %q does not name %s", message, name)
-				}
-			}
+			expectConflictOutcome(t, &got)
 		})
+	}
+}
+
+func expectConflictOutcome(t *testing.T, got *verdict.Outcome) {
+	t.Helper()
+
+	if got.Verdict != verdict.Unknown || got.Reason != verdict.ReasonEvidenceConflict {
+		t.Fatalf("verdict = %s (%q), want unknown (evidence-conflict)", got.Verdict, got.Reason)
+	}
+
+	if !slices.Equal(got.Evidence, []string{"sha256:a", "sha256:b"}) {
+		t.Errorf("evidence = %v", got.Evidence)
+	}
+
+	expectConflictDiagnostic(t, got.Diagnostics)
+}
+
+func expectConflictDiagnostic(t *testing.T, diags []diag.Diagnostic) {
+	t.Helper()
+
+	if len(diags) != 1 || diags[0].Code != diag.PRV012 {
+		t.Fatalf("diagnostics = %v, want one %s", diags, diag.PRV012)
+	}
+
+	if diags[0].Severity != diag.SeverityWarning {
+		t.Errorf("severity = %v, want a warning", diags[0].Severity)
+	}
+
+	// The message names both results.
+	message := diags[0].Message
+	for _, name := range []string{"a (sha256:a)", "b (sha256:b)"} {
+		if !strings.Contains(message, name) {
+			t.Errorf("message %q does not name %s", message, name)
+		}
 	}
 }
 

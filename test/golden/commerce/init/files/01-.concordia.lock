@@ -1,7 +1,7 @@
 lockVersion: 1
 resolved:
   calm:
-    schemaVersion: "1.3"
+    schemaVersion: "1.4"
   cbm:
     executableVersion: 0.12.1
     adapterSchema: concordia-cbm/v2

@@ -2,6 +2,7 @@ package netpol
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/inclaro/concordia/internal/assurance/evaluate"
 )
@@ -12,7 +13,7 @@ func (e *Evaluator) portsMatch(ctx *dirCtx, ports []Port) tri {
 }
 
 func (e *Evaluator) portMatch(ctx *dirCtx, entry *Port) tri {
-	proto := entry.Protocol
+	proto := strings.ToUpper(entry.Protocol)
 	if proto == "" {
 		proto = ProtocolTCP
 	}
@@ -28,17 +29,23 @@ func (e *Evaluator) portMatch(ctx *dirCtx, entry *Port) tri {
 		return e.namedPortMatch(ctx, entry.Port.Name, proto)
 	}
 
-	return numberedPortMatch(ctx.port, entry)
+	return numberedPortMatch(ctx, entry)
 }
 
 // numberedPortMatch is whether the port is the number of the entry, or within its range when it has an endPort.
-func numberedPortMatch(port int, entry *Port) tri {
+func numberedPortMatch(ctx *dirCtx, entry *Port) tri {
 	last := entry.Port.Number
 	if entry.EndPort != nil {
 		last = *entry.EndPort
+		if last < entry.Port.Number {
+			ctx.addGap(evaluate.GapInvalidRange,
+				fmt.Sprintf("endPort %d is less than port %d", last, entry.Port.Number))
+
+			return triMaybe
+		}
 	}
 
-	if port >= entry.Port.Number && port <= last {
+	if ctx.port >= entry.Port.Number && ctx.port <= last {
 		return triYes
 	}
 
@@ -89,5 +96,5 @@ func containerProtocol(cp ContainerPort) string {
 		return ProtocolTCP
 	}
 
-	return cp.Protocol
+	return strings.ToUpper(cp.Protocol)
 }

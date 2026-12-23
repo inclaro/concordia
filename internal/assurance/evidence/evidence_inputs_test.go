@@ -22,7 +22,11 @@ func TestEmptyGlobIsAWarningPerPattern(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeFile(t, root, "build/results/found.json", bareStatement(t, statement.PredicateCheckResult, checkResult("unit-tests", "passed", "production"), "aa"))
+	writeFile(t, root, "build/results/found.json", bareStatement(t, statementSpec{
+		predicateType: statement.PredicateCheckResult,
+		predicate:     checkResult(checkSpec{check: "unit-tests", outcome: "passed", environment: "production"}),
+		subjectDigest: "aa",
+	}))
 
 	cfg := &workspace.Assurance{
 		Provenance:   &workspace.AssuranceProvenance{Statements: []string{"build/attestations/*.json"}},
@@ -31,7 +35,7 @@ func TestEmptyGlobIsAWarningPerPattern(t *testing.T) {
 		Quality:      &workspace.AssuranceQuality{Measurements: []string{"build/measurements/*.json"}},
 	}
 
-	got := mustLoad(t, context.Background(), options(root, cfg, ""))
+	got := mustLoad(t, context.Background(), options(optionsSpec{root: root, cfg: cfg}))
 
 	var warned []string
 
@@ -65,7 +69,7 @@ func TestEmptyGlobIsAWarningPerPattern(t *testing.T) {
 func plansByFile(t *testing.T, root string, cfg *workspace.Assurance) (map[string]evidence.Plan, *evidence.Evidence) {
 	t.Helper()
 
-	got := mustLoad(t, context.Background(), options(root, cfg, ""))
+	got := mustLoad(t, context.Background(), options(optionsSpec{root: root, cfg: cfg}))
 
 	byFile := map[string]evidence.Plan{}
 	for i := range got.Plans {
@@ -91,8 +95,8 @@ func plansFixture(t *testing.T, root string) *workspace.Assurance {
 		"environment": "production", "revision": revision, "tool": "terraform", "time": now.Add(-time.Hour).Format(time.RFC3339),
 	}
 
-	writeFile(t, root, "build/plans/bound.intoto.json", bareStatement(t, statement.PredicatePlan, predicate, planDigest))
-	writeFile(t, root, "build/plans/other.intoto.json", bareStatement(t, statement.PredicatePlan, predicate, strings.Repeat("0", 64)))
+	writeFile(t, root, "build/plans/bound.intoto.json", bareStatement(t, statementSpec{predicateType: statement.PredicatePlan, predicate: predicate, subjectDigest: planDigest}))
+	writeFile(t, root, "build/plans/other.intoto.json", bareStatement(t, statementSpec{predicateType: statement.PredicatePlan, predicate: predicate, subjectDigest: strings.Repeat("0", 64)}))
 
 	return &workspace.Assurance{Plans: []workspace.AssurancePlan{
 		{Environment: "production", Tool: "terraform", File: "build/plans/create.json"},
@@ -149,7 +153,7 @@ func TestPlanOutsideTheRootIsAConfigurationError(t *testing.T) {
 
 	cfg := &workspace.Assurance{Plans: []workspace.AssurancePlan{{Environment: "production", Tool: "terraform", File: "../plan.json"}}}
 
-	_, err := evidence.Load(context.Background(), options(t.TempDir(), cfg, ""))
+	_, err := evidence.Load(context.Background(), options(optionsSpec{root: t.TempDir(), cfg: cfg}))
 
 	expectDiagError(t, err, diag.PRV002, diag.InvalidInput)
 }

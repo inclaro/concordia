@@ -11,3 +11,6 @@ func SetMaxStreamSize(t *testing.T, n int64) {
 
 	t.Cleanup(func() { maxStreamSize = old })
 }
+
+// SafePath exposes bundle path validation to the regression tests.
+var SafePath = safePath

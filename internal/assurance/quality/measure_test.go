@@ -99,63 +99,66 @@ type measuredCase struct {
 	details      []assurance.Detail
 }
 
+func inadmissibleMeasuredCase(name string, p map[string]any, details ...assurance.Detail) measuredCase {
+	return measuredCase{
+		name:         name,
+		predicate:    p,
+		verification: verifiedBy("k6-ci"),
+		verdict:      quality.VerdictUnknown,
+		reason:       quality.ReasonNoEvidenceSupplied,
+		details:      details,
+		diagnostic:   diag.QUA003,
+	}
+}
+
 func measuredVerdictCases() []measuredCase {
+	staleScenario := func(sc *quality.Scenario) { sc.Criterion.MaxAgeDays = 1 }
+	staleCase := inadmissibleMeasuredCase(
+		"stale window end",
+		changed(predicate(12), "window", window("2026-10-28T10:00:00Z", "2026-10-28T11:00:00Z")),
+		assurance.DetailStale,
+	)
+	staleCase.scenario = staleScenario
+
+	unsignedCase := inadmissibleMeasuredCase("unsigned", predicate(12), assurance.DetailNotAuthenticated)
+	unsignedCase.verification = statement.Verification{Signature: statement.SignatureNone, Subject: statement.SubjectUnchecked}
+
+	untrustedCase := inadmissibleMeasuredCase("producer not declared", predicate(12), assurance.DetailProducerNotTrusted)
+	untrustedCase.verification = verifiedBy("stranger")
+
+	wrongClaimCase := inadmissibleMeasuredCase("producer not trusted for measurement", predicate(12), assurance.DetailProducerNotTrustedForClaim)
+	wrongClaimCase.verification = verifiedBy("builder")
+
+	everyReasonCase := inadmissibleMeasuredCase(
+		"every reason is recorded",
+		changed(changed(changed(predicate(42), "environment", "staging"), "outcome", "failed"), "revision", "feedface"),
+		assurance.DetailDifferentEnvironment, assurance.DetailDifferentRevision, assurance.DetailFailedRun, assurance.DetailProducerNotTrusted,
+	)
+	everyReasonCase.verification = verifiedBy("stranger")
+
 	return []measuredCase{
-		{name: "A37 above the threshold in the right environment", predicate: predicate(42), verification: verifiedBy("k6-ci"),
-			verdict: quality.VerdictViolation},
+		{name: "A37 above the threshold in the right environment", predicate: predicate(42), verification: verifiedBy("k6-ci"), verdict: quality.VerdictViolation},
 		{name: "within the threshold", predicate: predicate(12), verification: verifiedBy("k6-ci"), verdict: quality.VerdictPass},
 		{name: "at the threshold for lte", predicate: predicate(30), verification: verifiedBy("k6-ci"), verdict: quality.VerdictPass},
-		{name: "A37 wrong environment", predicate: changed(predicate(42), "environment", "staging"), verification: verifiedBy("k6-ci"),
-			verdict: quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{assurance.DetailDifferentEnvironment}, diagnostic: diag.QUA003},
-		{name: "failed run", predicate: changed(predicate(12), "outcome", "failed"), verification: verifiedBy("k6-ci"),
-			verdict: quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{assurance.DetailFailedRun}, diagnostic: diag.QUA003},
-		{name: "invalid outcome", predicate: changed(predicate(12), "outcome", "green"), verification: verifiedBy("k6-ci"),
-			verdict: quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{assurance.DetailInvalidOutcome}, diagnostic: diag.QUA003},
-		{name: "other revision", predicate: changed(predicate(12), "revision", "feedface"), verification: verifiedBy("k6-ci"),
-			verdict: quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{assurance.DetailDifferentRevision}, diagnostic: diag.QUA003},
-		{name: "stale window end", scenario: func(sc *quality.Scenario) { sc.Criterion.MaxAgeDays = 1 },
-			predicate: changed(predicate(12), "window", window("2026-10-28T10:00:00Z", "2026-10-28T11:00:00Z")), verification: verifiedBy("k6-ci"),
-			verdict: quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{assurance.DetailStale}, diagnostic: diag.QUA003},
-		{name: "old window without a maximum age is not stale",
+		inadmissibleMeasuredCase("A37 wrong environment", changed(predicate(42), "environment", "staging"), assurance.DetailDifferentEnvironment),
+		inadmissibleMeasuredCase("failed run", changed(predicate(12), "outcome", "failed"), assurance.DetailFailedRun),
+		inadmissibleMeasuredCase("invalid outcome", changed(predicate(12), "outcome", "green"), assurance.DetailInvalidOutcome),
+		inadmissibleMeasuredCase("other revision", changed(predicate(12), "revision", "feedface"), assurance.DetailDifferentRevision),
+		staleCase,
+		{
+			name:      "old window without a maximum age is not stale",
 			predicate: changed(predicate(12), "window", window("2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z")), verification: verifiedBy("k6-ci"),
-			verdict: quality.VerdictPass},
-		{name: "producer not declared", predicate: predicate(12), verification: verifiedBy("stranger"),
-			verdict: quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{assurance.DetailProducerNotTrusted}, diagnostic: diag.QUA003},
-		{name: "producer not trusted for measurement", predicate: predicate(12), verification: verifiedBy("builder"),
-			verdict: quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{assurance.DetailProducerNotTrustedForClaim}, diagnostic: diag.QUA003},
-		{name: "unsigned", predicate: predicate(12),
-			verification: statement.Verification{Signature: statement.SignatureNone, Subject: statement.SubjectUnchecked},
-			verdict:      quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{assurance.DetailNotAuthenticated}, diagnostic: diag.QUA003},
-		{name: "threshold mismatch", predicate: changed(predicate(42), "threshold", 60), verification: verifiedBy("k6-ci"),
-			verdict: quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{assurance.DetailThresholdMismatch}, diagnostic: diag.QUA003},
-		{name: "comparison mismatch", predicate: changed(predicate(42), "comparison", "gte"), verification: verifiedBy("k6-ci"),
-			verdict: quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{assurance.DetailThresholdMismatch}, diagnostic: diag.QUA003},
-		{name: "unit mismatch is not converted", predicate: changed(predicate(42000), "unit", "ms"), verification: verifiedBy("k6-ci"),
-			verdict: quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{assurance.DetailUnitMismatch}, diagnostic: diag.QUA003},
-		{name: "missing test conditions", predicate: withoutKey(predicate(12), "testConditions"), verification: verifiedBy("k6-ci"),
-			verdict: quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{assurance.MissingField("testConditions")}, diagnostic: diag.QUA003},
-		{name: "missing value is not a zero", predicate: withoutKey(predicate(12), "value"), verification: verifiedBy("k6-ci"),
-			verdict: quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{assurance.MissingField("value")}, diagnostic: diag.QUA003},
-		{name: "every reason is recorded",
-			predicate:    changed(changed(changed(predicate(42), "environment", "staging"), "outcome", "failed"), "revision", "feedface"),
-			verification: verifiedBy("stranger"),
-			verdict:      quality.VerdictUnknown, reason: quality.ReasonNoEvidenceSupplied,
-			details: []assurance.Detail{
-				assurance.DetailDifferentEnvironment, assurance.DetailDifferentRevision, assurance.DetailFailedRun, assurance.DetailProducerNotTrusted,
-			}, diagnostic: diag.QUA003},
+			verdict: quality.VerdictPass,
+		},
+		untrustedCase,
+		wrongClaimCase,
+		unsignedCase,
+		inadmissibleMeasuredCase("threshold mismatch", changed(predicate(42), "threshold", 60), assurance.DetailThresholdMismatch),
+		inadmissibleMeasuredCase("comparison mismatch", changed(predicate(42), "comparison", "gte"), assurance.DetailThresholdMismatch),
+		inadmissibleMeasuredCase("unit mismatch is not converted", changed(predicate(42000), "unit", "ms"), assurance.DetailUnitMismatch),
+		inadmissibleMeasuredCase("missing test conditions", withoutKey(predicate(12), "testConditions"), assurance.MissingField("testConditions")),
+		inadmissibleMeasuredCase("missing value is not a zero", withoutKey(predicate(12), "value"), assurance.MissingField("value")),
+		everyReasonCase,
 	}
 }
 
@@ -173,24 +176,35 @@ func TestEvaluateMeasuredVerdicts(t *testing.T) {
 
 			got := quality.EvaluateMeasured(sc, measureInput(read(t, "build/m.json", tt.verification, tt.predicate)))
 
-			if got.Result.Verdict != tt.verdict || got.Result.Reason != tt.reason {
-				t.Fatalf("verdict=%s reason=%q, want %s %q (%v)", got.Result.Verdict, got.Result.Reason, tt.verdict, tt.reason, got.Result.Details)
-			}
-
-			if got.Result.Mode != quality.ModeMeasured || got.Result.Scenario != sc.ID {
-				t.Errorf("label = %s %s", got.Result.Scenario, got.Result.Mode)
-			}
-
-			if len(got.Assessed) != 1 || !slices.Equal(got.Assessed[0].Admission.Details, append([]assurance.Detail{}, tt.details...)) {
-				t.Errorf("admission details = %+v, want %v", got.Assessed, tt.details)
-			}
-
-			expectMeasuredDiagnostics(t, got.Diagnostics, tt.diagnostic)
-
-			if satisfies := got.Result.Satisfies(sc); satisfies != (tt.verdict == quality.VerdictPass) {
-				t.Errorf("Satisfies = %v", satisfies)
-			}
+			expectMeasuredVerdict(t, sc, &got, &tt)
 		})
+	}
+}
+
+func expectMeasuredVerdict(t *testing.T, sc *quality.Scenario, got *quality.Measured, want *measuredCase) {
+	t.Helper()
+
+	if got.Result.Verdict != want.verdict || got.Result.Reason != want.reason {
+		t.Fatalf("verdict=%s reason=%q, want %s %q (%v)", got.Result.Verdict, got.Result.Reason, want.verdict, want.reason, got.Result.Details)
+	}
+
+	if got.Result.Mode != quality.ModeMeasured || got.Result.Scenario != sc.ID {
+		t.Errorf("label = %s %s", got.Result.Scenario, got.Result.Mode)
+	}
+
+	expectMeasuredAdmission(t, got.Assessed, want.details)
+	expectMeasuredDiagnostics(t, got.Diagnostics, want.diagnostic)
+
+	if satisfies := got.Result.Satisfies(sc); satisfies != (want.verdict == quality.VerdictPass) {
+		t.Errorf("Satisfies = %v", satisfies)
+	}
+}
+
+func expectMeasuredAdmission(t *testing.T, assessed []quality.Assessed, want []assurance.Detail) {
+	t.Helper()
+
+	if len(assessed) != 1 || !slices.Equal(assessed[0].Admission.Details, append([]assurance.Detail{}, want...)) {
+		t.Errorf("admission details = %+v, want %v", assessed, want)
 	}
 }
 
@@ -246,11 +260,16 @@ func TestEvaluateMeasuredComparisons(t *testing.T) {
 		verdict    quality.Verdict
 		value      float64
 	}{
-		{quality.CompareLT, quality.VerdictPass, 29}, {quality.CompareLT, quality.VerdictViolation, 30},
-		{quality.CompareLTE, quality.VerdictPass, 30}, {quality.CompareLTE, quality.VerdictViolation, 31},
-		{quality.CompareGT, quality.VerdictPass, 31}, {quality.CompareGT, quality.VerdictViolation, 30},
-		{quality.CompareGTE, quality.VerdictPass, 30}, {quality.CompareGTE, quality.VerdictViolation, 29},
-		{quality.CompareEQ, quality.VerdictPass, 30}, {quality.CompareEQ, quality.VerdictViolation, 29},
+		{quality.CompareLT, quality.VerdictPass, 29},
+		{quality.CompareLT, quality.VerdictViolation, 30},
+		{quality.CompareLTE, quality.VerdictPass, 30},
+		{quality.CompareLTE, quality.VerdictViolation, 31},
+		{quality.CompareGT, quality.VerdictPass, 31},
+		{quality.CompareGT, quality.VerdictViolation, 30},
+		{quality.CompareGTE, quality.VerdictPass, 30},
+		{quality.CompareGTE, quality.VerdictViolation, 29},
+		{quality.CompareEQ, quality.VerdictPass, 30},
+		{quality.CompareEQ, quality.VerdictViolation, 29},
 		{quality.Comparison("approx"), quality.VerdictError, 30},
 	}
 

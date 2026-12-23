@@ -2,6 +2,7 @@ package redact
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -32,7 +33,7 @@ var (
 
 	// pointerWords end a name that refers to a secret and does not hold it: secretName, token_file.
 	pointerWords = map[string]struct{}{
-		"name": {}, "names": {}, "ref": {}, "file": {}, "path": {}, "dir": {}, "url": {}, "uri": {}, "namespace": {},
+		"name": {}, "names": {}, "ref": {}, "file": {}, "path": {}, "dir": {}, "namespace": {},
 		"enabled": {}, "required": {}, "length": {}, "policy": {}, "type": {}, "mode": {}, "version": {}, "algorithm": {},
 		"provider": {}, "store": {}, "class": {}, "kind": {}, "template": {}, "label": {}, "annotation": {}, "expiry": {},
 		"rotation": {}, "ttl": {}, "audience": {}, "issuer": {},
@@ -46,19 +47,16 @@ var strongParts = []string{"password", "passwd", "passphrase", "apikey", "privat
 var weakSuffixes = []string{"token", wordSecret, "tokens", "secrets", "pwd"}
 
 func containsSensitive(word string) bool {
-	for _, part := range strongParts {
-		if strings.Contains(word, part) {
-			return true
-		}
+	hasStrong := slices.ContainsFunc(strongParts, func(part string) bool {
+		return strings.Contains(word, part)
+	})
+	if hasStrong {
+		return true
 	}
 
-	for _, suffix := range weakSuffixes {
-		if strings.HasSuffix(word, suffix) {
-			return true
-		}
-	}
-
-	return false
+	return slices.ContainsFunc(weakSuffixes, func(suffix string) bool {
+		return strings.HasSuffix(word, suffix)
+	})
 }
 
 // nameWords splits a name such as `DB_PASSWORD`, `dbPassword`, or `db-password` into lower-case words.
@@ -93,6 +91,10 @@ func isPointerName(name string) bool {
 // variable) names a secret value. A name that ends in a word like `name`, `ref`, `file`, or
 // `path` names a reference to a secret, which stays.
 func sensitiveName(name string) bool {
+	if name == "PWD" || name == "OLDPWD" {
+		return false
+	}
+
 	words := nameWords(name)
 	if len(words) == 0 {
 		return false
@@ -102,28 +104,39 @@ func sensitiveName(name string) bool {
 		return false
 	}
 
-	if name == "PWD" || name == "OLDPWD" {
-		return false
-	}
+	return hasSensitiveWords(words)
+}
 
+func hasSensitiveWords(words []string) bool {
 	for i, w := range words {
-		if _, ok := sensitiveWords[w]; ok || containsSensitive(w) {
+		if isSensitiveWord(w) || isSensitivePair(words, i) {
 			return true
-		}
-
-		if i+1 < len(words) {
-			if _, ok := sensitivePairs[[2]string{w, words[i+1]}]; ok {
-				return true
-			}
 		}
 	}
 
 	return false
 }
 
+func isSensitiveWord(word string) bool {
+	_, ok := sensitiveWords[word]
+
+	return ok || containsSensitive(word)
+}
+
+func isSensitivePair(words []string, index int) bool {
+	if index+1 >= len(words) {
+		return false
+	}
+
+	_, ok := sensitivePairs[[2]string{words[index], words[index+1]}]
+
+	return ok
+}
+
 var (
-	shellReference = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?::?[-+=?]([^}]*))?\}|\(.*\))$`)
-	templateRef    = regexp.MustCompile(`^\{\{.*\}\}$`)
+	shellReference = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?::?[-+=?]([^}]*))?\}|\((?:[^()]|\([^()]*\))*\))$`)
+	templateRef    = regexp.MustCompile("^\\{\\{[^{}\"'`|]*\\}\\}$")
+	markerRe       = regexp.MustCompile(`^\[REDACTED:[a-z-]+\]$`)
 )
 
 // isReference says whether a value is a reference to a value somewhere else (`${DB_PASSWORD}`,
@@ -144,5 +157,5 @@ func isReference(value string) bool {
 func isRedactable(value string) bool {
 	v := strings.TrimSpace(value)
 
-	return v != "" && !isReference(v) && !strings.Contains(v, markerPrefix)
+	return v != "" && !isReference(v) && !markerRe.MatchString(v)
 }

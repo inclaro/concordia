@@ -12,17 +12,7 @@ import (
 // WithFileNodes adds one synthetic `File` node for each indexed file that has
 // no `File` node in nodes. It gives all nodes sorted by observed ID.
 func WithFileNodes(project string, nodes map[string]observation.ObservedNode, files []string) []observation.ObservedNode {
-	seen := map[string]struct{}{}
-
-	out := make(map[string]observation.ObservedNode, len(nodes))
-	for id := range nodes {
-		n := nodes[id]
-		out[id] = n
-
-		if n.Label == "File" {
-			seen[n.FilePath] = struct{}{}
-		}
-	}
+	out, seen := copyNodesWithFilePaths(nodes)
 
 	for _, f := range files {
 		if _, ok := seen[f]; ok {
@@ -33,9 +23,29 @@ func WithFileNodes(project string, nodes map[string]observation.ObservedNode, fi
 		out[id] = observation.ObservedNode{ObservedID: id, Label: "File", QualifiedName: "", FilePath: f}
 	}
 
-	list := make([]observation.ObservedNode, 0, len(out))
-	for id := range out {
-		list = append(list, out[id])
+	return sortedObservedNodes(out)
+}
+
+func copyNodesWithFilePaths(nodes map[string]observation.ObservedNode) (copied map[string]observation.ObservedNode, seen map[string]struct{}) {
+	seen = map[string]struct{}{}
+	copied = make(map[string]observation.ObservedNode, len(nodes))
+
+	for id := range nodes {
+		n := nodes[id]
+		copied[id] = n
+
+		if n.Label == "File" {
+			seen[n.FilePath] = struct{}{}
+		}
+	}
+
+	return copied, seen
+}
+
+func sortedObservedNodes(nodes map[string]observation.ObservedNode) []observation.ObservedNode {
+	list := make([]observation.ObservedNode, 0, len(nodes))
+	for id := range nodes {
+		list = append(list, nodes[id])
 	}
 
 	slices.SortFunc(list, func(a, b observation.ObservedNode) int { return canonjson.CompareUTF16(a.ObservedID, b.ObservedID) })
@@ -52,7 +62,7 @@ func CollectObservedNodes(ctx context.Context, provider observation.Provider, re
 		return nil, fmt.Errorf("list files: %w", err)
 	}
 
-	res, err := provider.FetchEdges(ctx, ref, []string{"DEFINES", "DEFINES_METHOD"})
+	res, err := provider.FetchEdgesWithOptions(ctx, ref, []string{"DEFINES", "DEFINES_METHOD"}, observation.FetchOptions{MappedOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("fetch definition edges: %w", err)
 	}

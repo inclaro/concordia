@@ -297,7 +297,11 @@ func TestRememberedDigestsSurviveTheFile(t *testing.T) {
 	dir := t.TempDir()
 	key := testKey()
 	contract := impact.V1()
-	item := contract.NewItem(impact.KindPublicEntryPoint, "ing/api", impact.Facets{"host": {"a.example.com"}, "path": {"/"}}, nil, nil)
+	item := contract.NewItem(&impact.ItemInput{
+		Kind:     impact.KindPublicEntryPoint,
+		Identity: "ing/api",
+		Facets:   impact.Facets{"host": {"a.example.com"}, "path": {"/"}},
+	})
 
 	first := impact.OpenCache(dir, &key)
 	want := first.Digester(contract)(item, nil)
@@ -319,7 +323,11 @@ func TestRememberedDigestsSurviveTheFile(t *testing.T) {
 	}
 
 	// A change of a contract field is another key; a change of a facet that no field covers is not.
-	moved := contract.NewItem(impact.KindPublicEntryPoint, "ing/api", impact.Facets{"host": {"b.example.com"}, "path": {"/"}}, nil, nil)
+	moved := contract.NewItem(&impact.ItemInput{
+		Kind:     impact.KindPublicEntryPoint,
+		Identity: "ing/api",
+		Facets:   impact.Facets{"host": {"b.example.com"}, "path": {"/"}},
+	})
 	if second.Digester(contract)(moved, nil) == want {
 		t.Error("an item with another host has the digest of the first")
 	}
@@ -329,11 +337,60 @@ func TestRememberedDigestsSurviveTheFile(t *testing.T) {
 	}
 
 	// A file digest is part of the key.
-	withFile := contract.NewItem(impact.KindPublicEntryPoint, "ing/api", impact.Facets{"host": {"a.example.com"}, "path": {"/"}}, []string{"src/a.ts"}, nil)
+	withFile := contract.NewItem(&impact.ItemInput{
+		Kind:               impact.KindPublicEntryPoint,
+		Identity:           "ing/api",
+		Facets:             impact.Facets{"host": {"a.example.com"}, "path": {"/"}},
+		ImplementationRefs: []string{"src/a.ts"},
+	})
 	one := second.Digester(contract)(withFile, []impact.RefDigest{{Role: impact.RefImplementation, Path: "src/a.ts", Digest: "sha256:1"}})
 	two := second.Digester(contract)(withFile, []impact.RefDigest{{Role: impact.RefImplementation, Path: "src/a.ts", Digest: "sha256:2"}})
 
 	if one == two {
 		t.Error("a changed file digest kept the digest of the item")
+	}
+}
+
+func TestCacheDigesterSeparatesFacetBoundaries(t *testing.T) {
+	t.Parallel()
+
+	contract := impact.Contract{
+		Version: impact.ContractVersion,
+		Fields:  map[impact.Kind][]string{impact.KindRuntimeIdentity: {"serviceAccount", "roleReferences"}},
+	}
+	first := impact.Item{
+		Kind:   impact.KindRuntimeIdentity,
+		Facets: impact.Facets{"serviceAccount": {"f", "roleReferences"}, "roleReferences": {}},
+	}
+	second := impact.Item{
+		Kind:   impact.KindRuntimeIdentity,
+		Facets: impact.Facets{"serviceAccount": {}, "roleReferences": {"f", "roleReferences"}},
+	}
+
+	wantFirst, wantSecond := contract.Digest(first, nil), contract.Digest(second, nil)
+	if wantFirst == wantSecond {
+		t.Fatal("different facet assignments must have different contract digests")
+	}
+
+	dir := t.TempDir()
+	key := testKey()
+	cache := impact.OpenCache(dir, &key)
+	digester := cache.Digester(contract)
+
+	if got := digester(first, nil); got != wantFirst {
+		t.Fatalf("first item digest = %s, want %s", got, wantFirst)
+	}
+
+	if got := digester(second, nil); got != wantSecond {
+		t.Errorf("second item reused another facet assignment: got %s, want %s", got, wantSecond)
+	}
+
+	if err := cache.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := impact.OpenCache(dir, &key).Digester(contract)
+	if got := reloaded(second, nil); got != wantSecond {
+		t.Errorf("persisted digest reused another facet assignment: got %s, want %s", got, wantSecond)
 	}
 }

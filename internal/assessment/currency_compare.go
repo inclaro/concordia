@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -47,7 +46,7 @@ func (e *evaluator) currency(doc *Assessment) Currency {
 // initialCurrency starts the currency of a version with the approval that applies or was rejected.
 func (e *evaluator) initialCurrency(doc *Assessment, subj *subject, pick *choice) Currency {
 	cur := Currency{
-		Reasons: []string{}, Details: []string{}, Causes: []UnknownCause{}, NotApplied: e.notApplied(doc.ID),
+		Reasons: []string{}, Details: []string{}, Causes: []UnknownCause{}, NotApplied: e.notApplied(doc.ID, doc.Version),
 		Triggers: []impact.ReviewTrigger{}, Undisposed: []impact.Change{}, Disposed: []impact.Disposed{},
 		Regressions: e.regressions(doc, subj, pick),
 	}
@@ -82,7 +81,7 @@ func (e *evaluator) endedApproval(doc *Assessment, subj *subject, pick *choice, 
 		e.recordTraversal(doc, subj, pick, cur)
 		endApproval(cur, CurrencyRevoked, DetailRevoked, fmt.Sprintf("approval %s was revoked by %s (%s): %s",
 			approval.ID, rv.ID, rv.Reviewer.Identity, rv.Reason))
-	case approvalExpired(approval, e.now):
+	case ApprovalExpired(approval, e.now):
 		e.recordTraversal(doc, subj, pick, cur)
 		endApproval(cur, CurrencyExpired, DetailExpired, fmt.Sprintf("approval %s expired at %s; the evaluation time is %s",
 			approval.ID, approval.Expiry.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"), e.now.Format("2006-01-02T15:04:05Z")))
@@ -101,8 +100,8 @@ func endApproval(cur *Currency, state CurrencyState, reason, detail string) {
 	cur.Approval.Reason = reason
 }
 
-// approvalExpired tells whether the approval has an expiry time that the evaluation time has reached.
-func approvalExpired(approval *Approval, now time.Time) bool {
+// ApprovalExpired tells whether the approval has an expiry time that the evaluation time has reached.
+func ApprovalExpired(approval *Approval, now time.Time) bool {
 	if approval.Expiry == nil || approval.Expiry.ExpiresAt.IsZero() {
 		return false
 	}
@@ -225,8 +224,8 @@ func (info *ApprovalInfo) addExpiry(expiry *Expiry) {
 }
 
 // notApplied lists the decision records of an assessment that did not verify.
-func (e *evaluator) notApplied(id string) []NotApplied {
-	ids := e.decisionRecordIDs(id)
+func (e *evaluator) notApplied(id string, version int) []NotApplied {
+	ids := e.decisionRecordIDs(id, version)
 	out := []NotApplied{}
 
 	for _, v := range e.verified.Results {
@@ -240,23 +239,34 @@ func (e *evaluator) notApplied(id string) []NotApplied {
 	return out
 }
 
-// decisionRecordIDs names the approvals of an assessment and the revocations of those approvals.
-func (e *evaluator) decisionRecordIDs(id string) map[string]bool {
+// decisionRecordIDs names the approvals of an assessment version and their revocations.
+func (e *evaluator) decisionRecordIDs(id string, version int) map[string]bool {
+	ids := e.approvalIDs(id, version)
+	e.addRevocationIDs(ids)
+
+	return ids
+}
+
+// approvalIDs returns the IDs of all approvals targeting the given assessment version.
+func (e *evaluator) approvalIDs(id string, version int) map[string]bool {
 	ids := map[string]bool{}
 
 	for _, ap := range e.set.Approvals {
-		if ap.Assessment.ID == id {
+		if ap.Assessment.ID == id && ap.Assessment.Version == version {
 			ids[ap.ID] = true
 		}
 	}
 
+	return ids
+}
+
+// addRevocationIDs inserts the IDs of revocations that target any approval already in ids.
+func (e *evaluator) addRevocationIDs(ids map[string]bool) {
 	for _, rv := range e.set.Revocations {
 		if ids[rv.Approval.ID] {
 			ids[rv.ID] = true
 		}
 	}
-
-	return ids
 }
 
 // compareApproval compares what the approval bound with the current documents and environment (design D8,
@@ -327,7 +337,7 @@ func (e *evaluator) assumptionRefs(doc *Assessment) []Ref {
 }
 
 // diffRefs names the first difference between what an approval bound and the current refs, "" when equal. With
-// lenient set, a digest is compared only when both sides have one (an evidence entry may carry no digest).
+// lenient set, a digest is compared only when the approval bound one (an evidence entry may carry no digest).
 func diffRefs(bound, current []Ref, lenient bool) string {
 	was, now := refDigests(bound), refDigests(current)
 
@@ -379,197 +389,13 @@ func refDifference(key string, was, now map[string]string, lenient bool) string 
 		return key + " is not bound by the approval"
 	case !hasNow:
 		return key + " is bound by the approval and no longer listed"
-	case lenient && (w == "" || n == ""):
+	case lenient && w == "":
 		return ""
 	case w != n:
 		return key + " has another digest"
 	}
 
 	return ""
-}
-
-// usableBaseline gives the choice whose items the comparison may use. The digests of two digest contracts are not
-// comparable, so an approval bound under another contract that is not equivalent gives false (the contract
-// change is the reason), and a basis approval of such a contract is dropped: everything counts as new.
-func (e *evaluator) usableBaseline(pick *choice) (*choice, bool) {
-	bound := pick.approval
-	if bound == nil {
-		bound = pick.basis
-	}
-
-	if bound == nil || bound.ContractVersion == e.contract.Version {
-		return pick, true
-	}
-
-	if equivalent, _ := e.registry.EquivalentFrom(e.contract.Version, bound.ContractVersion); equivalent {
-		return pick, true
-	}
-
-	if pick.approval != nil {
-		return pick, false
-	}
-
-	return &choice{review: pick.review, rejected: pick.rejected, unknown: pick.unknown}, true
-}
-
-// dispositionsOf gives the dispositions that count: those that the version lists, when a verified approval binds
-// the version digest.
-func dispositionsOf(doc *Assessment, pick *choice) []impact.Disposition {
-	if pick.approval == nil || pick.approval.Assessment.Digest != doc.Digest {
-		return nil
-	}
-
-	out := make([]impact.Disposition, 0, len(doc.Dispositions))
-
-	for _, d := range doc.Dispositions {
-		out = append(out, impact.Disposition{
-			Identity: d.Identity, Type: impact.DispositionType(d.Disposition), MovedTo: d.MovedTo, Verified: true,
-		})
-	}
-
-	return out
-}
-
-// recordItems compares the items that the approval (or the basis) lists with the current subject through
-// impact.Diff, traverses from the changes, and records the traversal numbers. It gives the choice whose items were
-// compared and the comparison, nil when the digests of the baseline cannot be compared.
-func (e *evaluator) recordItems(doc *Assessment, subj *subject, pick *choice, cur *Currency) (*choice, *itemComparison) {
-	pick, ok := e.usableBaseline(pick)
-	if !ok {
-		return pick, nil
-	}
-
-	cmpn := e.compareWithCache(doc, subj, pick)
-
-	cur.Causes = append(cur.Causes, cmpn.Causes...)
-	cur.Analysis = cmpn.Analysis
-	cur.Undisposed = cmpn.Undisposed
-	cur.Disposed = cmpn.Disposed
-
-	e.noteCycles(cmpn.Cycles)
-
-	return pick, &cmpn
-}
-
-// recordTraversal fills in only the traversal numbers: a revoked or expired approval keeps its result and shows what
-// changed.
-func (e *evaluator) recordTraversal(doc *Assessment, subj *subject, pick *choice, cur *Currency) {
-	e.recordItems(doc, subj, pick, cur)
-}
-
-// judgeItems records the traversal numbers, the triggers, and the reason that the changed items give.
-func (e *evaluator) judgeItems(doc *Assessment, subj *subject, pick *choice, cur *Currency) {
-	pick, cmpn := e.recordItems(doc, subj, pick, cur)
-	if cmpn == nil || len(cmpn.Changes) == 0 {
-		return
-	}
-
-	cur.Triggers = cmpn.Triggers
-
-	if pick.approval != nil {
-		cur.addReason(DetailSubjectDigestMismatch, fmt.Sprintf("%d dependency item(s) differ from the subject that approval %s binds: %s",
-			len(cmpn.Changes), pick.approval.ID, describeChanges(cmpn.Changes)))
-	}
-}
-
-// evaluateComparison is the comparison that the incremental cache stores: impact.Diff of the baseline with the
-// current entries, the traversal from the changes, and the triggers. It reads no clock and no verification result.
-func (e *evaluator) evaluateComparison(
-	doc *Assessment, subj *subject, baseline, current []impact.Entry, dispositions []impact.Disposition,
-) itemComparison {
-	diff := impact.Diff(baseline, current, dispositions)
-	out := itemComparison{Causes: []UnknownCause{}, Triggers: []impact.ReviewTrigger{}, Changes: []impact.Change{}}
-
-	for _, u := range diff.Unknown {
-		out.Causes = append(out.Causes, UnknownCause{Reason: closedReason(u.Reason), Detail: fmt.Sprintf(
-			"the digest of %s %s cannot be told (%s)", u.Kind, u.Identity, u.Reason)})
-	}
-
-	node := nodeOf(doc)
-	res := e.graph.Traverse(diff.Seeds(), impact.Options{Limits: e.in.Limits, TargetTypes: []impact.NodeType{impact.NodeAssessment}})
-
-	out.Analysis = Analysis{
-		Visited: len(res.Visited), ClosureSize: len(e.graph.Closure(node)), Widened: subj.widened, Incomplete: res.Incomplete,
-	}
-	out.Undisposed = diff.Undisposed
-	out.Disposed = diff.Disposed
-	out.Cycles = res.Cycles
-
-	if changes := diff.Triggers(); len(changes) > 0 {
-		out.Changes = changes
-		out.Triggers = e.triggersOf(node, &diff, &res)
-	}
-
-	return out
-}
-
-// noteCycles records the dependency cycles that a traversal saw, each once, as informational notes.
-func (e *evaluator) noteCycles(cycles []impact.Cycle) {
-	for _, c := range cycles {
-		if len(c.Nodes) > 0 {
-			e.cycles[nodesKey(c.Nodes)] = c
-			e.note(diag.ASM009, diag.Detail(nodesKey(c.Nodes)))
-		}
-	}
-}
-
-// triggersOf gives the trigger of the assessment node from the traversal. A change that the graph did not reach is
-// still a trigger: it is never dropped.
-func (e *evaluator) triggersOf(node impact.NodeID, diff *impact.DiffResult, res *impact.Result) []impact.ReviewTrigger {
-	out := []impact.ReviewTrigger{}
-
-	for _, t := range res.Triggers {
-		if t.Target == node {
-			out = append(out, impact.NewReviewTrigger(t, e.graph))
-		}
-	}
-
-	if len(out) > 0 {
-		return out
-	}
-
-	seeds := diff.Seeds()
-	evidence := make([]impact.NodeID, 0, len(seeds))
-
-	for _, s := range seeds {
-		evidence = append(evidence, s.Node)
-	}
-
-	return append(out, impact.NewReviewTrigger(impact.Trigger{
-		Target: node, Path: []impact.NodeID{seeds[0].Node, node}, Changed: seeds, Evidence: evidence,
-	}, e.graph))
-}
-
-// nodesKey names a cycle by its sorted nodes.
-func nodesKey(nodes []impact.NodeID) string {
-	names := make([]string, 0, len(nodes))
-	for _, n := range nodes {
-		names = append(names, n.String())
-	}
-
-	slices.Sort(names)
-
-	return strings.Join(names, " -> ")
-}
-
-// listedChanges is the number of changes that a reason names.
-const listedChanges = 5
-
-// describeChanges lists the first changes in words.
-func describeChanges(changes []impact.Change) string {
-	parts := make([]string, 0, len(changes))
-
-	for i, c := range changes {
-		if i == listedChanges {
-			parts = append(parts, "and "+strconv.Itoa(len(changes)-listedChanges)+" more")
-
-			break
-		}
-
-		parts = append(parts, fmt.Sprintf("%s %s %s", c.Op, c.Kind, c.Identity))
-	}
-
-	return strings.Join(parts, ", ")
 }
 
 // regressions finds the capability losses that touch the dependencies the approval used (A27): the kind, or a

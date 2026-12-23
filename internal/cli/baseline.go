@@ -7,30 +7,100 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/inclaro/concordia/internal/clock"
+	"github.com/inclaro/concordia/internal/conformance/core"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/exceptions"
+	"github.com/inclaro/concordia/internal/workspace"
 )
 
 const defaultBaselineSeverities = "warning,error"
 
-var expiresPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
+type baselineEndpoint struct {
+	Observed *struct {
+		QualifiedName string `json:"qualifiedName"`
+	} `json:"observed"`
+	ArchitectureID string `json:"architectureId"`
+}
 
 // baselineFinding is the part of a finding that the baseline commands use.
 type baselineFinding struct {
-	Owner       *string `json:"owner"`
-	Fingerprint string  `json:"fingerprint"`
-	RuleID      string  `json:"ruleId"`
-	Severity    string  `json:"severity"`
-	Disposition string  `json:"disposition"`
+	Owner    *string `json:"owner"`
+	Location *struct {
+		Path string `json:"path"`
+	} `json:"location"`
+	Edge *struct {
+		Kind string `json:"kind"`
+	} `json:"edge"`
+	Source       baselineEndpoint `json:"source"`
+	Target       baselineEndpoint `json:"target"`
+	Fingerprint  string           `json:"fingerprint"`
+	RuleID       string           `json:"ruleId"`
+	Kind         string           `json:"kind"`
+	Environment  string           `json:"environment"`
+	ObligationID string           `json:"obligationId"`
+	Occurrence   string           `json:"occurrence"`
+	Severity     string           `json:"severity"`
+	Disposition  string           `json:"disposition"`
 	// Enforcement is the mode of the finding. A `shadow` finding is recorded in the results only: it is never accepted into a baseline.
 	Enforcement string `json:"enforcement"`
+}
+
+func (e *baselineEndpoint) qualifiedName() string {
+	if e.Observed == nil {
+		return ""
+	}
+
+	return e.Observed.QualifiedName
+}
+
+func (f *baselineFinding) locationPath() string {
+	if f.Location == nil {
+		return ""
+	}
+
+	return f.Location.Path
+}
+
+func (f *baselineFinding) edgeKind() string {
+	if f.Edge != nil && f.Edge.Kind != "" {
+		return f.Edge.Kind
+	}
+
+	return f.Kind
+}
+
+func (f *baselineFinding) hasPartialIdentity() bool {
+	if f.Source.ArchitectureID != "" {
+		return true
+	}
+
+	if f.Target.ArchitectureID != "" {
+		return true
+	}
+
+	return f.locationPath() != ""
+}
+
+func (f *baselineFinding) partialFingerprint() string {
+	if !f.hasPartialIdentity() {
+		return ""
+	}
+
+	return core.TypedPartialFingerprint(core.Parts{
+		RuleID:                   f.RuleID,
+		SourceArchitectureID:     f.Source.ArchitectureID,
+		TargetArchitectureID:     f.Target.ArchitectureID,
+		CanonicalEdgeKind:        f.edgeKind(),
+		SourceQualifiedName:      f.Source.qualifiedName(),
+		TargetQualifiedName:      f.Target.qualifiedName(),
+		NormalizedRepositoryPath: f.locationPath(),
+	}, f.Environment, f.ObligationID, f.Occurrence)
 }
 
 // baselineRun is the part of a check result that the baseline commands use.
@@ -159,30 +229,50 @@ type baselineCreateOptions struct {
 	force    bool
 }
 
+func resolveBaselineOutput(app *Context, wsp *workspace.Workspace, opts *baselineCreateOptions) (string, error) {
+	out, shown := wsp.ResolveInRoot(wsp.Exceptions.Baseline), wsp.Exceptions.Baseline
+	if opts.output != "" {
+		out, shown = app.Abs(opts.output), opts.output
+	}
+
+	if err := checkBaselineWritable(out, shown, opts.force); err != nil {
+		return "", err
+	}
+
+	return out, nil
+}
+
+func validateBaselineCreateOpts(opts *baselineCreateOptions) (map[string]bool, error) {
+	severities, err := parseSeverities(opts.severity)
+	if err != nil {
+		return nil, err
+	}
+
+	if opts.expires == "" {
+		return severities, nil
+	}
+
+	if _, valid := exceptions.ParseDay(opts.expires); !valid {
+		return nil, diag.Fail(diag.WRK010, diag.Detail("--expires must be a date"))
+	}
+
+	return severities, nil
+}
+
 func baselineCreate(ctx context.Context, app *Context, opts *baselineCreateOptions) error {
 	wsp, err := app.LoadWorkspace()
 	if err != nil {
 		return err
 	}
 
-	out := wsp.ResolveInRoot(wsp.Exceptions.Baseline)
-	shown := wsp.Exceptions.Baseline
-
-	if opts.output != "" {
-		out, shown = app.Abs(opts.output), opts.output
-	}
-
-	if err := checkBaselineWritable(out, shown, opts.force); err != nil {
-		return err
-	}
-
-	severities, err := parseSeverities(opts.severity)
+	out, err := resolveBaselineOutput(app, wsp, opts)
 	if err != nil {
 		return err
 	}
 
-	if opts.expires != "" && !expiresPattern.MatchString(opts.expires) {
-		return diag.Fail(diag.WRK010, diag.Detail("--expires must be a date"))
+	severities, err := validateBaselineCreateOpts(opts)
+	if err != nil {
+		return err
 	}
 
 	run, err := loadBaselineRun(ctx, app, opts.from)
@@ -194,7 +284,7 @@ func baselineCreate(ctx context.Context, app *Context, opts *baselineCreateOptio
 
 	base := exceptions.Baseline{SchemaVersion: exceptions.BaselineVersion, CreatedFrom: run.createdFrom(), Findings: entries}
 	if err := exceptions.WriteBaseline(out, &base); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error or a described write error.
+		return err
 	}
 
 	app.Err(fmt.Sprintf("baseline written: %d finding(s) -> %s\n", len(entries), out))
@@ -282,12 +372,13 @@ func (f *baselineFinding) baselineEntry(expires, createdAt string) exceptions.Ba
 	}
 
 	return exceptions.BaselineEntry{
-		Fingerprint: f.Fingerprint,
-		RuleID:      f.RuleID,
-		Owner:       owner,
-		Reason:      "Inherited before enforcement",
-		CreatedAt:   createdAt,
-		ExpiresAt:   expires,
+		Fingerprint:        f.Fingerprint,
+		PartialFingerprint: f.partialFingerprint(),
+		RuleID:             f.RuleID,
+		Owner:              owner,
+		Reason:             "Inherited before enforcement",
+		CreatedAt:          createdAt,
+		ExpiresAt:          expires,
 	}
 }
 
@@ -320,7 +411,7 @@ func baselineUpdate(ctx context.Context, app *Context, opts *baselineUpdateOptio
 
 	base, err := exceptions.ReadBaseline(path)
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	run, err := loadBaselineRun(ctx, app, opts.from)
@@ -384,7 +475,12 @@ func acceptBaselineFindings(findings []exceptions.BaselineEntry, run *baselineRu
 		}
 
 		findings = append(findings, exceptions.BaselineEntry{
-			Fingerprint: fingerprint, RuleID: run.Findings[index].RuleID, Owner: opts.owner, Reason: opts.reason, CreatedAt: createdAt,
+			Fingerprint:        fingerprint,
+			PartialFingerprint: run.Findings[index].partialFingerprint(),
+			RuleID:             run.Findings[index].RuleID,
+			Owner:              opts.owner,
+			Reason:             opts.reason,
+			CreatedAt:          createdAt,
 		})
 	}
 
@@ -399,11 +495,11 @@ func writeUpdatedBaseline(path string, updated *exceptions.Baseline) error {
 	}
 
 	if _, err = exceptions.ParseBaselineJSON(text, path); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	if err := exceptions.WriteBaseline(path, updated); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error or a described write error.
+		return err
 	}
 
 	return nil

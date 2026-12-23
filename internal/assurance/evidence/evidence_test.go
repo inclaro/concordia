@@ -9,7 +9,7 @@ import (
 
 	"github.com/inclaro/concordia/internal/assurance"
 	"github.com/inclaro/concordia/internal/assurance/evidence"
-	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/assurance/renderer"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/workspace"
 )
@@ -34,7 +34,7 @@ func TestFailedEnvironmentDoesNotStopTheOthers(t *testing.T) {
 	t.Parallel()
 
 	cfg := &workspace.Assurance{Rendering: rendering(plainSource("staging", "no-such-dir"), plainSource("production", "plain"))}
-	opts := options(fixtures(t), cfg, "")
+	opts := options(optionsSpec{root: fixtures(t), cfg: cfg})
 	opts.Run = forbiddenRun(t)
 
 	got := mustLoad(t, context.Background(), opts)
@@ -63,7 +63,7 @@ func TestToolchainErrorStopsTheLoad(t *testing.T) {
 	t.Parallel()
 
 	cfg := &workspace.Assurance{Rendering: rendering(helmSource("production"))}
-	opts := options(fixtures(t), cfg, "")
+	opts := options(optionsSpec{root: fixtures(t), cfg: cfg})
 	opts.Locate = func(string) (string, error) { return "", os.ErrNotExist }
 
 	got, err := evidence.Load(context.Background(), opts)
@@ -80,13 +80,13 @@ func TestCanceledContextReturnsTheContextError(t *testing.T) {
 
 	cfg := &workspace.Assurance{Rendering: rendering(plainSource("production", "plain"))}
 
-	if _, err := evidence.Load(ctx, options(fixtures(t), cfg, "")); !errors.Is(err, context.Canceled) {
+	if _, err := evidence.Load(ctx, options(optionsSpec{root: fixtures(t), cfg: cfg})); !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v, want context.Canceled", err)
 	}
 }
 
 // renderIdentities lists the renderers of the toolchain as name@version.
-func renderIdentities(renderers []render.Identity) []string {
+func renderIdentities(renderers []renderer.Identity) []string {
 	out := make([]string, 0, len(renderers))
 	for _, r := range renderers {
 		out = append(out, r.Name+"@"+r.Version)
@@ -102,7 +102,7 @@ func TestRendererIdentityAndRenderTwice(t *testing.T) {
 
 	tests := []struct {
 		name      string
-		body      string
+		body      renderScript
 		wantRuns  int32
 		twice     bool
 		wantDrift bool
@@ -120,7 +120,7 @@ func TestRendererIdentityAndRenderTwice(t *testing.T) {
 			counter := &countingRun{}
 
 			cfg := &workspace.Assurance{Rendering: rendering(helmSource("production"))}
-			opts := options(fixtures(t), cfg, "")
+			opts := options(optionsSpec{root: fixtures(t), cfg: cfg})
 			opts.Locate, opts.Pins, opts.Run, opts.RenderTwice = locate, pins, counter.run, tt.twice
 
 			got := mustLoad(t, context.Background(), opts)

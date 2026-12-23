@@ -12,6 +12,37 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
+func marshalDiffJSON(t *testing.T, v any) string {
+	t.Helper()
+
+	text, err := canonjson.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(text)
+}
+
+func assertDiffFindingsJSON(t *testing.T, stdout string) {
+	t.Helper()
+
+	var out struct {
+		Findings struct {
+			Resolved []json.RawMessage `json:"resolved"`
+		} `json:"findings"`
+		Waivers struct {
+			Expired []string `json:"expired"`
+		} `json:"waivers"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(out.Findings.Resolved) != 1 || len(out.Waivers.Expired) != 1 {
+		t.Fatalf("unexpected diff: %s", stdout)
+	}
+}
+
 func TestDiffResultsFilesFindingsAndWaivers(t *testing.T) {
 	t.Parallel()
 
@@ -23,38 +54,15 @@ func TestDiffResultsFilesFindingsAndWaivers(t *testing.T) {
 		to.Exceptions.Waivers[i].State = "expired"
 	}
 
-	write := func(v any) string {
-		text, err := canonjson.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		return string(text)
-	}
-
 	dir := t.TempDir()
-	testutil.WriteTree(t, dir, map[string]string{"from.json": write(from), "to.json": write(to)})
+	testutil.WriteTree(t, dir, map[string]string{"from.json": marshalDiffJSON(t, from), "to.json": marshalDiffJSON(t, to)})
 
 	res := runIn(t, dir, "diff", "--from", "from.json", "--to", "to.json", "--kind", "findings", "--format", "json")
 	if res.Code != 0 {
 		t.Fatalf("exit %d: %s", res.Code, res.Stderr)
 	}
 
-	var out struct {
-		Findings struct {
-			Resolved []json.RawMessage `json:"resolved"`
-		} `json:"findings"`
-		Waivers struct {
-			Expired []string `json:"expired"`
-		} `json:"waivers"`
-	}
-	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
-		t.Fatal(err)
-	}
-
-	if len(out.Findings.Resolved) != 1 || len(out.Waivers.Expired) != 1 {
-		t.Fatalf("unexpected diff: %s", res.Stdout)
-	}
+	assertDiffFindingsJSON(t, res.Stdout)
 
 	pretty := runIn(t, dir, "diff", "--from", "from.json", "--to", "to.json", "--kind", "findings")
 	wantContains(t, pretty.Stdout, "RESOLVED CO-BND-001", "EXPIRED waiver WV-1")
@@ -109,4 +117,32 @@ func TestDiffGitRefRejectsSourceOutsideWorkspace(t *testing.T) {
 
 		wantContains(t, res.Stderr, "CO-WRK-010", "outside the workspace")
 	}
+}
+
+func TestDiffPrettySanitizesFindingMessage(t *testing.T) {
+	t.Parallel()
+
+	from, to := testutil.SampleRun(), testutil.SampleRun()
+	from.Findings = []conformance.Finding{}
+	to.Findings[0].Message = "\x1b[31munsafe finding"
+	files := make(map[string]string)
+
+	for name, run := range map[string]*conformance.Run{"from.json": from, "to.json": to} {
+		data, err := canonjson.Marshal(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		files[name] = string(data)
+	}
+
+	dir := t.TempDir()
+	testutil.WriteTree(t, dir, files)
+
+	res := runIn(t, dir, "diff", "--from", "from.json", "--to", "to.json", "--kind", "findings")
+	if res.Code != 0 || strings.ContainsRune(res.Stdout, '\x1b') {
+		t.Fatalf("exit %d, stdout %q, stderr %q", res.Code, res.Stdout, res.Stderr)
+	}
+
+	wantContains(t, res.Stdout, "unsafe finding", "NEW")
 }

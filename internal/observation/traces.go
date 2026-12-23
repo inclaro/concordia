@@ -62,15 +62,19 @@ type otlpSpan struct {
 	End          json.RawMessage `json:"endTimeUnixNano"`
 }
 
+type otlpScopeSpans struct {
+	Spans []otlpSpan `json:"spans"`
+}
+
+type otlpResourceSpans struct {
+	Resource struct {
+		Attributes []otlpAttribute `json:"attributes"`
+	} `json:"resource"`
+	ScopeSpans []otlpScopeSpans `json:"scopeSpans"`
+}
+
 type otlpRequest struct {
-	ResourceSpans []struct {
-		Resource struct {
-			Attributes []otlpAttribute `json:"attributes"`
-		} `json:"resource"`
-		ScopeSpans []struct {
-			Spans []otlpSpan `json:"spans"`
-		} `json:"scopeSpans"`
-	} `json:"resourceSpans"`
+	ResourceSpans []otlpResourceSpans `json:"resourceSpans"`
 }
 
 type spanKey struct{ trace, span string }
@@ -144,12 +148,14 @@ type traceScan struct {
 
 // readFile scans one trace file line by line.
 func (s *traceScan) readFile(input *RuntimeInput, file string) error {
-	data, err := os.ReadFile(filepath.Join(input.Root, filepath.FromSlash(file)))
+	stream, err := os.Open(filepath.Join(input.Root, filepath.FromSlash(file)))
 	if err != nil {
 		return diag.Fail(diag.OBS012, diag.Detail(file+": "+err.Error()))
 	}
 
-	scanner := bufio.NewScanner(bytes.NewReader(data))
+	defer func() { _ = stream.Close() }()
+
+	scanner := bufio.NewScanner(stream)
 	scanner.Buffer(make([]byte, 0, traceScanInitialBuffer), traceScanMaxLine)
 
 	for line := 1; scanner.Scan(); line++ {
@@ -173,50 +179,83 @@ func (s *traceScan) readFile(input *RuntimeInput, file string) error {
 	return nil
 }
 
+type spanContext struct {
+	service string
+	env     string
+	file    string
+	line    int
+}
+
 // addRequest records the spans of one ExportTraceServiceRequest.
 func (s *traceScan) addRequest(input *RuntimeInput, req *otlpRequest, file string, line int) {
-	for _, rs := range req.ResourceSpans {
-		service := attribute(rs.Resource.Attributes, "service.name")
-
-		env := attribute(rs.Resource.Attributes, "deployment.environment.name")
-		if env == "" {
-			env = attribute(rs.Resource.Attributes, "deployment.environment")
-		}
-
-		for _, ss := range rs.ScopeSpans {
-			for i := range ss.Spans {
-				s.addSpan(input, &ss.Spans[i], service, env, pendingSpan{file: file, line: line})
-			}
-		}
+	loc := spanContext{file: file, line: line}
+	for i := range req.ResourceSpans {
+		s.addResourceSpans(input, &req.ResourceSpans[i], loc)
 	}
 }
 
-// addSpan counts or records one span; origin carries its file and line.
-func (s *traceScan) addSpan(input *RuntimeInput, span *otlpSpan, service, env string, origin pendingSpan) {
-	if input.Environment != "" && env != input.Environment {
+func (s *traceScan) addResourceSpans(input *RuntimeInput, rs *otlpResourceSpans, ctx spanContext) {
+	ctx.service = attribute(rs.Resource.Attributes, "service.name")
+	ctx.env = resourceEnvironment(rs.Resource.Attributes)
+
+	for i := range rs.ScopeSpans {
+		s.addScopeSpans(input, &rs.ScopeSpans[i], &ctx)
+	}
+}
+
+func (s *traceScan) addScopeSpans(input *RuntimeInput, ss *otlpScopeSpans, ctx *spanContext) {
+	for i := range ss.Spans {
+		s.addSpan(input, &ss.Spans[i], ctx)
+	}
+}
+
+func resourceEnvironment(attrs []otlpAttribute) string {
+	if env := attribute(attrs, "deployment.environment.name"); env != "" {
+		return env
+	}
+
+	return attribute(attrs, "deployment.environment")
+}
+
+func isSpanTooOld(input *RuntimeInput, raw json.RawMessage) bool {
+	if input.MaxAge <= 0 {
+		return false
+	}
+
+	end, ok := unixNano(raw)
+
+	return ok && input.Now.Sub(time.Unix(0, end)) > input.MaxAge
+}
+
+// addSpan counts or records one span; ctx carries its service, env, file, and line.
+func (s *traceScan) addSpan(input *RuntimeInput, span *otlpSpan, ctx *spanContext) {
+	if input.Environment != "" && ctx.env != input.Environment {
 		s.otherEnv++
 
 		return
 	}
 
-	if end, ok := unixNano(span.End); input.MaxAge > 0 && ok && input.Now.Sub(time.Unix(0, end)) > input.MaxAge {
+	if isSpanTooOld(input, span.End) {
 		s.tooOld++
 
 		return
 	}
 
-	if service == "" {
+	if ctx.service == "" {
 		return
 	}
 
-	s.serviceSet[service] = struct{}{}
-	s.services[spanKey{span.TraceID, span.SpanID}] = service
+	s.serviceSet[ctx.service] = struct{}{}
+	s.services[spanKey{span.TraceID, span.SpanID}] = ctx.service
 
 	if span.ParentSpanID != "" {
-		origin.service = service
-		origin.parent = span.ParentSpanID
-		origin.trace = span.TraceID
-		s.pending = append(s.pending, origin)
+		s.pending = append(s.pending, pendingSpan{
+			service: ctx.service,
+			parent:  span.ParentSpanID,
+			file:    ctx.file,
+			trace:   span.TraceID,
+			line:    ctx.line,
+		})
 	}
 }
 

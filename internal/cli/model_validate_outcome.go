@@ -28,7 +28,7 @@ func newModelValidateRun(ctx context.Context, app *Context, wsp *workspace.Works
 
 	urlMapping, err := intent.LoadURLMapping(wsp)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the caller reports the error as it is.
+		return nil, err
 	}
 
 	return &modelValidateRun{
@@ -105,7 +105,7 @@ func (r *modelValidateRun) architecturePath(ctx context.Context) (string, error)
 
 		archPath, _, err = remote.ResolvePath(ctx, r.res, r.wsp.Architecture.Source)
 		if err != nil {
-			return "", err //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return "", err
 		}
 	}
 

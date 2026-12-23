@@ -204,6 +204,12 @@ func (r *obligationRun) otherEnd(edge *observation.EvidenceEdge, reverse bool) s
 	return edge.From
 }
 
+type assessedFact struct {
+	anchor string
+	bound  *BoundEdge
+	other  string
+}
+
 // scan assesses the facts of one anchor.
 func (r *obligationRun) scan(anchor string) scanned {
 	if occ := r.anchorProblem(anchor); occ != nil {
@@ -213,7 +219,7 @@ func (r *obligationRun) scan(anchor string) scanned {
 	var seen scanned
 
 	for _, bound := range r.facts(anchor, false) {
-		occ, outcome := r.assess(anchor, bound)
+		occ, outcome := r.assess(assessedFact{anchor: anchor, bound: bound})
 		if outcome == outInapplicable {
 			r.sawInapplicable = true
 		}
@@ -267,16 +273,17 @@ func (r *obligationRun) locate(occ *OccurrenceResult, anchor string) {
 
 // assess decides what one fact is for the obligation. The checks run in this order: environment, target
 // binding, applicability selector, evidence role, minimum resolution.
-func (r *obligationRun) assess(anchor string, bound *BoundEdge) (OccurrenceResult, factOutcome) {
-	if occ, outcome, done := r.assessEnvironment(anchor, bound); done {
+func (r *obligationRun) assess(fact assessedFact) (OccurrenceResult, factOutcome) {
+	if occ, outcome, done := r.assessEnvironment(fact); done {
 		return occ, outcome
 	}
 
-	if occ, outcome, done := r.assessTarget(anchor, bound, r.otherEnd(bound.Edge, false)); done {
+	fact.other = r.otherEnd(fact.bound.Edge, false)
+	if occ, outcome, done := r.assessTarget(fact); done {
 		return occ, outcome
 	}
 
-	return r.eligible(anchor, bound)
+	return r.eligible(fact.anchor, fact.bound)
 }
 
 // eligible runs the last three checks of assess on a fact: the applicability selector, the evidence role, and the
@@ -287,16 +294,30 @@ func (r *obligationRun) eligible(anchor string, bound *BoundEdge) (OccurrenceRes
 			return OccurrenceResult{}, outInapplicable
 		}
 
-		return r.occurrenceOf(anchor, bound, OccurrenceMatching, VerdictUnknown, ReasonSelectorPropertyUnknown,
-			"selector property unknown: "+propertyList(ev.Unknown)), outProblem
+		return r.occurrenceOf(anchor, bound, occurrenceOutcome{
+			class:  OccurrenceMatching,
+			result: VerdictUnknown,
+			reason: ReasonSelectorPropertyUnknown,
+			detail: "selector property unknown: " + propertyList(ev.Unknown),
+		}), outProblem
 	}
 
 	if !slices.Contains(r.spec.Roles, bound.Edge.Role) {
-		return r.occurrenceOf(anchor, bound, OccurrenceRoleMismatch, VerdictUnknown, ReasonCoverageIncomplete, r.roleDetail(bound.Edge.Role)), outMismatch
+		return r.occurrenceOf(anchor, bound, occurrenceOutcome{
+			class:  OccurrenceRoleMismatch,
+			result: VerdictUnknown,
+			reason: ReasonCoverageIncomplete,
+			detail: r.roleDetail(bound.Edge.Role),
+		}), outMismatch
 	}
 
 	if reason, detail, low := r.resolutionProblem(bound.Edge); low {
-		return r.occurrenceOf(anchor, bound, OccurrenceMatching, VerdictUnknown, reason, detail), outProblem
+		return r.occurrenceOf(anchor, bound, occurrenceOutcome{
+			class:  OccurrenceMatching,
+			result: VerdictUnknown,
+			reason: reason,
+			detail: detail,
+		}), outProblem
 	}
 
 	return OccurrenceResult{}, outValid
@@ -359,26 +380,29 @@ func (r *obligationRun) resolutionProblem(edge *observation.EvidenceEdge) (reaso
 // environment owns (an infrastructure or runtime fact) is unknown; a fact of an environment that another
 // obligation of the rule covers is left to that obligation; a fact of an uncovered environment is evaluated separately.
 // A build lineage fact (observation.IsLineageKind) is evaluated in every environment, whatever environment it has.
-func (r *obligationRun) assessEnvironment(anchor string, bound *BoundEdge) (OccurrenceResult, factOutcome, bool) {
+func (r *obligationRun) assessEnvironment(fact assessedFact) (OccurrenceResult, factOutcome, bool) {
 	env := r.ob.Environment
 	// A lineage fact connects an image and a build definition, which no environment owns: it is evidence in every environment.
-	if env == "" || observation.IsLineageKind(bound.Edge.Kind) {
+	if env == "" || observation.IsLineageKind(fact.bound.Edge.Kind) {
 		return OccurrenceResult{}, outValid, false
 	}
 
-	have := r.factEnvironment(anchor, bound)
+	have := r.factEnvironment(fact.anchor, fact.bound)
 
 	switch {
 	case have == env:
 		return OccurrenceResult{}, outValid, false
 	case have == "" || have == observation.EnvironmentUnresolved:
-		return r.unresolvedEnvironment(anchor, bound)
+		return r.unresolvedEnvironment(fact)
 	case r.covers(have):
 		return OccurrenceResult{}, outSkip, true
 	}
 
-	occ := r.occurrenceOf(anchor, bound, OccurrenceWrongEnvironment, VerdictNotApplicable, "",
-		fmt.Sprintf("the fact is in the environment %s, which the rule does not cover; the obligation is for %s and the fact never satisfies it", have, env))
+	occ := r.occurrenceOf(fact.anchor, fact.bound, occurrenceOutcome{
+		class:  OccurrenceWrongEnvironment,
+		result: VerdictNotApplicable,
+		detail: fmt.Sprintf("the fact is in the environment %s, which the rule does not cover; the obligation is for %s and the fact never satisfies it", have, env),
+	})
 	occ.Decisive = false
 
 	return occ, outSeparate, true
@@ -386,19 +410,23 @@ func (r *obligationRun) assessEnvironment(anchor string, bound *BoundEdge) (Occu
 
 // unresolvedEnvironment gives the unknown result of an infrastructure or runtime fact whose environment is not
 // resolved. Any other fact of no environment is kept.
-func (r *obligationRun) unresolvedEnvironment(anchor string, bound *BoundEdge) (OccurrenceResult, factOutcome, bool) {
-	if !observation.IsInfrastructureKind(bound.Edge.Kind) && bound.Edge.Role != observation.RoleRuntimeObservation {
+func (r *obligationRun) unresolvedEnvironment(fact assessedFact) (OccurrenceResult, factOutcome, bool) {
+	if !observation.IsInfrastructureKind(fact.bound.Edge.Kind) && fact.bound.Edge.Role != observation.RoleRuntimeObservation {
 		return OccurrenceResult{}, outValid, false
 	}
 
-	return r.occurrenceOf(anchor, bound, OccurrenceMatching, VerdictUnknown, ReasonEnvironmentUnresolved,
-		"the environment of the fact is not resolved; the obligation is for "+r.ob.Environment), outProblem, true
+	return r.occurrenceOf(fact.anchor, fact.bound, occurrenceOutcome{
+		class:  OccurrenceMatching,
+		result: VerdictUnknown,
+		reason: ReasonEnvironmentUnresolved,
+		detail: "the environment of the fact is not resolved; the obligation is for " + r.ob.Environment,
+	}), outProblem, true
 }
 
 // assessTarget checks the other endpoint of the fact against the target of the relation. An endpoint that no
 // binding maps keeps its fact and gives a binding gap. For the target `deployedIn: false` the relation target is the set of
 // declared containers and the fact needs a bound endpoint outside it: an endpoint in the set is not evaluated.
-func (r *obligationRun) assessTarget(anchor string, bound *BoundEdge, other string) (OccurrenceResult, factOutcome, bool) {
+func (r *obligationRun) assessTarget(fact assessedFact) (OccurrenceResult, factOutcome, bool) {
 	targets := r.ob.Relation.Target
 	negated := r.ob.Relation.TargetMode == policy.TargetOtherHostingTargets
 
@@ -406,14 +434,18 @@ func (r *obligationRun) assessTarget(anchor string, bound *BoundEdge, other stri
 		return OccurrenceResult{}, outValid, false
 	}
 
-	ids := r.e.input.BindingSet.ByObserved[other]
+	ids := r.e.input.BindingSet.ByObserved[fact.other]
 
 	switch {
 	case len(ids) == 0:
-		return r.targetBindingGap(anchor, bound, other), outProblem, true
-	case len(r.e.input.BindingSet.Ambiguous[other]) > 0:
-		return r.occurrenceOf(anchor, bound, OccurrenceBindingGap, VerdictUnknown, ReasonAmbiguousBinding,
-			"non-exclusive bindings map the target to different CALM elements ("+joinSorted(r.e.input.BindingSet.Ambiguous[other])+")"), outProblem, true
+		return r.targetBindingGap(fact), outProblem, true
+	case len(r.e.input.BindingSet.Ambiguous[fact.other]) > 0:
+		return r.occurrenceOf(fact.anchor, fact.bound, occurrenceOutcome{
+			class:  OccurrenceBindingGap,
+			result: VerdictUnknown,
+			reason: ReasonAmbiguousBinding,
+			detail: "non-exclusive bindings map the target to different CALM elements (" + joinSorted(r.e.input.BindingSet.Ambiguous[fact.other]) + ")",
+		}), outProblem, true
 	case slices.ContainsFunc(ids, func(id string) bool { return slices.Contains(targets, id) }) == negated:
 		// Not in the set of an explicit target, or in the declared containers of `deployedIn: false`.
 		return OccurrenceResult{}, outSkip, true
@@ -423,11 +455,15 @@ func (r *obligationRun) assessTarget(anchor string, bound *BoundEdge, other stri
 }
 
 // targetBindingGap gives the binding gap of a target endpoint that no binding maps to a CALM element.
-func (r *obligationRun) targetBindingGap(anchor string, bound *BoundEdge, other string) OccurrenceResult {
-	node := r.e.nodes[other]
+func (r *obligationRun) targetBindingGap(fact assessedFact) OccurrenceResult {
+	node := r.e.nodes[fact.other]
 
-	occ := r.occurrenceOf(anchor, bound, OccurrenceBindingGap, VerdictUnknown, ReasonBindingGap,
-		fmt.Sprintf("no binding maps %s %s to a CALM element: the rule needs it to decide on the %s fact", node.Label, node.QualifiedName, bound.Edge.Kind))
+	occ := r.occurrenceOf(fact.anchor, fact.bound, occurrenceOutcome{
+		class:  OccurrenceBindingGap,
+		result: VerdictUnknown,
+		reason: ReasonBindingGap,
+		detail: fmt.Sprintf("no binding maps %s %s to a CALM element: the rule needs it to decide on the %s fact", node.Label, node.QualifiedName, fact.bound.Edge.Kind),
+	})
 
 	if node.FilePath != "" {
 		occ.Location = &Location{Path: node.FilePath, Line: node.StartLine}

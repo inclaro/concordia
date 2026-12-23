@@ -104,17 +104,23 @@ func enfRequireRolloutUnknowns(t *testing.T, name string, row *conformance.Rollo
 	}
 }
 
+func enfIsWorkerPlacementBlock(b *conformance.RolloutBlock) bool {
+	if b.RuleID != "INFRA-PLC-001" || b.Subject != "worker-service" {
+		return false
+	}
+
+	return b.Kind == conformance.KindObligationAbsent && b.Enforcement == policy.EnforcementAdvisory
+}
+
 // enfHasWorkerPlacementBlock says whether the would-block list holds the live INFRA-PLC-001 violation of the worker.
 func enfHasWorkerPlacementBlock(blocks []conformance.RolloutBlock) bool {
-	found := false
-
 	for i := range blocks {
-		if b := &blocks[i]; b.RuleID == "INFRA-PLC-001" && b.Subject == "worker-service" && b.Kind == conformance.KindObligationAbsent {
-			found = found || b.Enforcement == policy.EnforcementAdvisory
+		if enfIsWorkerPlacementBlock(&blocks[i]) {
+			return true
 		}
 	}
 
-	return found
+	return false
 }
 
 // enfRequireRolloutWouldBlock checks the would-block lists: the live violation of the worker in production, and for the

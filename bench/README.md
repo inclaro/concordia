@@ -1,6 +1,6 @@
 # concordia-bench
 
-concordia-bench is an end-to-end acceptance test of Concordia. Each task gives a coding agent a developer ticket for one of ten real open-source repositories (`repos.json`), inside a Harbor (`harbor` 0.25.0) container. The agent has only the ticket, Concordia's documentation and `--help`. A verifier then runs Concordia on the real code and checks the documented findings, verdicts, unknowns and reports.
+concordia-bench is an end-to-end acceptance test of Concordia. Each task gives a coding agent a developer ticket for one of nine real open-source repositories (`repos.json`), inside a Harbor (`harbor` 0.25.0) container. The agent has only the ticket, Concordia's documentation and `--help`. A verifier then runs Concordia on the real code and checks the documented findings, verdicts, unknowns and reports.
 
 The tasks (`tasks.json`) cover every rule predicate, every built-in pack, typed deployment obligations, assurance, ADR governance, review currency, views, trust context, exceptions, enforcement roll-out, reporting and CI.
 

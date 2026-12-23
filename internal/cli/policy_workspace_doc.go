@@ -26,6 +26,18 @@ func scalarNode(value string) *yaml.Node {
 	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
 }
 
+// yamlEntrySpec names a key and its expected YAML node kind.
+type yamlEntrySpec struct {
+	key  string
+	kind yaml.Kind
+}
+
+// packDocEntry is a `policies.packs` entry to set in the workspace document.
+type packDocEntry struct {
+	use string
+	sha string
+}
+
 // entryOf gives the value node of a key of a mapping node, or nil.
 func entryOf(mapping *yaml.Node, key string) *yaml.Node {
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
@@ -39,34 +51,34 @@ func entryOf(mapping *yaml.Node, key string) *yaml.Node {
 
 // ensureEntry gives the value node of a key, and creates it (as a node of the
 // kind) when it is missing or null. It gives nil when the value has another kind.
-func ensureEntry(mapping *yaml.Node, key string, kind yaml.Kind) *yaml.Node {
+func ensureEntry(mapping *yaml.Node, spec yamlEntrySpec) *yaml.Node {
 	tag := "!!map"
-	if kind == yaml.SequenceNode {
+	if spec.kind == yaml.SequenceNode {
 		tag = "!!seq"
 	}
 
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
 		k := mapping.Content[i]
-		if k.Kind != yaml.ScalarNode || k.Value != key {
+		if k.Kind != yaml.ScalarNode || k.Value != spec.key {
 			continue
 		}
 
 		value := mapping.Content[i+1]
 		if isNullNode(value) {
-			mapping.Content[i+1] = &yaml.Node{Kind: kind, Tag: tag}
+			mapping.Content[i+1] = &yaml.Node{Kind: spec.kind, Tag: tag}
 
 			return mapping.Content[i+1]
 		}
 
-		if value.Kind != kind {
+		if value.Kind != spec.kind {
 			return nil
 		}
 
 		return value
 	}
 
-	created := &yaml.Node{Kind: kind, Tag: tag}
-	mapping.Content = append(mapping.Content, scalarNode(key), created)
+	created := &yaml.Node{Kind: spec.kind, Tag: tag}
+	mapping.Content = append(mapping.Content, scalarNode(spec.key), created)
 
 	return created
 }
@@ -76,7 +88,9 @@ func isMappingDocument(doc *yaml.Node) bool {
 	return doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 && doc.Content[0].Kind == yaml.MappingNode
 }
 
-func openWorkspaceDoc(file string) (*workspaceDoc, error) {
+func openWorkspaceDoc(app *Context) (*workspaceDoc, error) {
+	file := app.WorkspacePath
+
 	data, err := os.ReadFile(file) //nolint:gosec // the path is the workspace file that the user named.
 	if err != nil {
 		return nil, diag.Fail(diag.WRK001, diag.Params{keyPath: file})
@@ -91,9 +105,9 @@ func openWorkspaceDoc(file string) (*workspaceDoc, error) {
 		return nil, diag.Fail(diag.WRK002, diag.Detail("the document must be a mapping"), diag.WithSource(diag.Source{URI: file}))
 	}
 
-	policies := ensureEntry(tree.doc.Content[0], "policies", yaml.MappingNode)
+	policies := ensureEntry(tree.doc.Content[0], yamlEntrySpec{key: "policies", kind: yaml.MappingNode})
 	if policies != nil {
-		tree.packs = ensureEntry(policies, "packs", yaml.SequenceNode)
+		tree.packs = ensureEntry(policies, yamlEntrySpec{key: "packs", kind: yaml.SequenceNode})
 	}
 
 	if tree.packs == nil {
@@ -120,11 +134,11 @@ func (w *workspaceDoc) find(use string) *yaml.Node {
 
 // set puts the entry of a pack in the tree: it adds a new entry, or sets the
 // digest of an existing one (its overrides stay). It gives the previous digest.
-func (w *workspaceDoc) set(use, sha string) (previous string) {
-	item := w.find(use)
+func (w *workspaceDoc) set(entry packDocEntry) (previous string) {
+	item := w.find(entry.use)
 	if item == nil {
 		item = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-		item.Content = append(item.Content, scalarNode("use"), scalarNode(use))
+		item.Content = append(item.Content, scalarNode("use"), scalarNode(entry.use))
 		w.packs.Content = append(w.packs.Content, item)
 
 		if len(w.packs.Content) == 1 {
@@ -132,18 +146,18 @@ func (w *workspaceDoc) set(use, sha string) (previous string) {
 		}
 	}
 
-	if sha == "" {
+	if entry.sha == "" {
 		return ""
 	}
 
 	if value := entryOf(item, "sha256"); value != nil {
 		previous = value.Value
-		value.Kind, value.Tag, value.Value, value.Style = yaml.ScalarNode, "!!str", sha, 0
+		value.Kind, value.Tag, value.Value, value.Style = yaml.ScalarNode, "!!str", entry.sha, 0
 
 		return previous
 	}
 
-	item.Content = append(item.Content, scalarNode("sha256"), scalarNode(sha))
+	item.Content = append(item.Content, scalarNode("sha256"), scalarNode(entry.sha))
 
 	return ""
 }

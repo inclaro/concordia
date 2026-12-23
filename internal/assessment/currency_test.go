@@ -128,7 +128,11 @@ func TestAnUnrelatedChangeKeepsCurrency(t *testing.T) {
 	approve(t, in, "ASM-EDGE-v1-0001", atDecision)
 
 	factsOf(t, in).matches[impact.KindRoleBinding] = found(
-		impact.V1().NewItem(impact.KindRoleBinding, "k8s:rolebinding/other", impact.Facets{"roleReference": {"admin"}}, nil, nil))
+		impact.V1().NewItem(&impact.ItemInput{
+			Kind:     impact.KindRoleBinding,
+			Identity: "k8s:rolebinding/other",
+			Facets:   impact.Facets{"roleReference": {"admin"}},
+		}))
 
 	res := edgeResult(t, evaluate(t, in))
 	wantState(t, &res.Currency, assessment.CurrencyCurrent, "")
@@ -225,14 +229,45 @@ func TestNoApprovalBeatsUnknownItems(t *testing.T) {
 	}
 }
 
-func TestWithoutAFactSourceAnApprovedAssessmentIsUnknown(t *testing.T) {
+func TestAnUnjudgedEarlierVersionDoesNotEraseARejection(t *testing.T) {
+	t.Parallel()
+
+	files := edgeFiles()
+	files["assessments/ASM-EDGE/v2.yaml"] = strings.Replace(securityAssessment, "version: 1", "version: 2", 1)
+	in := edgeInputOf(t, newFacts(entryPoint("k8s:ingress/api", "api.example.com")), files)
+	earlier := approve(t, in, "ASM-EDGE-v1-0001", atDecision)
+	rejected := approvalFor(in.Set.Assessment("ASM-EDGE", 2), "ASM-EDGE-v2-0001", atDecision)
+	rejected.Decision = assessment.DecisionRejected
+	in.Set.Approvals = append(in.Set.Approvals, rejected)
+	in.Verifier = verifiedAll{unavailable: map[string]bool{earlier.ID: true}}
+
+	ev := evaluate(t, in)
+	for i := range ev.Assessments {
+		res := &ev.Assessments[i]
+		if res.ID != "ASM-EDGE" || res.Version != 2 {
+			continue
+		}
+
+		wantState(t, &res.Currency, assessment.CurrencyReviewRequired, assessment.DetailApprovalRejected)
+
+		if len(res.Currency.NotApplied) != 0 {
+			t.Errorf("v2 includes another version's unapplied records: %+v", res.Currency.NotApplied)
+		}
+
+		return
+	}
+
+	t.Fatal("no result for ASM-EDGE v2")
+}
+
+func TestWithoutAFactSourceBoundEvidenceNeedsReview(t *testing.T) {
 	t.Parallel()
 
 	in := edgeInput(t, newFacts(entryPoint("k8s:ingress/api", "api.example.com")))
 	approve(t, in, "ASM-EDGE-v1-0001", atDecision)
 	in.Facts = nil
 
-	wantState(t, &edgeResult(t, evaluate(t, in)).Currency, assessment.CurrencyUnknown, assessment.ReasonCoverageIncomplete)
+	wantState(t, &edgeResult(t, evaluate(t, in)).Currency, assessment.CurrencyReviewRequired, assessment.DetailEvidenceDigestMismatch)
 }
 
 // Scenario: Trust anchor cannot be read.
@@ -325,13 +360,20 @@ func TestIncrementalApprovals(t *testing.T) {
 
 	api := entryPoint("k8s:ingress/api", "api.example.com")
 	route := entryPoint("k8s:ingress/route", "route.example.com")
-	role := impact.V1().NewItem(impact.KindRoleBinding, "k8s:rolebinding/web", impact.Facets{"roleReference": {"admin"}}, nil, nil)
+	role := impact.V1().NewItem(&impact.ItemInput{
+		Kind:     impact.KindRoleBinding,
+		Identity: "k8s:rolebinding/web",
+		Facets:   impact.Facets{"roleReference": {"admin"}},
+	})
 
 	build := func(t *testing.T, delta func(*assessment.Delta)) (*assessment.EvalInput, *assessment.Approval) {
 		t.Helper()
 
-		files := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "        calmNodes: [api-gateway]\nassumptions",
-			"        calmNodes: [api-gateway]\n    - kind: role-binding\n      selector:\n        calmNodes: [api-gateway]\nassumptions")
+		files := edit(t, edgeFiles(), textEdit{
+			file: "assessments/ASM-EDGE/v1.yaml",
+			old:  "        calmNodes: [api-gateway]\nassumptions",
+			repl: "        calmNodes: [api-gateway]\n    - kind: role-binding\n      selector:\n        calmNodes: [api-gateway]\nassumptions",
+		})
 		in := edgeInputOf(t, newFacts(api), files)
 		first := approve(t, in, "ASM-EDGE-v1-0001", atDecision)
 
@@ -468,8 +510,11 @@ func TestAnUnresolvedBindingWidensTheClosure(t *testing.T) {
 	t.Parallel()
 
 	api := entryPoint("k8s:ingress/api", "api.example.com")
-	files := edit(t, edgeFiles(), "assessments/ASM-EDGE/v1.yaml", "      selector:\n        calmNodes: [api-gateway]\nassumptions",
-		"      selector:\n        calmNodes: [api-gateway]\n        host: [api.example.com]\nassumptions")
+	files := edit(t, edgeFiles(), textEdit{
+		file: "assessments/ASM-EDGE/v1.yaml",
+		old:  "      selector:\n        calmNodes: [api-gateway]\nassumptions",
+		repl: "      selector:\n        calmNodes: [api-gateway]\n        host: [api.example.com]\nassumptions",
+	})
 	in := edgeInputOf(t, newFacts(api), files)
 	ap := approve(t, in, "ASM-EDGE-v1-0001", atDecision)
 
@@ -650,5 +695,35 @@ func TestEvidenceDigestComesFromTheFileAtTheRevision(t *testing.T) {
 
 	delete(factsOf(t, in).files, "docs/security/edge-review.md")
 
-	wantState(t, &edgeResult(t, evaluate(t, in)).Currency, assessment.CurrencyUnknown, assessment.ReasonReferenceUnresolved)
+	wantState(t, &edgeResult(t, evaluate(t, in)).Currency, assessment.CurrencyReviewRequired, assessment.DetailEvidenceDigestMismatch)
+}
+
+func TestEvidenceDigestBoundByApprovalCannotDisappear(t *testing.T) {
+	t.Parallel()
+
+	for _, bound := range []bool{true, false} {
+		name := "unbound"
+		if bound {
+			name = "bound"
+		}
+
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			in := edgeInput(t, newFacts(entryPoint("k8s:ingress/api", "api.example.com")))
+			approval := approve(t, in, "ASM-EDGE-v1-0001", atDecision)
+			factsOf(t, in).files["docs/security/edge-review.md"] = ""
+
+			if !bound {
+				approval.Evidence[0].Digest = ""
+			}
+
+			currency := &edgeResult(t, evaluate(t, in)).Currency
+			if bound {
+				wantState(t, currency, assessment.CurrencyReviewRequired, assessment.DetailEvidenceDigestMismatch)
+			} else {
+				wantState(t, currency, assessment.CurrencyCurrent, "")
+			}
+		})
+	}
 }

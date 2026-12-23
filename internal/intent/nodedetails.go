@@ -25,55 +25,89 @@ func (l *loader) nodeDetails() {
 	}
 
 	for i, raw := range asArr(l.doc["nodes"]) {
-		node, _ := raw.(obj)
-		details, _ := node["details"].(obj)
-
-		ref, _ := details["detailed-architecture"].(string)
-		if ref == "" {
-			continue
-		}
-
-		if read, seen := l.visited[ref]; seen && read {
-			continue
-		}
-
-		pointer := "/nodes/" + strconv.Itoa(i) + "/details/detailed-architecture"
-
-		// As in the CALM CLI, a relative reference is relative to the working
-		// directory: the workspace root.
-		file, ok := l.rootFile(ref, pointer)
-		if !ok {
-			l.visited[ref] = false
-
-			continue
-		}
-
-		data, sub, err := readObjectFile(file)
-		if err != nil {
-			l.visited[ref] = false
-			l.add(diag.INT014, diag.Detail(fmt.Sprintf("Could not load detailed-architecture '%s': %s", ref, err)), pointer,
-				diag.WithRule(ruleNodeDetails))
-
-			continue
-		}
-
-		l.visited[ref] = true
-
-		child := &loader{
-			ctx: l.ctx, abs: file, uri: l.uri, doc: sub, set: l.set, remote: l.remote,
-			prefix: l.prefix + pointer, visited: l.visited,
-		}
-
-		version, pattern := child.detailPattern(details)
-
-		var patterns []patternFile
-		if pattern != nil {
-			patterns = append(patterns, *pattern)
-		}
-
-		child.calmRules(data, version, patterns, pattern != nil)
-		l.diagnostics = append(l.diagnostics, child.diagnostics...)
+		l.validateNodeDetail(i, raw)
 	}
+}
+
+// detailSource identifies a detailed-architecture document referenced from a node.
+type detailSource struct {
+	doc     obj
+	details obj
+	file    string
+	pointer string
+	data    []byte
+}
+
+// detailRef identifies a detailed-architecture reference and its JSON Pointer.
+type detailRef struct {
+	ref     string
+	pointer string
+}
+
+func (r detailRef) key() string {
+	if httpURL.MatchString(r.ref) || filepath.IsAbs(r.ref) {
+		return r.ref
+	}
+
+	return path.Clean(r.ref)
+}
+
+func (l *loader) validateNodeDetail(index int, raw any) {
+	node, _ := raw.(obj)
+	details, _ := node["details"].(obj)
+
+	ref, _ := details["detailed-architecture"].(string)
+	if ref == "" {
+		return
+	}
+
+	target := detailRef{
+		ref:     ref,
+		pointer: "/nodes/" + strconv.Itoa(index) + "/details/detailed-architecture",
+	}
+
+	key := target.key()
+	if read, seen := l.visited[key]; seen && read {
+		return
+	}
+
+	// As in the CALM CLI, a relative reference is relative to the working
+	// directory: the workspace root.
+	file, ok := l.rootFile(target)
+	if !ok {
+		l.visited[key] = false
+
+		return
+	}
+
+	data, sub, err := readObjectFile(file)
+	if err != nil {
+		l.visited[key] = false
+		l.add(diag.INT014, diag.Detail(fmt.Sprintf("Could not load detailed-architecture '%s': %s", target.ref, err)), target.pointer,
+			diag.WithRule(ruleNodeDetails))
+
+		return
+	}
+
+	l.visited[key] = true
+	l.runDetailLoader(&detailSource{file: file, pointer: target.pointer, data: data, doc: sub, details: details})
+}
+
+func (l *loader) runDetailLoader(src *detailSource) {
+	child := &loader{
+		ctx: l.ctx, abs: src.file, uri: l.uri, doc: src.doc, set: l.set, remote: l.remote,
+		prefix: l.prefix + src.pointer, visited: l.visited,
+	}
+
+	version, pattern := child.detailPattern(src.details)
+
+	var patterns []patternFile
+	if pattern != nil {
+		patterns = append(patterns, *pattern)
+	}
+
+	child.calmRules(src.data, version, patterns, pattern != nil)
+	l.diagnostics = append(l.diagnostics, child.diagnostics...)
 }
 
 // detailPattern finds the pattern of a detailed architecture: the
@@ -82,7 +116,18 @@ func (l *loader) nodeDetails() {
 // CLI, only an http(s) pattern loads; a pattern that cannot be read is skipped
 // without a diagnostic.
 func (l *loader) detailPattern(details obj) (string, *patternFile) {
-	refs := []string{}
+	for _, ref := range l.detailPatternRefs(details) {
+		if version, pattern, ok := l.resolveDetailPatternRef(schemaURL(ref)); ok {
+			return version, pattern
+		}
+	}
+
+	return workspace.DefaultCalmSchemaVersion, nil
+}
+
+func (l *loader) detailPatternRefs(details obj) []string {
+	var refs []string
+
 	if required, ok := details["required-pattern"].(string); ok && required != "" {
 		refs = append(refs, required)
 	}
@@ -91,47 +136,47 @@ func (l *loader) detailPattern(details obj) (string, *patternFile) {
 		refs = append(refs, declared)
 	}
 
-	for _, ref := range refs {
-		if isCalmSchemaURL(ref) {
-			if version, ok := SchemaVersionOf(obj{keySchema: ref}); ok {
-				return version, nil
-			}
+	return refs
+}
 
-			continue
-		}
+func (l *loader) resolveDetailPatternRef(ref schemaURL) (string, *patternFile, bool) {
+	raw := string(ref)
+	if ref.isCalm() {
+		version, ok := SchemaVersionOf(obj{keySchema: raw})
 
-		if !httpURL.MatchString(ref) {
-			continue
-		}
-
-		file, ok := l.remoteFileQuiet(ref)
-		if !ok {
-			continue
-		}
-
-		_, tree, err := readObjectFile(file)
-		if err != nil {
-			continue
-		}
-
-		return PatternRelease(tree), &patternFile{URI: ref, AbsPath: file}
+		return version, nil, ok
 	}
 
-	return workspace.DefaultCalmSchemaVersion, nil
+	if !httpURL.MatchString(raw) {
+		return "", nil, false
+	}
+
+	file, ok := l.remoteFileQuiet(ref)
+	if !ok {
+		return "", nil, false
+	}
+
+	_, tree, err := readObjectFile(file)
+	if err != nil {
+		return "", nil, false
+	}
+
+	return PatternRelease(tree), &patternFile{URI: raw, AbsPath: file}, true
 }
 
 // rootFile is localFile with a relative path from the workspace root.
-func (l *loader) rootFile(ref, pointer string) (string, bool) {
-	if httpURL.MatchString(ref) || filepath.IsAbs(ref) {
-		return l.localFile(ref, pointer, nil, nil)
+func (l *loader) rootFile(target detailRef) (string, bool) {
+	if httpURL.MatchString(target.ref) || filepath.IsAbs(target.ref) {
+		return l.localFile(target.ref, target.pointer, nil, nil)
 	}
 
-	return filepath.Join(l.ctx.Root, filepath.FromSlash(path.Clean(ref))), true
+	return l.localFile(filepath.Join(l.ctx.Root, filepath.FromSlash(path.Clean(target.ref))), target.pointer, nil, nil)
 }
 
 // remoteFileQuiet resolves a remote URL like resolveRemote, without a diagnostic.
-func (l *loader) remoteFileQuiet(ref string) (string, bool) {
-	if p, ok := l.mapped(ref); ok {
+func (l *loader) remoteFileQuiet(ref schemaURL) (string, bool) {
+	raw := string(ref)
+	if p, ok := l.mapped(raw); ok {
 		return p, true
 	}
 
@@ -139,7 +184,7 @@ func (l *loader) remoteFileQuiet(ref string) (string, bool) {
 		return "", false
 	}
 
-	base, _, _ := strings.Cut(ref, "#")
+	base, _, _ := strings.Cut(raw, "#")
 	p, _, _ := l.ctx.Remote(base)
 
 	return p, p != ""
@@ -159,7 +204,7 @@ func readObjectFile(file string) (data []byte, tree obj, err error) {
 
 	data, err = json.Marshal(tree)
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // a parsed document always encodes.
+		return nil, nil, err
 	}
 
 	return data, tree, nil

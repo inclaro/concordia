@@ -14,9 +14,7 @@ import (
 // to a file, with proxies, KUBECONFIG, and tokens set in the process.
 func TestRendererSeesOnlyTheScrubbedEnvironment(t *testing.T) {
 	// Not parallel: the test sets process environment variables.
-	for _, name := range []string{"HTTP_PROXY", "https_proxy", "KUBECONFIG", "HELM_REGISTRY_CONFIG", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN"} {
-		t.Setenv(name, "ambient-"+name)
-	}
+	setAmbientEnv(t)
 
 	out := filepath.Join(t.TempDir(), "env.txt")
 	exe, pin := fakeRenderer(t, `/usr/bin/env > "`+out+`"; pwd >> "`+out+`"
@@ -34,19 +32,42 @@ printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n'`)
 		t.Fatalf("coverage = %s, gaps %+v", res.Coverage, res.Gaps)
 	}
 
+	assertScrubbedEnvOutput(t, out)
+	assertNoTempPathInDiagnostics(t, res)
+}
+
+func setAmbientEnv(t *testing.T) {
+	t.Helper()
+
+	for _, name := range []string{"HTTP_PROXY", "https_proxy", "KUBECONFIG", "HELM_REGISTRY_CONFIG", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN"} {
+		t.Setenv(name, "ambient-"+name)
+	}
+}
+
+func assertScrubbedEnvOutput(t *testing.T, out string) {
+	t.Helper()
+
 	data, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	text := string(data)
-	if strings.Contains(text, "ambient-") || strings.Contains(text, "PROXY") || strings.Contains(text, "KUBECONFIG") {
-		t.Errorf("the child saw the ambient environment:\n%s", text)
+	for _, leaked := range []string{"ambient-", "PROXY", "KUBECONFIG"} {
+		if strings.Contains(text, leaked) {
+			t.Errorf("the child saw the ambient environment:\n%s", text)
+
+			break
+		}
 	}
 
 	if !strings.Contains(text, "HOME=") || !strings.Contains(text, "concordia-render-") {
 		t.Errorf("HOME is not a temporary directory:\n%s", text)
 	}
+}
+
+func assertNoTempPathInDiagnostics(t *testing.T, res *render.Result) {
+	t.Helper()
 
 	// The temporary path must not reach the result.
 	for _, d := range res.Diagnostics {

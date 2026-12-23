@@ -83,13 +83,30 @@ type repoSpec struct {
 func newRepo(t *testing.T, spec repoSpec) *repo {
 	t.Helper()
 
-	dir := filepath.Join(t.TempDir(), spec.dirName)
+	r := &repo{t: t, dir: copyRepoSource(t, spec), project: spec.project}
+	patchRepoWorkspace(t, r, spec)
+	ensureRepoGitIgnore(t, r)
+	initRepoGit(r)
+	t.Cleanup(r.dispose)
 
+	return r
+}
+
+func copyRepoSource(t *testing.T, spec repoSpec) string {
+	t.Helper()
+
+	dir := filepath.Join(t.TempDir(), spec.dirName)
 	if err := os.CopyFS(dir, os.DirFS(spec.source)); err != nil {
 		t.Fatalf("copy %s: %v", spec.source, err)
 	}
 
-	workspacePath := filepath.Join(dir, workspaceFile)
+	return dir
+}
+
+func patchRepoWorkspace(t *testing.T, r *repo, spec repoSpec) {
+	t.Helper()
+
+	workspacePath := r.path(workspaceFile)
 
 	text, err := os.ReadFile(workspacePath)
 	if err != nil {
@@ -104,20 +121,24 @@ func newRepo(t *testing.T, spec repoSpec) *repo {
 	if err := os.WriteFile(workspacePath, []byte(patched), fileMode); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	ignorePath := filepath.Join(dir, ".gitignore")
+func ensureRepoGitIgnore(t *testing.T, r *repo) {
+	t.Helper()
+
+	ignorePath := r.path(".gitignore")
 	if _, err := os.Stat(ignorePath); errors.Is(err, os.ErrNotExist) {
 		if err := os.WriteFile(ignorePath, []byte(defaultIgnore), fileMode); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
 
-	r := &repo{t: t, dir: dir, project: spec.project}
+func initRepoGit(r *repo) {
+	r.t.Helper()
+
 	r.git("init", "-q", "-b", "main")
 	r.commitAll("Initial commerce example")
-	t.Cleanup(r.dispose)
-
-	return r
 }
 
 // dispose removes the CBM project. A failed test may leave a half-made state, so it
@@ -126,10 +147,17 @@ func (r *repo) dispose() {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.t.Context()), gitTimeout)
 	defer cancel()
 
+	cleanRepoWorktree(ctx, r)
+	deleteRepoCBMProject(ctx, r)
+}
+
+func cleanRepoWorktree(ctx context.Context, r *repo) {
 	if _, err := os.Stat(r.dir); err == nil {
 		_, _ = procexec.Run(ctx, concordiaBin, []string{"clean", "--all", "--yes"}, procexec.Options{Dir: r.dir, Timeout: gitTimeout})
 	}
+}
 
+func deleteRepoCBMProject(ctx context.Context, r *repo) {
 	args, err := json.Marshal(map[string]string{"project": r.project})
 	if err != nil {
 		return
@@ -171,12 +199,18 @@ func (r *repo) checkJSON(extraEnv []string) (*checkDoc, cliResult) {
 
 	res := r.cli(extraEnv, "--format", "json", "check")
 
+	return decodeCheckJSON(r, res), res
+}
+
+func decodeCheckJSON(r *repo, res cliResult) *checkDoc {
+	r.t.Helper()
+
 	doc := new(checkDoc)
 	if err := json.Unmarshal([]byte(res.stdout), doc); err != nil {
 		r.t.Fatalf("check output is not JSON (exit %d): %v\nstdout: %s\nstderr: %s", res.code, err, res.stdout, res.stderr)
 	}
 
-	return doc, res
+	return doc
 }
 
 // git runs git in the repository with a fixed author, committer and date.
@@ -345,22 +379,15 @@ func (d *checkDoc) findingsWhere(keep func(*checkFinding) bool) []*checkFinding 
 }
 
 // withoutVolatile is the result as text without the fields that differ between two runs.
-func withoutVolatile(t *testing.T, stdout string) string {
+func withoutVolatile(t *testing.T, res cliResult) string {
 	t.Helper()
 
 	var doc map[string]any
-	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+	if err := json.Unmarshal([]byte(res.stdout), &doc); err != nil {
 		t.Fatal(err)
 	}
 
-	runInfo, ok := doc["run"].(map[string]any)
-	if !ok {
-		t.Fatal("results.json has no run object")
-	}
-
-	for _, key := range []string{"id", "startedAt", "finishedAt", "host"} {
-		delete(runInfo, key)
-	}
+	stripVolatileRunFields(t, doc)
 
 	out, err := json.Marshal(doc)
 	if err != nil {
@@ -370,9 +397,22 @@ func withoutVolatile(t *testing.T, stdout string) string {
 	return string(out)
 }
 
-// xmlIsWellFormed reports whether the text is well-formed XML (tags nest and close).
-func xmlIsWellFormed(text string) bool {
-	dec := xml.NewDecoder(strings.NewReader(text))
+func stripVolatileRunFields(t *testing.T, doc map[string]any) {
+	t.Helper()
+
+	runInfo, ok := doc["run"].(map[string]any)
+	if !ok {
+		t.Fatal("results.json has no run object")
+	}
+
+	for _, key := range []string{"id", "startedAt", "finishedAt", "host"} {
+		delete(runInfo, key)
+	}
+}
+
+// xmlIsWellFormed reports whether the reader holds well-formed XML (tags nest and close).
+func xmlIsWellFormed(r io.Reader) bool {
+	dec := xml.NewDecoder(r)
 
 	for {
 		_, err := dec.Token()

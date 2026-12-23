@@ -12,35 +12,68 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
+func assertConditionf(t *testing.T, ok bool, format string, args ...any) {
+	t.Helper()
+
+	if !ok {
+		t.Errorf(format, args...)
+	}
+}
+
+func requireConditionf(t *testing.T, ok bool, format string, args ...any) {
+	t.Helper()
+
+	if !ok {
+		t.Fatalf(format, args...)
+	}
+}
+
+func bindingIDs(bindings []binding.Binding) []string {
+	ids := make([]string, len(bindings))
+	for i := range bindings {
+		ids[i] = bindings[i].ID
+	}
+
+	return ids
+}
+
+func filterPredicateByEnv(records []observation.PredicateCoverage, predicate, env string) []observation.PredicateCoverage {
+	var out []observation.PredicateCoverage
+
+	for i := range records {
+		if records[i].Predicate == predicate && records[i].Scope.Environment == env {
+			out = append(out, records[i])
+		}
+	}
+
+	return out
+}
+
 func TestFinishCoverageReportsMissingEndpointsWithADiagnostic(t *testing.T) {
 	t.Parallel()
 
-	c := &checker{}
 	cov := NewRunCoverage()
+	diagnostics := finishCoverage(&cov, &EvaluateOutput{Skipped: SkipCounts{EndpointMissing: 3, Unbound: 2}})
 
-	c.finishCoverage(&cov, &EvaluateOutput{Skipped: SkipCounts{EndpointMissing: 3, Unbound: 2}})
+	assertConditionf(t, cov.Skipped.EndpointMissing == 3, "coverage = %+v", cov)
+	assertConditionf(t, cov.SkipReasons[SkipEndpointMissing] != "", "coverage = %+v", cov)
+	assertConditionf(t, cov.SkipReasons[SkipUnbound] != "", "coverage = %+v", cov)
+	requireConditionf(t, len(diagnostics) == 1, "diagnostics = %+v", diagnostics)
+	requireConditionf(t, diagnostics[0].Code == diag.CON033 && diagnostics[0].Message != "", "diagnostics = %+v", diagnostics)
 
-	if cov.Skipped.EndpointMissing != 3 || cov.SkipReasons[SkipEndpointMissing] == "" {
-		t.Errorf("coverage = %+v", cov)
-	}
+	clean := finishCoverage(&cov, &EvaluateOutput{})
+	assertConditionf(t, len(clean) == 0, "a run without missing endpoints has diagnostics: %+v", clean)
+}
 
-	if cov.SkipReasons[SkipUnbound] == "" {
-		t.Errorf("coverage = %+v", cov)
-	}
+func checkScopeFailureCase(t *testing.T, name string, err error, wantScoped bool) {
+	t.Helper()
 
-	if len(c.diags) != 1 {
-		t.Fatalf("diagnostics = %+v", c.diags)
-	}
+	f, ok := scopeFailureOf("pay", err)
+	assertConditionf(t, ok == wantScoped, "%s: scoped = %v failure %+v", name, ok, f)
 
-	if c.diags[0].Code != diag.CON033 || c.diags[0].Message == "" {
-		t.Fatalf("diagnostics = %+v", c.diags)
-	}
-
-	clean := &checker{}
-	clean.finishCoverage(&cov, &EvaluateOutput{})
-
-	if len(clean.diags) != 0 {
-		t.Errorf("a run without missing endpoints has diagnostics: %+v", clean.diags)
+	if ok {
+		assertConditionf(t, f.Project == "pay", "%s: scoped = %v failure %+v", name, ok, f)
+		assertConditionf(t, f.Reason != "", "%s: scoped = %v failure %+v", name, ok, f)
 	}
 }
 
@@ -62,18 +95,7 @@ func TestScopeFailureOfOnlyTakesQueryLevelErrors(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		f, ok := scopeFailureOf("pay", tc.err)
-		if ok != tc.scoped {
-			t.Errorf("%s: scoped = %v failure %+v", tc.name, ok, f)
-		}
-
-		if ok && f.Project != "pay" {
-			t.Errorf("%s: scoped = %v failure %+v", tc.name, ok, f)
-		}
-
-		if ok && f.Reason == "" {
-			t.Errorf("%s: scoped = %v failure %+v", tc.name, ok, f)
-		}
+		checkScopeFailureCase(t, tc.name, tc.err, tc.scoped)
 	}
 }
 
@@ -83,21 +105,10 @@ func TestTraversalStopsAtItsLimit(t *testing.T) {
 	tr := newTraversal(2)
 	first, second := tr.visit(), tr.visit()
 
-	if !first || !second {
-		t.Fatal("two visits within the limit")
-	}
-
-	if tr.stopped() {
-		t.Fatal("two visits within the limit")
-	}
-
-	if tr.visit() {
-		t.Fatal("the third visit passes the limit")
-	}
-
-	if !tr.stopped() {
-		t.Fatal("the third visit passes the limit")
-	}
+	requireConditionf(t, first && second, "two visits within the limit")
+	requireConditionf(t, !tr.stopped(), "two visits within the limit")
+	requireConditionf(t, !tr.visit(), "the third visit passes the limit")
+	requireConditionf(t, tr.stopped(), "the third visit passes the limit")
 }
 
 func TestTraversalBreachNamesTheLimitAndTheVisits(t *testing.T) {
@@ -109,45 +120,29 @@ func TestTraversalBreachNamesTheLimitAndTheVisits(t *testing.T) {
 	}
 
 	b := tr.breach()
-	if b.Configured != 2 || b.Observed != 3 {
-		t.Errorf("breach = %+v", b)
-	}
-
-	if b.Limit != LimitTraversalMaxVisit {
-		t.Errorf("breach = %+v", b)
-	}
+	assertConditionf(t, b.Configured == 2 && b.Observed == 3, "breach = %+v", b)
+	assertConditionf(t, b.Limit == LimitTraversalMaxVisit, "breach = %+v", b)
 }
 
 func TestTraversalWithoutALimitNeverStops(t *testing.T) {
 	t.Parallel()
 
 	var none *traversal
-	if !none.visit() {
-		t.Error("a traversal without a limit stops")
-	}
-
-	if none.stopped() {
-		t.Error("a traversal without a limit stops")
-	}
-
-	if !newTraversal(0).visit() {
-		t.Error("a traversal without a limit stops")
-	}
+	assertConditionf(t, none.visit(), "a traversal without a limit stops")
+	assertConditionf(t, !none.stopped(), "a traversal without a limit stops")
+	assertConditionf(t, newTraversal(0).visit(), "a traversal without a limit stops")
 }
 
 func TestSccsOnACycleAreCompleteWithinTheLimitAndIncompleteOverIt(t *testing.T) {
 	t.Parallel()
 
 	adj := map[string][]string{"a": {"b"}, "b": {"a"}}
-
-	if comps := sccs(adj, newTraversal(10)); len(comps) != 1 {
-		t.Errorf("components = %v", comps)
-	}
+	comps := sccs(adj, newTraversal(10))
+	assertConditionf(t, len(comps) == 1, "components = %v", comps)
 
 	limited := newTraversal(1)
-	if comps := sccs(adj, limited); len(comps) != 0 || !limited.stopped() {
-		t.Errorf("components = %v incomplete = %v", comps, limited.stopped())
-	}
+	limitedComps := sccs(adj, limited)
+	assertConditionf(t, len(limitedComps) == 0 && limited.stopped(), "components = %v incomplete = %v", limitedComps, limited.stopped())
 }
 
 func TestWithoutFailedDependentsKeepsTheRequiredBindingsOfOtherProjects(t *testing.T) {
@@ -163,27 +158,17 @@ func TestWithoutFailedDependentsKeepsTheRequiredBindingsOfOtherProjects(t *testi
 	}}
 
 	got := withoutFailedDependents(loaded, ws, all, []observation.ScopeFailure{{Project: "pay", Reason: "x"}})
+	ids := bindingIDs(got.Bindings)
+	assertConditionf(t, slices.Equal(ids, []string{"b-demo", "b-opt"}), "kept bindings = %v", ids)
 
-	ids := make([]string, len(got.Bindings))
-	for i := range got.Bindings {
-		ids[i] = got.Bindings[i].ID
-	}
-
-	if !slices.Equal(ids, []string{"b-demo", "b-opt"}) {
-		t.Errorf("kept bindings = %v", ids)
-	}
-
-	if same := withoutFailedDependents(loaded, ws, all, nil); len(same.Bindings) != 4 {
-		t.Errorf("no failure keeps all bindings: %d", len(same.Bindings))
-	}
+	same := withoutFailedDependents(loaded, ws, all, nil)
+	assertConditionf(t, len(same.Bindings) == 4, "no failure keeps all bindings: %d", len(same.Bindings))
 
 	projects := nodeProjects(loaded, ws, all)
 	wantProjects := map[string][]string{"pay-service": {"pay"}, "billing": {"demo"}, "other": all}
 
 	for node, want := range wantProjects {
-		if !slices.Equal(projects[node], want) {
-			t.Errorf("node projects = %v", projects)
-		}
+		assertConditionf(t, slices.Equal(projects[node], want), "node projects = %v", projects)
 	}
 }
 
@@ -193,19 +178,15 @@ func TestRequiredNativeKindsForAPlacementPlan(t *testing.T) {
 	t.Parallel()
 
 	plain := requiredNativeKinds(&workspace.Workspace{}, nil)
-	if slices.Contains(plain, "USAGE") {
-		t.Fatalf("a run without environments or placement plans fetches USAGE: %v", plain)
-	}
+	requireConditionf(t, !slices.Contains(plain, "USAGE"), "a run without environments or placement plans fetches USAGE: %v", plain)
 
 	plans := []policy.RulePlan{{Obligation: &policy.ObligationSpec{Relation: policy.RelationSpec{Kind: observation.KindPlacedIn}}}}
-	if got := requiredNativeKinds(&workspace.Workspace{}, plans); !slices.Contains(got, "USAGE") || !slices.Contains(got, "INFRA_MAPS") {
-		t.Errorf("native kinds of a placement plan = %v", got)
-	}
+	got := requiredNativeKinds(&workspace.Workspace{}, plans)
+	assertConditionf(t, slices.Contains(got, "USAGE") && slices.Contains(got, "INFRA_MAPS"), "native kinds of a placement plan = %v", got)
 
 	traversal := []policy.RulePlan{{Traversal: policy.Traversal{EdgeKinds: []observation.CanonicalEdgeKind{observation.KindPlacedIn}}}}
-	if got := requiredNativeKinds(&workspace.Workspace{}, traversal); !slices.Contains(got, "USAGE") {
-		t.Errorf("native kinds of a placed-in traversal = %v", got)
-	}
+	gotTrav := requiredNativeKinds(&workspace.Workspace{}, traversal)
+	assertConditionf(t, slices.Contains(gotTrav, "USAGE"), "native kinds of a placed-in traversal = %v", gotTrav)
 }
 
 // CO-CON-032 names the predicate, the status, the scope, and the detail of a record that is not complete: for the
@@ -214,9 +195,7 @@ func TestPredicateReasonsNameTheUnsupportedDeploymentSource(t *testing.T) {
 	t.Parallel()
 
 	profile, ok := observation.ProfileFor("0.12.1", observation.AdapterSchema)
-	if !ok {
-		t.Fatal("no profile for CBM 0.12.1")
-	}
+	requireConditionf(t, ok, "no profile for CBM 0.12.1")
 
 	index := observation.IndexRecord{Project: "app", GraphGeneration: "g"}
 	records := observation.ComputePredicateCoverage(&observation.PredicateInput{
@@ -227,21 +206,10 @@ func TestPredicateReasonsNameTheUnsupportedDeploymentSource(t *testing.T) {
 		}},
 	})
 
-	var environment []observation.PredicateCoverage
-
-	for _, rec := range records {
-		if rec.Predicate == observation.FamilyDeploymentWorkloadSet && rec.Scope.Environment == "production" {
-			environment = append(environment, rec)
-		}
-	}
-
+	environment := filterPredicateByEnv(records, observation.FamilyDeploymentWorkloadSet, "production")
 	reasons := predicateReasons(environment, nil)
-	if len(reasons) != 1 {
-		t.Fatalf("reasons = %+v", reasons)
-	}
+	requireConditionf(t, len(reasons) == 1, "reasons = %+v", reasons)
 
 	const want = "predicate coverage not complete: deployment-workload-set is unknown in production: unsupported deployment source: terraform/main.tf"
-	if reasons[0].Code != diag.CON032 || reasons[0].Message != want {
-		t.Fatalf("reasons = %+v", reasons)
-	}
+	requireConditionf(t, reasons[0].Code == diag.CON032 && reasons[0].Message == want, "reasons = %+v", reasons)
 }

@@ -61,7 +61,7 @@ func fakeCosign(t *testing.T) string {
 	script := `#!/bin/sh
 bundle=""
 while [ $# -gt 0 ]; do
-  if [ "$1" = "--bundle" ]; then bundle="$2"; fi
+  case "$1" in --bundle=*) bundle="${1#*=}";; esac
   shift
 done
 sum=$(sha256sum "$bundle" | cut -d' ' -f1)
@@ -80,6 +80,17 @@ exit 1
 	return path
 }
 
+func fixtureKey(t *testing.T, root, id string) string {
+	t.Helper()
+
+	key := id + ".pub"
+	if err := os.WriteFile(filepath.Join(root, key), []byte("fixture key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return key
+}
+
 // verifyFixtures loads the fixture files and verifies each with the verifier, then admits the provenance of each.
 func verifyFixtures(t *testing.T, names ...string) (statements []provenance.Statement, diags []diag.Diagnostic) {
 	t.Helper()
@@ -94,6 +105,11 @@ func verifyFixtures(t *testing.T, names ...string) (statements []provenance.Stat
 	}}
 
 	cfg := config()
+	root := t.TempDir()
+
+	for i := range cfg.Producers {
+		cfg.Producers[i].Authentication.Key = fixtureKey(t, root, cfg.Producers[i].ID)
+	}
 
 	loaded, diags := statement.LoadAll(names, func(path string) ([]byte, error) {
 		return os.ReadFile(filepath.Join(fixtures(), path))
@@ -102,6 +118,7 @@ func verifyFixtures(t *testing.T, names ...string) (statements []provenance.Stat
 	for i := range loaded {
 		verification, err := verifier.Verify(context.Background(), &statement.VerifyInput{
 			Path: filepath.Join(fixtures(), loaded[i].Path), Loaded: loaded[i], Producers: cfg.Producers,
+			Root: root,
 		})
 		if err != nil {
 			t.Fatal(err)

@@ -14,8 +14,9 @@ func TestAssuranceA38MaliciousChartContent(t *testing.T) {
 	requireE2E(t)
 	t.Parallel()
 
-	helmExe, helmLog := asrTripwire(t, "helm")
-	kustomizeExe, kustomizeLog := asrTripwire(t, "kustomize")
+	tw := asrRendererTripwires(t)
+	helmExe, helmLog := tw.helmExe, tw.helmLog
+	kustomizeExe, kustomizeLog := tw.kustomizeExe, tw.kustomizeLog
 
 	r := (&asrWorld{t: t, rendering: asrChartMaliciousSources(), extraFiles: asrChartMaliciousFiles(t)}).build()
 	env := append(slices.Clone(r.env), "HELM="+helmExe, "KUSTOMIZE="+kustomizeExe)

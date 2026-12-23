@@ -47,20 +47,30 @@ func TestGovernanceFamilyIsSkippedByEvaluate(t *testing.T) {
 		t.Error("a governance rule has no edge findings to reduce to the changed files")
 	}
 
+	assertGovernanceChangedScope(t)
+
+	r := &planRun{plan: &policy.RulePlan{Predicate: policy.Predicate{Family: policy.FamilyDecisionGovernance}}}
+	if cands, err := r.candidates(); err != nil || cands != nil {
+		t.Errorf("candidates %v, %v", cands, err)
+	}
+}
+
+func assertGovernanceChangedScope(t *testing.T) {
+	t.Helper()
+
 	rules := []RuleResult{{RuleID: "GOV-ADR-004", Family: policy.FamilyDecisionGovernance, Verdict: VerdictViolation, FindingCount: 1}}
 	findings := []Finding{{RuleID: "GOV-ADR-004", Location: &Location{Path: "docs/adr/0007.md"}}}
 
 	out, kept := reduceToChanged(rules, findings, map[string]struct{}{"other.go": {}})
-	if len(kept) != 1 || out[0].ChangedScope != "full" || out[0].Verdict != VerdictViolation {
+	if len(kept) != 1 || out[0].ChangedScope != "full" {
+		t.Errorf("rule %+v kept %+v", out[0], kept)
+	}
+
+	if out[0].Verdict != VerdictViolation {
 		t.Errorf("rule %+v kept %+v", out[0], kept)
 	}
 
 	if got := fullScopeRules(out); !slices.Equal(got, []string{"GOV-ADR-004"}) {
 		t.Errorf("full scope %v", got)
-	}
-
-	r := &planRun{plan: &policy.RulePlan{Predicate: policy.Predicate{Family: policy.FamilyDecisionGovernance}}}
-	if cands, err := r.candidates(); err != nil || cands != nil {
-		t.Errorf("candidates %v, %v", cands, err)
 	}
 }

@@ -123,7 +123,7 @@ func (w *coreWorld) addNode(n coreNode) {
 func (w *coreWorld) edges(graph *coreGraph) []*observation.EvidenceEdge {
 	edges := make([]*observation.EvidenceEdge, 0, len(graph.edges))
 	for _, e := range graph.edges {
-		edges = append(edges, edgeOf(w.observed[e.from], w.observed[e.to], e.kind, e.confidence, 3))
+		edges = append(edges, edgeOf(w.observed[e.from], w.observed[e.to], edgeSpec{e.kind, e.confidence, 3}))
 	}
 
 	return edges

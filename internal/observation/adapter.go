@@ -27,6 +27,11 @@ const (
 	FormatJSON = "json"
 	// cbmMaxRows is the largest max_rows of one `query_graph` page that CBM 0.12 accepts.
 	cbmMaxRows = 99_998
+	// defaultPrefixMinRows is the minimum part row count before PathPrefixes
+	// switches from one unscoped query to per-prefix queries.
+	defaultPrefixMinRows = 1000
+	// maxQueryPages bounds queries even when CBM keeps issuing new cursors.
+	maxQueryPages = 10_000
 	// outputBudget is max_output_tokens of a query: CBM cuts a page at this
 	// sizing hint, and the default (3200 tokens) cuts large results.
 	outputBudget = 10_000_000
@@ -153,11 +158,9 @@ type CbmProviderOptions struct {
 	// MaxRows is the maximum number of rows of one query, and the number of
 	// rows of one page. Default 99998 (the CBM limit). Tests make it smaller.
 	MaxRows int
-}
-
-type fileCache struct {
-	generation string
-	files      []string
+	// PrefixMinRows is the minimum part row count before PathPrefixes switches
+	// from a single unscoped query to per-prefix queries. Default 1000. Tests make it smaller.
+	PrefixMinRows int
 }
 
 // CbmProvider is the observation provider on top of codebase-memory-mcp
@@ -165,13 +168,15 @@ type fileCache struct {
 type CbmProvider struct {
 	client Client
 	log    *logger.Logger
-	cache  *fileCache
+	files  map[string][]string
 	// schemas are the graph schemas of the frozen projects, for VerifyProfile.
-	schemas map[string]GraphSchema
-	version string
-	maxRows int
+	schemas       map[string]GraphSchema
+	version       string
+	maxRows       int
+	prefixMinRows int
 
 	schemaMu sync.Mutex
+	filesMu  sync.Mutex
 }
 
 var _ Provider = (*CbmProvider)(nil)
@@ -183,7 +188,18 @@ func NewCbmProvider(opts CbmProviderOptions) *CbmProvider {
 		maxRows = cbmMaxRows
 	}
 
-	return &CbmProvider{client: opts.Client, log: opts.Logger, version: opts.ExecutableVersion, maxRows: maxRows}
+	prefixMinRows := opts.PrefixMinRows
+	if prefixMinRows <= 0 {
+		prefixMinRows = defaultPrefixMinRows
+	}
+
+	return &CbmProvider{
+		client:        opts.Client,
+		log:           opts.Logger,
+		version:       opts.ExecutableVersion,
+		maxRows:       maxRows,
+		prefixMinRows: prefixMinRows,
+	}
 }
 
 func (p *CbmProvider) trace(ev *logger.TraceEvent) {
@@ -281,7 +297,7 @@ func nonNil(list []string) []string {
 	return list
 }
 
-func generationOf(project string, status *indexStatus, schema GraphSchema) string {
+func schemaCountsMap(schema GraphSchema) map[string]any {
 	labels := make([][]any, len(schema.NodeLabels))
 	for i, l := range schema.NodeLabels {
 		labels[i] = []any{l.Label, l.Count}
@@ -292,25 +308,43 @@ func generationOf(project string, status *indexStatus, schema GraphSchema) strin
 		types[i] = []any{t.Type, t.Count}
 	}
 
+	return map[string]any{"node_labels": labels, "edge_types": types}
+}
+
+const (
+	keyNodes = "nodes"
+	keyEdges = "edges"
+)
+
+func structureDigestOf(status *indexStatus, schema GraphSchema) string {
+	return digest.SHA256HexString(canonjson.MustString(map[string]any{
+		keyNodes: float64(status.Nodes),
+		keyEdges: float64(status.Edges),
+		"schema": schemaCountsMap(schema),
+	}))
+}
+
+func generationOf(project string, status *indexStatus, schema GraphSchema) string {
 	var headSHA any
 	if status.Git != nil && status.Git.HeadSHA != nil {
 		headSHA = *status.Git.HeadSHA
 	}
 
 	sum := digest.SHA256HexString(canonjson.MustString(map[string]any{
-		"nodes":    float64(status.Nodes),
-		"edges":    float64(status.Edges),
+		keyNodes:   float64(status.Nodes),
+		keyEdges:   float64(status.Edges),
 		"head_sha": headSHA,
-		"schema":   map[string]any{"node_labels": labels, "edge_types": types},
+		"schema":   schemaCountsMap(schema),
 	}))
 
 	return "cbm:" + project + ":" + sum[:generationHexLength]
 }
 
 type state struct {
-	status     *indexStatus
-	generation string
-	schema     GraphSchema
+	status          *indexStatus
+	generation      string
+	structureDigest string
+	schema          GraphSchema
 }
 
 // readSchema reads all pages of `get_graph_schema`. The pages hold the node
@@ -373,7 +407,12 @@ func (p *CbmProvider) readState(ctx context.Context, project string) (state, err
 
 	schema := normalizeSchema(raw)
 
-	return state{status: &status, schema: schema, generation: generationOf(project, &status, schema)}, nil
+	return state{
+		status:          &status,
+		schema:          schema,
+		generation:      generationOf(project, &status, schema),
+		structureDigest: structureDigestOf(&status, schema),
+	}, nil
 }
 
 // headSHAOf gives the git head of the index status, or "" when it has none.
@@ -427,6 +466,7 @@ func (p *CbmProvider) Freeze(ctx context.Context, req FreezeRequest) (*GraphSnap
 	return &GraphSnapshotRef{
 		Project:         req.Project,
 		GraphGeneration: snap.generation,
+		StructureDigest: snap.structureDigest,
 		HeadSHA:         headSHA,
 		Schema:          snap.schema,
 		Nodes:           nodes,
@@ -452,8 +492,12 @@ func (p *CbmProvider) VerifyFrozen(ctx context.Context, ref *GraphSnapshotRef) e
 // ListFiles gives all File node paths (sorted, "/" separators), read with
 // one paged `query_graph`. It gives CO-OBS-010 when the count does not agree.
 func (p *CbmProvider) ListFiles(ctx context.Context, ref *GraphSnapshotRef) ([]string, error) {
-	if p.cache != nil && p.cache.generation == ref.GraphGeneration {
-		return slices.Clone(p.cache.files), nil
+	p.filesMu.Lock()
+	cached, ok := p.files[ref.GraphGeneration]
+	p.filesMu.Unlock()
+
+	if ok {
+		return slices.Clone(cached), nil
 	}
 
 	res, err := p.runQuery(ctx, ref.Project, fileQuery, p.maxRows)
@@ -467,7 +511,14 @@ func (p *CbmProvider) ListFiles(ctx context.Context, ref *GraphSnapshotRef) ([]s
 	}
 
 	slices.SortFunc(files, canonjson.CompareUTF16)
-	p.cache = &fileCache{generation: ref.GraphGeneration, files: files}
+
+	p.filesMu.Lock()
+	if p.files == nil {
+		p.files = make(map[string][]string)
+	}
+
+	p.files[ref.GraphGeneration] = files
+	p.filesMu.Unlock()
 
 	return slices.Clone(files), nil
 }
@@ -543,16 +594,6 @@ func queryArgs(project, cypher string, maxRows int) map[string]any {
 	return args
 }
 
-// cursorAdvances says whether a cut page gives a cursor that continues the
-// result. A cursor that does not advance would repeat the same page forever.
-func cursorAdvances(page *queryResult, previous any) bool {
-	if page.NextCursor == "" || len(page.Rows) == 0 {
-		return false
-	}
-
-	return page.NextCursor != previous
-}
-
 // runQuery runs a read-only Cypher query with `query_graph` and collects all
 // pages of the result. CBM cuts a page at max_rows and at its output budget;
 // a cut page has `has_more` and a `next_cursor`, and the next call with the
@@ -561,10 +602,11 @@ func cursorAdvances(page *queryResult, previous any) bool {
 // max_rows to CBM (default 200).
 func (p *CbmProvider) runQuery(ctx context.Context, project, cypher string, maxRows int) (queryResult, error) {
 	args := queryArgs(project, cypher, maxRows)
+	seen := map[string]struct{}{}
 
 	var all queryResult
 
-	for {
+	for pages := 1; ; pages++ {
 		page, err := CallAs[queryResult](ctx, p.client, "query_graph", args)
 		if err != nil {
 			return queryResult{}, err
@@ -578,16 +620,27 @@ func (p *CbmProvider) runQuery(ctx context.Context, project, cypher string, maxR
 			return all, nil
 		}
 
-		if !cursorAdvances(&page, args["cursor"]) {
+		if page.cannotContinue() {
 			return queryResult{}, diag.Fail(diag.OBS010, diag.Detail(fmt.Sprintf(
 				"query result cut (%s) after %d of %d rows and CBM gives no way to continue: %s",
 				page.TruncationReason, len(all.Rows), int(page.Total), shortQuery(cypher))))
 		}
 
+		if _, repeated := seen[page.NextCursor]; repeated || pages == maxQueryPages {
+			return queryResult{}, diag.Fail(diag.OBS010, diag.Detail(
+				"query result cut and the cursor does not advance: "+shortQuery(cypher)))
+		}
+
+		seen[page.NextCursor] = struct{}{}
+
 		// A new map: a FakeClient keeps the arguments of each call.
 		args = maps.Clone(args)
 		args["cursor"] = page.NextCursor
 	}
+}
+
+func (r *queryResult) cannotContinue() bool {
+	return r.NextCursor == "" || len(r.Rows) == 0
 }
 
 const (

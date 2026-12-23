@@ -123,7 +123,7 @@ func relatedLocationsOf(finding *conformance.Finding) []any {
 
 	for i := range finding.RelatedLocations {
 		l := locationOf(&finding.RelatedLocations[i])
-		l[keyID] = i
+		l[keyID] = i + 1
 		related = append(related, l)
 	}
 
@@ -138,7 +138,16 @@ func codeFlowsOf(finding *conformance.Finding) []any {
 
 	locs := make([]any, 0, len(finding.EvidencePath))
 	for i := range finding.EvidencePath {
-		locs = append(locs, threadFlowLocation(&finding.EvidencePath[i]))
+		step := &finding.EvidencePath[i]
+		if step.Node == nil && step.Edge == nil {
+			continue
+		}
+
+		locs = append(locs, threadFlowLocation(step))
+	}
+
+	if len(locs) == 0 {
+		return nil
 	}
 
 	return []any{obj{"threadFlows": []any{obj{"locations": locs}}}}

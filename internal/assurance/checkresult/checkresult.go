@@ -54,12 +54,13 @@ func Parse(st *statement.Statement) (Result, error) {
 
 	fields, err := statement.DecodePredicate(st, statement.PredicateCheckResult, &result)
 	if err != nil {
-		return Result{}, err //nolint:wrapcheck // the message names the predicate.
+		return Result{}, err
 	}
 
 	result.Missing = fields.Missing(required)
 
-	if !fields.Has("time") && (!fields.Has("window.start") || !fields.Has("window.end")) {
+	hasWindow := fields.Has("window.start") && fields.Has("window.end")
+	if !fields.Has("time") && !hasWindow {
 		result.Missing = append(result.Missing, "time")
 	}
 

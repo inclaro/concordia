@@ -63,33 +63,48 @@ type PlacementSet struct {
 	Gaps       []PlacementGap
 }
 
+// PlacementsInput is the input to Placements.
+type PlacementsInput struct {
+	Evidence     *observation.EvidenceQueryResult
+	BindingSet   *binding.Set
+	Model        *intent.ArchitectureModel
+	Bindings     []binding.Binding
+	Environments []Environment
+}
+
+func (in *PlacementsInput) ready() bool {
+	if in == nil {
+		return false
+	}
+
+	return in.Evidence != nil && in.BindingSet != nil
+}
+
 // Placements turns the `placed-in` facts of the evidence into placement records and gaps, for the facts of the
 // given declared environments. The source of a fact is resolved through its `workload` binding and its target through
 // its `infraResource` binding (the lookups of `hostingTargetOf`, so that the readings do not drift); both ends must be
 // bound, and an end with ambiguous bindings gives no record (no binding wins by order). A fact with no declared
 // environment gives the gap `environment-unresolved`; a fact of an environment that is not in environments is left
-// out. model gives the `deployed-in` relationships that decide the Reverse mark; a nil model marks none.
+// out. Model gives the `deployed-in` relationships that decide the Reverse mark; a nil model marks none.
 //
 // It reads no rule result, finding, disposition, waiver, or baseline and needs no pack: only the facts that
 // `observation.DerivePlacement` adds. For the placement rules INFRA-PLC-001 and INFRA-PLC-002, the records and gaps
 // agree with their verdicts (test/integration/deployment_placement_agreement_test.go).
-func Placements(
-	evidence *observation.EvidenceQueryResult, set *binding.Set, bindings []binding.Binding, environments []Environment, model *intent.ArchitectureModel,
-) PlacementSet {
-	if evidence == nil || set == nil {
+func Placements(input *PlacementsInput) PlacementSet {
+	if !input.ready() {
 		return PlacementSet{Placements: []Placement{}, Gaps: []PlacementGap{}}
 	}
 
 	run := &placementRun{
-		evidence: evidence, set: set, environments: environments, model: model, byID: map[string]*binding.Binding{},
-		placements: map[placementKey]*Placement{}, gaps: map[gapKey]*PlacementGap{},
+		evidence: input.Evidence, set: input.BindingSet, environments: input.Environments, model: input.Model,
+		byID: map[string]*binding.Binding{}, placements: map[placementKey]*Placement{}, gaps: map[gapKey]*PlacementGap{},
 	}
 
-	for i := range bindings {
-		run.byID[bindings[i].ID] = &bindings[i]
+	for i := range input.Bindings {
+		run.byID[input.Bindings[i].ID] = &input.Bindings[i]
 	}
 
-	for _, edge := range evidence.Edges {
+	for _, edge := range input.Evidence.Edges {
 		if edge.Kind == observation.KindPlacedIn {
 			run.fact(edge)
 		}
@@ -146,7 +161,7 @@ func comparePlacements(a, b *Placement) int {
 	return cmp.Or(
 		canonjson.CompareUTF16(a.Environment, b.Environment), canonjson.CompareUTF16(a.Node, b.Node),
 		canonjson.CompareUTF16(a.Container, b.Container), canonjson.CompareUTF16(a.Workload, b.Workload),
-		canonjson.CompareUTF16(a.HostingTarget, b.HostingTarget), compareBools(a.Reverse, b.Reverse),
+		canonjson.CompareUTF16(a.HostingTarget, b.HostingTarget), compareReverse(a, b),
 	)
 }
 
@@ -158,25 +173,46 @@ func compareGaps(a, b *PlacementGap) int {
 	)
 }
 
-func compareBools(a, b bool) int {
+func compareReverse(a, b *Placement) int {
 	switch {
-	case a == b:
+	case a.Reverse == b.Reverse:
 		return 0
-	case b:
+	case b.Reverse:
 		return -1
 	}
 
 	return 1
 }
 
+type observedEntityRef struct {
+	id          string
+	environment string
+}
+
+type observedBindingQuery struct {
+	observed string
+	kind     binding.MatchKind
+}
+
+type factEnd struct {
+	side     string
+	observed string
+	bound    []string
+}
+
+type boundPair struct {
+	workload string
+	host     string
+}
+
 // node finds an observed node of the evidence by ID: a provider node, or a synthesized entity.
-func (run *placementRun) node(id string) (observation.ObservedNode, bool) {
-	if node, ok := run.evidence.Nodes[id]; ok {
+func (run *placementRun) node(ref observedEntityRef) (observation.ObservedNode, bool) {
+	if node, ok := run.evidence.Nodes[ref.id]; ok {
 		return node, true
 	}
 
 	for i := range run.evidence.Entities {
-		if run.evidence.Entities[i].ObservedID == id {
+		if run.evidence.Entities[i].ObservedID == ref.id {
 			return run.evidence.Entities[i], true
 		}
 	}
@@ -184,9 +220,9 @@ func (run *placementRun) node(id string) (observation.ObservedNode, bool) {
 	return observation.ObservedNode{}, false
 }
 
-func (run *placementRun) clusterOf(environment string) string {
+func (run *placementRun) clusterOf(env Environment) string {
 	for i := range run.environments {
-		if run.environments[i].ID == environment {
+		if run.environments[i].ID == env.ID {
 			return run.environments[i].Cluster
 		}
 	}
@@ -194,13 +230,13 @@ func (run *placementRun) clusterOf(environment string) string {
 	return ""
 }
 
-func (run *placementRun) declared(environment string) bool {
-	return slices.ContainsFunc(run.environments, func(e Environment) bool { return e.ID == environment })
+func (run *placementRun) declared(env Environment) bool {
+	return slices.ContainsFunc(run.environments, func(e Environment) bool { return e.ID == env.ID })
 }
 
 // identityOf gives the scoped identity of an entity of the fact, empty when the node has none.
-func (run *placementRun) identityOf(id, environment string) string {
-	node, ok := run.node(id)
+func (run *placementRun) identityOf(ref observedEntityRef) string {
+	node, ok := run.node(ref)
 	if !ok {
 		return ""
 	}
@@ -211,7 +247,7 @@ func (run *placementRun) identityOf(id, environment string) string {
 	}
 
 	if key != "" {
-		if scoped, err := observation.ScopedIDFromObjKey(environment, run.clusterOf(environment), key); err == nil {
+		if scoped, err := observation.ScopedIDFromObjKey(ref.environment, run.clusterOf(Environment{ID: ref.environment}), key); err == nil {
 			return scoped.String()
 		}
 	}
@@ -222,9 +258,9 @@ func (run *placementRun) identityOf(id, environment string) string {
 // boundTo gives the CALM nodes that the observed entity is bound to by a binding of the match kind (sorted). When
 // the set says which bindings bound the entity and one of them is known to be of another kind, it is left out; a
 // binding that the caller did not pass cannot be judged and counts.
-func (run *placementRun) boundTo(observed string, kind binding.MatchKind) []string {
-	ids := run.set.ByObserved[observed]
-	used := run.set.UsedBy[observed]
+func (run *placementRun) boundTo(query observedBindingQuery) []string {
+	ids := run.set.ByObserved[query.observed]
+	used := run.set.UsedBy[query.observed]
 
 	if len(ids) == 0 || len(used) == 0 {
 		return ids
@@ -238,7 +274,7 @@ func (run *placementRun) boundTo(observed string, kind binding.MatchKind) []stri
 			return ids
 		}
 
-		if slices.ContainsFunc(b.Match, func(m binding.Match) bool { return m.Kind == kind }) {
+		if slices.ContainsFunc(b.Match, func(m binding.Match) bool { return m.Kind == query.kind }) {
 			refs = append(refs, b.ArchitectureRef)
 		}
 	}
@@ -261,7 +297,7 @@ func (run *placementRun) environmentOf(edge *observation.EvidenceEdge) string {
 		return edge.Environment
 	}
 
-	if from, ok := run.node(edge.From); ok {
+	if from, ok := run.node(observedEntityRef{id: edge.From}); ok {
 		return from.Environment
 	}
 
@@ -270,19 +306,24 @@ func (run *placementRun) environmentOf(edge *observation.EvidenceEdge) string {
 
 // endGap adds the gaps of one end of the fact when the end is unbound or ambiguous, and says whether it did. bound
 // gives the CALM nodes of the end; the gaps are of the nodes of the workload end.
-func (run *placementRun) endGap(placed *placedFact, side, observed string, bound []string) bool {
+func (run *placementRun) endGap(placed *placedFact, end factEnd) bool {
 	var reason Reason
 
 	switch {
-	case len(bound) == 0:
+	case len(end.bound) == 0:
 		reason = ReasonBindingGap
-	case len(run.set.Ambiguous[observed]) > 0:
+	case len(run.set.Ambiguous[end.observed]) > 0:
 		reason = ReasonAmbiguousBinding
 	default:
 		return false
 	}
 
-	key := &gapKey{environment: placed.environment, identity: run.identityOf(observed, placed.environment), reason: reason, side: side}
+	key := &gapKey{
+		environment: placed.environment,
+		identity:    run.identityOf(observedEntityRef{id: end.observed, environment: placed.environment}),
+		reason:      reason,
+		side:        end.side,
+	}
 	run.gapPerNode(key, placed.workloads, placed.where)
 
 	return true
@@ -293,32 +334,32 @@ func (run *placementRun) endGap(placed *placedFact, side, observed string, bound
 func (run *placementRun) fact(edge *observation.EvidenceEdge) {
 	where := []Location{locationOf(edge)}
 	environment := run.environmentOf(edge)
-	workloads := run.boundTo(edge.From, binding.MatchWorkload)
+	workloads := run.boundTo(observedBindingQuery{observed: edge.From, kind: binding.MatchWorkload})
 
 	if environment == "" || environment == observation.EnvironmentUnresolved {
-		key := &gapKey{identity: run.identityOf(edge.From, ""), reason: ReasonEnvironmentUnresolved, side: SideWorkload}
+		key := &gapKey{identity: run.identityOf(observedEntityRef{id: edge.From}), reason: ReasonEnvironmentUnresolved, side: SideWorkload}
 		run.gapPerNode(key, workloads, where)
 
 		return
 	}
 
-	if !run.declared(environment) {
+	if !run.declared(Environment{ID: environment}) {
 		return
 	}
 
 	placed := &placedFact{edge: edge, environment: environment, workloads: workloads, where: where}
-	if run.endGap(placed, SideWorkload, edge.From, workloads) {
+	if run.endGap(placed, factEnd{side: SideWorkload, observed: edge.From, bound: workloads}) {
 		return
 	}
 
-	hosts := run.boundTo(edge.To, binding.MatchInfraResource)
-	if run.endGap(placed, SideHostingTarget, edge.To, hosts) {
+	hosts := run.boundTo(observedBindingQuery{observed: edge.To, kind: binding.MatchInfraResource})
+	if run.endGap(placed, factEnd{side: SideHostingTarget, observed: edge.To, bound: hosts}) {
 		return
 	}
 
 	for _, workload := range workloads {
 		for _, host := range hosts {
-			run.place(placed, workload, host)
+			run.place(placed, boundPair{workload: workload, host: host})
 		}
 	}
 }
@@ -326,43 +367,43 @@ func (run *placementRun) fact(edge *observation.EvidenceEdge) {
 // place adds the records of one bound pair. A pair that the declared `deployed-in` relationships read from the
 // container side to the node side is one Reverse record of the declared node; it is no placement of the container node,
 // unless that node is itself a deployed node.
-func (run *placementRun) place(placed *placedFact, workload, host string) {
-	reverse := run.reverse(workload, host)
+func (run *placementRun) place(placed *placedFact, pair boundPair) {
+	reverse := run.reverse(pair)
 
 	if reverse {
 		run.addPlacement(&Placement{
-			Node: host, Container: workload, Environment: placed.environment, Workload: placed.edge.From, HostingTarget: placed.edge.To,
+			Node: pair.host, Container: pair.workload, Environment: placed.environment, Workload: placed.edge.From, HostingTarget: placed.edge.To,
 			Reverse: true, Locations: placed.where,
 		})
 	}
 
-	if !reverse || run.deployed(workload) {
+	if !reverse || run.deployed(pair) {
 		run.addPlacement(&Placement{
-			Node: workload, Container: host, Environment: placed.environment, Workload: placed.edge.From, HostingTarget: placed.edge.To,
+			Node: pair.workload, Container: pair.host, Environment: placed.environment, Workload: placed.edge.From, HostingTarget: placed.edge.To,
 			Locations: placed.where,
 		})
 	}
 }
 
 // reverse says whether a `deployed-in` relationship places the node host in the container workload.
-func (run *placementRun) reverse(workload, host string) bool {
+func (run *placementRun) reverse(pair boundPair) bool {
 	if run.model == nil {
 		return false
 	}
 
 	return slices.ContainsFunc(run.model.Relationships, func(rel intent.RelationshipDeclaration) bool {
-		return rel.Kind == intent.RelDeployedIn && rel.Container == workload && slices.Contains(rel.Targets, host)
+		return rel.Kind == intent.RelDeployedIn && rel.Container == pair.workload && slices.Contains(rel.Targets, pair.host)
 	})
 }
 
-// deployed says whether a `deployed-in` relationship lists the node as deployed.
-func (run *placementRun) deployed(node string) bool {
+// deployed says whether a `deployed-in` relationship lists the workload node as deployed.
+func (run *placementRun) deployed(pair boundPair) bool {
 	if run.model == nil {
 		return false
 	}
 
 	return slices.ContainsFunc(run.model.Relationships, func(rel intent.RelationshipDeclaration) bool {
-		return rel.Kind == intent.RelDeployedIn && rel.Container != "" && slices.Contains(rel.Targets, node)
+		return rel.Kind == intent.RelDeployedIn && rel.Container != "" && slices.Contains(rel.Targets, pair.workload)
 	})
 }
 

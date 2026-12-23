@@ -47,11 +47,26 @@ type Trust struct {
 type Assessments struct {
 	// TrustAnchor is nil when no anchor is configured.
 	TrustAnchor *TrustAnchor `json:"trustAnchor,omitempty"`
+	// DigestMode controls review currency sensitivity: `strict` (default, review-digest/1)
+	// or `tiered` (materiality-aware review-digest/2).
+	DigestMode string `json:"digestMode,omitempty"`
 	// Paths are the workspace-relative directories or files with the assessment documents.
-	Paths          []string             `json:"paths"`
-	Authorities    []Authority          `json:"authorities"`
-	Required       []RequiredAssessment `json:"required"`
-	AnalysisLimits AnalysisLimits       `json:"analysisLimits"`
+	Paths                  []string                `json:"paths"`
+	Authorities            []Authority             `json:"authorities"`
+	Required               []RequiredAssessment    `json:"required"`
+	PreAuthorizedEnvelopes []PreAuthorizedEnvelope `json:"preAuthorizedEnvelopes,omitempty"`
+	AnalysisLimits         AnalysisLimits          `json:"analysisLimits"`
+}
+
+// PreAuthorizedEnvelope defines bounded change envelopes that stay current or
+// review-recommended without triggering mandatory re-review (used with digestMode: tiered).
+type PreAuthorizedEnvelope struct {
+	ID                      string   `json:"id"`
+	MaxTier                 string   `json:"maxTier"`
+	ApprovedBy              string   `json:"approvedBy,omitempty"`
+	AllowedPaths            []string `json:"allowedPaths,omitempty"`
+	AllowedKinds            []string `json:"allowedKinds,omitempty"`
+	AllowNewExternalTargets bool     `json:"allowNewExternalTargets,omitempty"`
 }
 
 // TrustAnchor names the git revision from which verification reads its inputs.
@@ -128,23 +143,32 @@ func assessmentsOf(merged object) *Assessments {
 	}
 
 	out := &Assessments{
-		Paths:       strList(raw, "paths", DefaultAssessmentPaths()),
-		Authorities: []Authority{},
-		Required:    []RequiredAssessment{},
+		Paths:                  strList(raw, "paths", DefaultAssessmentPaths()),
+		Authorities:            authoritiesOf(raw),
+		Required:               requiredAssessmentsOf(raw),
+		AnalysisLimits:         analysisLimitsOf(raw),
+		DigestMode:             str(raw, "digestMode", ""),
+		PreAuthorizedEnvelopes: envelopesOf(raw),
 	}
 
 	if anchor, isObj := raw["trustAnchor"].(map[string]any); isObj {
 		out.TrustAnchor = &TrustAnchor{Ref: str(anchor, "ref", "")}
 	}
 
+	return out
+}
+
+func authoritiesOf(raw object) []Authority {
+	out := []Authority{}
 	list, _ := raw["authorities"].([]any)
+
 	for _, item := range list {
 		entry, isObj := item.(map[string]any)
 		if !isObj {
 			continue
 		}
 
-		out.Authorities = append(out.Authorities, Authority{
+		out = append(out, Authority{
 			ID:        str(entry, "id", ""),
 			Role:      str(entry, "role", ""),
 			Mechanism: str(entry, "mechanism", MechanismProtectedReview),
@@ -154,7 +178,13 @@ func assessmentsOf(merged object) *Assessments {
 		})
 	}
 
+	return out
+}
+
+func requiredAssessmentsOf(raw object) []RequiredAssessment {
+	out := []RequiredAssessment{}
 	required, _ := raw["required"].([]any)
+
 	for _, item := range required {
 		entry, isObj := item.(map[string]any)
 		if !isObj {
@@ -162,7 +192,7 @@ func assessmentsOf(merged object) *Assessments {
 		}
 
 		scope := obj(entry, "scope")
-		out.Required = append(out.Required, RequiredAssessment{
+		out = append(out, RequiredAssessment{
 			ID:          str(entry, "id", ""),
 			Assessment:  str(entry, "assessment", ""),
 			Type:        str(entry, "type", ""),
@@ -176,11 +206,42 @@ func assessmentsOf(merged object) *Assessments {
 		})
 	}
 
+	return out
+}
+
+func analysisLimitsOf(raw object) AnalysisLimits {
 	limits := obj(raw, "analysisLimits")
-	out.AnalysisLimits = AnalysisLimits{
+
+	return AnalysisLimits{
 		MaxDepth:   int(num(limits, "maxDepth", 0)),
 		MaxVisited: int(num(limits, "maxVisited", 0)),
 		MaxSeconds: int(num(limits, "maxSeconds", 0)),
+	}
+}
+
+func envelopesOf(raw object) []PreAuthorizedEnvelope {
+	list, _ := raw["preAuthorizedEnvelopes"].([]any)
+	if len(list) == 0 {
+		return nil
+	}
+
+	out := make([]PreAuthorizedEnvelope, 0, len(list))
+
+	for _, item := range list {
+		entry, isObj := item.(map[string]any)
+		if !isObj {
+			continue
+		}
+
+		allowExt, _ := entry["allowNewExternalTargets"].(bool)
+		out = append(out, PreAuthorizedEnvelope{
+			ID:                      str(entry, "id", ""),
+			MaxTier:                 str(entry, "maxTier", ""),
+			ApprovedBy:              str(entry, "approvedBy", ""),
+			AllowedPaths:            strList(entry, "allowedPaths", nil),
+			AllowedKinds:            strList(entry, "allowedKinds", nil),
+			AllowNewExternalTargets: allowExt,
+		})
 	}
 
 	return out
@@ -213,25 +274,12 @@ func checkAssessments(space *Workspace, path string) *diag.Error {
 		return nil
 	}
 
-	authorities := make(map[string]struct{}, len(cfg.Authorities))
-
-	for _, a := range cfg.Authorities {
-		if _, dup := authorities[a.ID]; dup {
-			return invalid(fmt.Sprintf("assessments.authorities: id '%s' appears two times", a.ID), path, nil, 0)
-		}
-
-		authorities[a.ID] = struct{}{}
+	if i := firstDuplicate(cfg.Authorities, func(a *Authority) string { return a.ID }); i >= 0 {
+		return invalid(fmt.Sprintf("assessments.authorities: id '%s' appears two times", cfg.Authorities[i].ID), path, nil, 0)
 	}
 
-	required := make(map[string]struct{}, len(cfg.Required))
-
-	for i := range cfg.Required {
-		id := cfg.Required[i].ID
-		if _, dup := required[id]; dup {
-			return invalid(fmt.Sprintf("assessments.required: id '%s' appears two times", id), path, nil, 0)
-		}
-
-		required[id] = struct{}{}
+	if i := firstDuplicate(cfg.Required, func(r *RequiredAssessment) string { return r.ID }); i >= 0 {
+		return invalid(fmt.Sprintf("assessments.required: id '%s' appears two times", cfg.Required[i].ID), path, nil, 0)
 	}
 
 	return nil

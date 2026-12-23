@@ -42,6 +42,9 @@ type LoadResult struct {
 	Diagnostics []diag.Diagnostic
 	// Resources are the url-mapped remote resources that the document uses (input to workspace.VerifyLock).
 	Resources []workspace.ResourceRef
+	// LocalInputs are workspace-confined local files read indirectly during loading,
+	// such as standalone CALM 1.4 flow documents targeted by decorators.
+	LocalInputs []string
 }
 
 // ExitCodeForDiagnostics gives the exit code that the diagnostics imply: 6
@@ -110,7 +113,28 @@ func (l *loader) extErrors(schema *jsonschema.Schema, value any, base string) bo
 	return len(errs) == 0
 }
 
-// LoadArchitecture loads a CALM 1.2 or 1.3 document. Problems are diagnostics; the
+// workspacePath pairs a workspace root with an absolute OS path for relative URI resolution.
+type workspacePath struct {
+	root string
+	abs  string
+}
+
+func (p workspacePath) posixURI() string {
+	rel, err := fsutil.ToPosixRelative(p.root, p.abs)
+	if err != nil {
+		return fsutil.ToPosix(p.abs)
+	}
+
+	return rel
+}
+
+// loadedDocument holds the raw bytes and schema version of a loaded architecture document.
+type loadedDocument struct {
+	version string
+	data    []byte
+}
+
+// LoadArchitecture loads a CALM 1.2, 1.3, or 1.4 document. Problems are diagnostics; the
 // model is built from whatever structure is usable. The path is relative to
 // ctx.Root or absolute (an OS path).
 func LoadArchitecture(file string, ctx LoadContext) LoadResult { //nolint:gocritic // LoadArchitecture is public API and takes the context by value.
@@ -121,23 +145,19 @@ func LoadArchitecture(file string, ctx LoadContext) LoadResult { //nolint:gocrit
 
 	abs = filepath.Clean(abs)
 
-	load := &loader{ctx: ctx, abs: abs, uri: posixRelativeOrAbs(ctx.Root, abs), remote: map[string]remoteResult{}, visited: map[string]bool{}}
+	load := &loader{
+		ctx:     ctx,
+		abs:     abs,
+		uri:     workspacePath{root: ctx.Root, abs: abs}.posixURI(),
+		remote:  map[string]remoteResult{},
+		visited: map[string]bool{},
+	}
 
 	return load.run()
 }
 
-// posixRelativeOrAbs gives abs relative to root as a slash path, or abs as a slash path when it is not below root.
-func posixRelativeOrAbs(root, abs string) string {
-	rel, err := fsutil.ToPosixRelative(root, abs)
-	if err != nil {
-		return fsutil.ToPosix(abs)
-	}
-
-	return rel
-}
-
-func (l *loader) fail(detail string) LoadResult {
-	l.diagnostics = append(l.diagnostics, diag.New(diag.INT001, diag.Detail(detail), diag.WithSource(diag.Source{URI: l.uri})))
+func (l *loader) fail(params diag.Params) LoadResult {
+	l.diagnostics = append(l.diagnostics, diag.New(diag.INT001, params, diag.WithSource(diag.Source{URI: l.uri})))
 
 	return LoadResult{Diagnostics: l.diagnostics}
 }
@@ -145,7 +165,7 @@ func (l *loader) fail(detail string) LoadResult {
 func (l *loader) run() LoadResult {
 	data, detail, ok := l.loadDocument()
 	if !ok {
-		return l.fail(detail)
+		return l.fail(diag.Detail(detail))
 	}
 
 	seen := map[string]struct{}{}
@@ -165,11 +185,15 @@ func (l *loader) run() LoadResult {
 	// the CALM CLI rules: JSON Schema, patterns, Spectral rules, controls, node details
 	l.calmRules(data, version, l.patternFiles(self), self != nil)
 
+	var localInputs []string
+
 	if len(l.ctx.Decorators) > 0 {
-		resources = append(resources, l.checkDecorators(version, seen)...)
+		decResources, decLocalInputs := l.checkDecorators(version, seen)
+		resources = append(resources, decResources...)
+		localInputs = decLocalInputs
 	}
 
-	return LoadResult{Model: l.buildModel(data, version), Diagnostics: l.diagnostics, Resources: resources}
+	return LoadResult{Model: l.buildModel(loadedDocument{data: data, version: version}), Diagnostics: l.diagnostics, Resources: resources, LocalInputs: localInputs}
 }
 
 // loadDocument reads the architecture file into the loader. When it cannot, it
@@ -209,17 +233,17 @@ func (l *loader) patternFiles(self *patternFile) []patternFile {
 	}
 
 	for _, p := range l.ctx.Patterns {
-		patterns = append(patterns, patternFile{URI: posixRelativeOrAbs(l.ctx.Root, p), AbsPath: p})
+		patterns = append(patterns, patternFile{URI: workspacePath{root: l.ctx.Root, abs: p}.posixURI(), AbsPath: p})
 	}
 
 	return patterns
 }
 
-func (l *loader) buildModel(data []byte, version string) *ArchitectureModel {
+func (l *loader) buildModel(doc loadedDocument) *ArchitectureModel {
 	return &ArchitectureModel{
 		SourceURI:     l.uri,
-		Digest:        digest.OfBytes(data),
-		SchemaVersion: version,
+		Digest:        digest.OfBytes(doc.data),
+		SchemaVersion: doc.version,
 		Nodes:         nonNilSlice(l.nodes),
 		Relationships: nonNilSlice(l.rels),
 		Controls:      nonNilSlice(l.controls),

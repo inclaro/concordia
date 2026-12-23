@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 from .checks import CHECKS
+from .outcome import prepared_group
 from .reward import DIMENSIONS, score
 from .runner import Context, app_dir, logs_dir
 
@@ -73,11 +74,7 @@ def load_spec(path) -> dict:
     return spec
 
 
-def run_check(ctx, check: dict) -> dict:
-    try:
-        passed, detail = CHECKS[check["type"]](ctx, check)
-    except Exception as err:  # a crashing check is a failed check
-        passed, detail = False, f"{type(err).__name__}: {err}"
+def _result(check: dict, passed: bool, detail: str) -> dict:
     return {
         "id": check["id"],
         "type": check["type"],
@@ -87,6 +84,14 @@ def run_check(ctx, check: dict) -> dict:
         "xfail": check.get("xfail"),
         "detail": str(detail)[:DETAIL_LIMIT],
     }
+
+
+def run_check(ctx, check: dict) -> dict:
+    try:
+        passed, detail = CHECKS[check["type"]](ctx, check)
+    except Exception as err:  # a crashing check is a failed check
+        passed, detail = False, f"{type(err).__name__}: {err}"
+    return _result(check, passed, detail)
 
 
 def _copy_artifact(app: Path, target: Path, name: str) -> None:
@@ -112,6 +117,52 @@ def write_outputs(logs: Path, rewards: dict, details: list[dict]) -> None:
     (logs / "reward-details.json").write_text(json.dumps(details, indent=2) + "\n", encoding="utf-8")
 
 
+GROUPABLE_TYPES = ("results", "waived")
+CLEAN_KEY = (None, ())
+
+
+def _group_key(check: dict) -> tuple[str | None, tuple[str, ...]] | None:
+    if check["type"] not in GROUPABLE_TYPES:
+        return None
+    if check.get("newBranch") or check.get("env"):
+        return None
+    return (check.get("branch"), tuple(check.get("mutations") or ()))
+
+
+def _partition_checks(checks: list[dict]) -> tuple[list[dict], dict[tuple[str | None, tuple[str, ...]], list[dict]]]:
+    immediate: list[dict] = []
+    groups: dict[tuple[str | None, tuple[str, ...]], list[dict]] = {}
+    for check in checks:
+        key = _group_key(check)
+        if key is None or key == CLEAN_KEY:
+            immediate.append(check)
+        else:
+            groups.setdefault(key, []).append(check)
+    return immediate, groups
+
+
+def _run_group(ctx, key: tuple[str | None, tuple[str, ...]], items: list[dict]) -> dict[str, dict]:
+    branch, mutations = key
+    results: dict[str, dict] = {}
+    try:
+        with prepared_group(ctx, branch, mutations):
+            for check in items:
+                results[check["id"]] = run_check(ctx, check)
+    except Exception as err:  # a failing group setup/cleanup must not abort grading
+        detail = f"{type(err).__name__}: {err}"
+        for check in items:
+            results.setdefault(check["id"], _result(check, False, detail))
+    return results
+
+
+def _run_checks(ctx, checks: list[dict]) -> list[dict]:
+    immediate, groups = _partition_checks(checks)
+    results_by_id = {check["id"]: run_check(ctx, check) for check in immediate}
+    for key, items in groups.items():
+        results_by_id.update(_run_group(ctx, key, items))
+    return [results_by_id[check["id"]] for check in checks]
+
+
 def main(argv: list[str]) -> int:
     logs = logs_dir()
     try:
@@ -121,7 +172,7 @@ def main(argv: list[str]) -> int:
         write_outputs(logs, {"reward": 0.0}, [])
         return 0
     ctx = Context(spec["repo"])
-    details = [run_check(ctx, check) for check in spec["checks"]]
+    details = _run_checks(ctx, spec["checks"])
     for item in details:
         print(f"{'PASS' if item['passed'] else 'FAIL'} {item['id']}: {item['detail']}")
     write_outputs(logs, score(details), details)

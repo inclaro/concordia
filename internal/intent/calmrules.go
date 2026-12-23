@@ -25,7 +25,6 @@ const (
 	ruleNodesReferenced        = "architecture-nodes-must-be-referenced"
 	ruleUniqueIDs              = "unique-ids-must-be-unique-in-architecture"
 	ruleFlowRelationshipExists = "flow-transitions-references-existing-relationship-in-architecture"
-	ruleFlowSequenceUnique     = "flow-transitions-have-unique-sequence-numbers"
 )
 
 // jsSpaceClass is the JavaScript regular expression class \s.
@@ -158,9 +157,10 @@ func checkInterfaces(res *findings, root match) {
 	}
 
 	nodes := selectPath(root, keyNodes, "*")
+	lookup := indexInterfaceNodes(nodes)
 
 	for _, end := range ends {
-		interfaceOnNode(res, ruleInterfacesOnNode, nodes, end)
+		interfaceOnNode(res, ruleInterfacesOnNode, lookup, end)
 	}
 }
 
@@ -213,8 +213,44 @@ func nodeHasUniqueID(node match, nodeID string) bool {
 	return has && looseEqualsString(uid, nodeID)
 }
 
+type interfaceNodes struct {
+	byID map[string]*match
+	all  []match
+}
+
+func indexInterfaceNodes(nodes []match) interfaceNodes {
+	index := interfaceNodes{all: nodes, byID: make(map[string]*match, len(nodes))}
+	for i := range nodes {
+		id, found := prop(nodes[i], "unique-id")
+		if !found {
+			continue
+		}
+
+		text, ok := id.value.(string)
+		if !ok {
+			// Non-string IDs participate in loose equality, including against strings.
+			index.byID = nil
+			return index
+		}
+
+		if _, exists := index.byID[text]; !exists {
+			index.byID[text] = &nodes[i]
+		}
+	}
+
+	return index
+}
+
+func (n interfaceNodes) find(id any) *match {
+	if text, ok := id.(string); ok && n.byID != nil {
+		return n.byID[text]
+	}
+
+	return findNodeByUniqueID(n.all, jsString(id))
+}
+
 // interfaceOnNode ports interface-id-exists-on-node.ts for one connects end.
-func interfaceOnNode(res *findings, rule string, nodes []match, end match) {
+func interfaceOnNode(res *findings, rule string, nodes interfaceNodes, end match) {
 	input, isObj := end.value.(obj)
 	if !isObj {
 		return
@@ -233,7 +269,7 @@ func interfaceOnNode(res *findings, rule string, nodes []match, end match) {
 
 	nodeID := jsString(input["node"])
 
-	node := findNodeByUniqueID(nodes, nodeID)
+	node := nodes.find(input["node"])
 	if node == nil {
 		return
 	}
@@ -301,8 +337,16 @@ func relationshipLabels(root match) valueSet {
 	return labels
 }
 
+// duplicateRule identifies the rule and diagnostic code used when reporting duplicate unique-ids.
+type duplicateRule struct {
+	rule string
+	code string
+}
+
+var architectureDuplicateRule = duplicateRule{rule: ruleUniqueIDs, code: diag.INT004}
+
 // detectDuplicates ports detectDuplicates of helper-functions.ts.
-func detectDuplicates(res *findings, rule, code string, matches []match, seen valueSet) {
+func (f *findings) detectDuplicates(spec duplicateRule, matches []match, seen valueSet) {
 	for _, entry := range matches {
 		if !seen.has(entry.value) {
 			seen.add(entry.value)
@@ -311,12 +355,12 @@ func detectDuplicates(res *findings, rule, code string, matches []match, seen va
 		}
 
 		text := jsString(entry.value)
-		res.record(&finding{
-			rule:    rule,
-			code:    code,
+		f.record(&finding{
+			rule:    spec.rule,
+			code:    spec.code,
 			path:    entry.path,
 			message: fmt.Sprintf("Duplicate unique-id detected. ID: %s, path: %s", text, pointerOf(entry.path)),
-			params:  duplicateIDParams(code, text),
+			params:  duplicateIDParams(spec.code, text),
 		})
 	}
 }
@@ -334,16 +378,15 @@ func duplicateIDParams(code, text string) diag.Params {
 func checkUniqueIDs(res *findings, root match) {
 	seen := valueSet{}
 
-	detectDuplicates(res, ruleUniqueIDs, diag.INT004, selectPath(root, keyNodes, "*", "unique-id"), seen)
-	detectDuplicates(res, ruleUniqueIDs, diag.INT004, selectPath(root, keyRelationships, "*", "unique-id"), seen)
-	detectDuplicates(res, ruleUniqueIDs, diag.INT004, selectPath(root, keyNodes, "*", "interfaces", "*", "unique-id"), seen)
+	res.detectDuplicates(architectureDuplicateRule, selectPath(root, keyNodes, "*", "unique-id"), seen)
+	res.detectDuplicates(architectureDuplicateRule, selectPath(root, keyRelationships, "*", "unique-id"), seen)
+	res.detectDuplicates(architectureDuplicateRule, selectPath(root, keyNodes, "*", "interfaces", "*", "unique-id"), seen)
 }
 
 func checkFlows(res *findings, root match) {
 	transitions := selectPath(root, "flows", "*", "transitions")
 
 	checkFlowRelationships(res, root, transitions)
-	checkFlowSequenceNumbers(res, transitions)
 }
 
 func checkFlowRelationships(res *findings, root match, transitions []match) {
@@ -354,27 +397,5 @@ func checkFlowRelationships(res *findings, root match, transitions []match) {
 		if truthy(target.value) && !relIDs.has(target.value) {
 			res.add(ruleFlowRelationshipExists, diag.INT014, target.path, fmt.Sprintf("'%s' does not refer to the unique-id of an existing relationship.", jsString(target.value)))
 		}
-	}
-}
-
-func checkFlowSequenceNumbers(res *findings, transitions []match) {
-	for _, list := range transitions {
-		if truthy(list.value) {
-			checkSequenceNumbersOfList(res, list)
-		}
-	}
-}
-
-func checkSequenceNumbersOfList(res *findings, list match) {
-	seen := valueSet{}
-
-	for _, n := range props(children(list), "sequence-number") {
-		if !seen.has(n.value) {
-			seen.add(n.value)
-
-			continue
-		}
-
-		res.add(ruleFlowSequenceUnique, diag.INT014, list.path, fmt.Sprintf("Duplicate sequence-number %s detected. path: %s", jsString(n.value), pointerOf(n.path[len(list.path):])))
 	}
 }

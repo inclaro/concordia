@@ -239,7 +239,7 @@ func ValidateViews(defs []View, uri string) []diag.Diagnostic {
 	for i := range defs {
 		view := &defs[i]
 		report := func(detail string) {
-			out = append(out, viewProblem(view.ID, uri, i, detail))
+			out = append(out, viewIssue{id: view.ID, uri: uri, index: i, detail: detail}.diagnostic())
 		}
 
 		if !viewIDPattern.MatchString(view.ID) {
@@ -354,17 +354,24 @@ func authoredProblems(view *View) []string {
 	return problems
 }
 
-func viewProblem(id, uri string, index int, detail string) diag.Diagnostic {
-	return diag.New(diag.DGM001, diag.Params{"view": viewLabel(id, index), "detail": detail},
-		diag.WithSource(diag.Source{URI: uri, Pointer: fmt.Sprintf("/views/%d", index)}))
+type viewIssue struct {
+	id     string
+	uri    string
+	detail string
+	index  int
 }
 
-func viewLabel(id string, index int) string {
-	if id == "" {
-		return fmt.Sprintf("views[%d]", index)
+func (issue viewIssue) diagnostic() diag.Diagnostic {
+	return diag.New(diag.DGM001, diag.Params{"view": issue.label(), "detail": issue.detail},
+		diag.WithSource(diag.Source{URI: issue.uri, Pointer: fmt.Sprintf("/views/%d", issue.index)}))
+}
+
+func (issue viewIssue) label() string {
+	if issue.id == "" {
+		return fmt.Sprintf("views[%d]", issue.index)
 	}
 
-	return id
+	return issue.id
 }
 
 // viewSchemaProblem makes a CO-DGM-001 diagnostic from a schema error below /views/<n>.
@@ -404,7 +411,7 @@ func viewSchemaProblem(root object, uri, pointer, message string) (diag.Diagnost
 		detail += "; the selector must be a title or an anchor, never an index or an ordinal"
 	}
 
-	return viewProblem(viewID, uri, index, detail), true
+	return viewIssue{id: viewID, uri: uri, index: index, detail: detail}.diagnostic(), true
 }
 
 // viewsOf reads the `views` list. The document is schema-valid, so the conversion cannot fail.

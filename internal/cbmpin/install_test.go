@@ -219,22 +219,32 @@ func checkMode(t *testing.T, path string) {
 	}
 }
 
+func expectInstallFailure(t *testing.T, asset *cbmpin.Asset, served []byte, wantSubstrings ...string) {
+	t.Helper()
+
+	srv := serve(t, http.StatusOK, served)
+	dir := t.TempDir()
+
+	_, err := cbmpin.Install(t.Context(), request(srv, asset, dir))
+
+	msg := wantFailure(t, err)
+	for _, want := range wantSubstrings {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message = %q, want %q", msg, want)
+		}
+	}
+
+	wantNoFile(t, dir)
+}
+
 func TestInstallRefusesAnArchiveWithAnotherDigest(t *testing.T) {
 	t.Parallel()
 
 	good := tarGz(t, entry{testBinary, testContent})
 	other := tarGz(t, entry{testBinary, []byte("another build")})
 	asset := assetOf(t, "cbm.tar.gz", good, testContent)
-	srv := serve(t, http.StatusOK, other)
-	dir := t.TempDir()
 
-	_, err := cbmpin.Install(t.Context(), request(srv, asset, dir))
-
-	if msg := wantFailure(t, err); !strings.Contains(msg, "digest") || !strings.Contains(msg, asset.ArchiveSHA256) {
-		t.Errorf("message = %q", msg)
-	}
-
-	wantNoFile(t, dir)
+	expectInstallFailure(t, asset, other, "digest", asset.ArchiveSHA256)
 }
 
 func TestInstallRefusesABinaryWithAnotherDigest(t *testing.T) {
@@ -242,16 +252,8 @@ func TestInstallRefusesABinaryWithAnotherDigest(t *testing.T) {
 
 	archive := tarGz(t, entry{testBinary, []byte("another build")})
 	asset := assetOf(t, "cbm.tar.gz", archive, testContent)
-	srv := serve(t, http.StatusOK, archive)
-	dir := t.TempDir()
 
-	_, err := cbmpin.Install(t.Context(), request(srv, asset, dir))
-
-	if msg := wantFailure(t, err); !strings.Contains(msg, "the binary "+testBinary) || !strings.Contains(msg, asset.BinarySHA256) {
-		t.Errorf("message = %q", msg)
-	}
-
-	wantNoFile(t, dir)
+	expectInstallFailure(t, asset, archive, "the binary "+testBinary, asset.BinarySHA256)
 }
 
 func TestInstallRefusesArchiveEntriesWithAnUnsafePath(t *testing.T) {

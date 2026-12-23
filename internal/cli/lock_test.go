@@ -13,19 +13,23 @@ type lockCalmRepin struct {
 	dir string
 }
 
-func (r *lockCalmRepin) writeArch(t *testing.T, version string) {
+type calmVersion struct {
+	version string
+}
+
+func (r *lockCalmRepin) writeArch(t *testing.T, v calmVersion) {
 	t.Helper()
 
 	testutil.WriteTree(t, r.dir, map[string]string{
-		"architecture/architecture.json": `{"$schema":"https://calm.finos.org/release/` + version + `/meta/calm.json","nodes":[],"relationships":[]}`,
+		"architecture/architecture.json": `{"$schema":"https://calm.finos.org/release/` + v.version + `/meta/calm.json","nodes":[],"relationships":[]}`,
 	})
 }
 
-func (r *lockCalmRepin) lockHas(t *testing.T, version string) {
+func (r *lockCalmRepin) lockHas(t *testing.T, v calmVersion) {
 	t.Helper()
 
-	if lock := readFile(t, r.dir, ".concordia.lock"); !strings.Contains(lock, `schemaVersion: "`+version+`"`) {
-		t.Fatalf("lock = %q, want schemaVersion %s", lock, version)
+	if lock := readFile(t, r.dir, ".concordia.lock"); !strings.Contains(lock, `schemaVersion: "`+v.version+`"`) {
+		t.Fatalf("lock = %q, want schemaVersion %s", lock, v.version)
 	}
 }
 
@@ -33,6 +37,23 @@ func (r *lockCalmRepin) update(t *testing.T) result {
 	t.Helper()
 
 	return runWith(t, &runConfig{Dir: r.dir, Deps: cbmVersion("0.12.1")}, "lock", "update")
+}
+
+func (r *lockCalmRepin) expectRepinTo12(t *testing.T) {
+	t.Helper()
+
+	r.writeArch(t, calmVersion{"1.2"})
+
+	res := r.update(t)
+	if res.Code != 0 || !strings.HasPrefix(res.Stdout, "updated calm schema 1.4 -> 1.2\n") {
+		t.Fatalf("exit code = %d, stdout = %q, stderr = %q", res.Code, res.Stdout, res.Stderr)
+	}
+
+	if !strings.Contains(res.Stdout, "calm-schema: 1.4 -> 1.2") {
+		t.Fatalf("the report does not name the calm release change: %q", res.Stdout)
+	}
+
+	r.lockHas(t, calmVersion{"1.2"})
 }
 
 func TestLockUpdateRepinsTheCalmSchema(t *testing.T) {
@@ -44,34 +65,22 @@ func TestLockUpdateRepinsTheCalmSchema(t *testing.T) {
 	}
 
 	repin := &lockCalmRepin{dir: dir}
-
-	repin.lockHas(t, "1.3")
-	repin.writeArch(t, "1.2")
+	repin.lockHas(t, calmVersion{"1.4"})
+	repin.expectRepinTo12(t)
 
 	res := repin.update(t)
-	if res.Code != 0 || !strings.HasPrefix(res.Stdout, "updated calm schema 1.3 -> 1.2\n") {
-		t.Fatalf("exit code = %d, stdout = %q, stderr = %q", res.Code, res.Stdout, res.Stderr)
-	}
-
-	if !strings.Contains(res.Stdout, "calm-schema: 1.3 -> 1.2") {
-		t.Fatalf("the report does not name the calm release change: %q", res.Stdout)
-	}
-
-	repin.lockHas(t, "1.2")
-
-	res = repin.update(t)
 	if res.Code != 0 || res.Stdout != "unchanged calm schema 1.2\n" {
 		t.Fatalf("exit code = %d, stdout = %q, stderr = %q", res.Code, res.Stdout, res.Stderr)
 	}
 
-	repin.writeArch(t, "1.4")
+	repin.writeArch(t, calmVersion{"1.5"})
 
 	res = repin.update(t)
 	if res.Code != 2 || !strings.Contains(res.Stderr, "CO-INT-003") {
 		t.Fatalf("exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
 
-	repin.lockHas(t, "1.2")
+	repin.lockHas(t, calmVersion{"1.2"})
 }
 
 // wantLockStdout reports each part that stdout lacks.
@@ -85,13 +94,18 @@ func wantLockStdout(t *testing.T, stdout string, parts ...string) {
 	}
 }
 
-// wantLockReport reports each part that the impact report lacks.
-func wantLockReport(t *testing.T, report string, parts ...string) {
+type lockReportCheck struct {
+	report string
+	parts  []string
+}
+
+// checkLockReport reports each part that the impact report lacks.
+func checkLockReport(t *testing.T, check lockReportCheck) {
 	t.Helper()
 
-	for _, want := range parts {
-		if !strings.Contains(report, want) {
-			t.Errorf("report lacks %s: %s", want, report)
+	for _, want := range check.parts {
+		if !strings.Contains(check.report, want) {
+			t.Errorf("report lacks %s: %s", want, check.report)
 		}
 	}
 }
@@ -140,7 +154,10 @@ func TestLockUpdateNormalizationVersionChangeWritesTheImpactReport(t *testing.T)
 	}
 
 	report := readFile(t, setup.dir, "build/concordia/digest-impact.json")
-	wantLockReport(t, report, `"component": "normalization-version"`, `"from": "1.0"`, `"shown": false`, `"statement": "equivalence not shown"`)
+	checkLockReport(t, lockReportCheck{
+		report: report,
+		parts:  []string{`"component": "normalization-version"`, `"from": "1.0"`, `"shown": false`, `"statement": "equivalence not shown"`},
+	})
 
 	if lock := readFile(t, setup.dir, ".concordia.lock"); !strings.Contains(lock, "normalizationVersion: \""+observation.NormalizationVersion+"\"") {
 		t.Errorf("lock = %q, want the new normalization version", lock)
@@ -167,7 +184,10 @@ func TestLockUpdateProfileThatGainsFamiliesListsThemWithTheirFixtures(t *testing
 	wantLockStdout(t, res.Stdout, "capability-profile: none -> cbm-0.12.1", "capabilities added: ", "fixtures of the new profile: ", "equivalence not shown")
 
 	report := readFile(t, setup.dir, "build/concordia/digest-impact.json")
-	wantLockReport(t, report, `"change": "added"`, `"family": "deploys-artifact"`, `"comparable": true`)
+	checkLockReport(t, lockReportCheck{
+		report: report,
+		parts:  []string{`"change": "added"`, `"family": "deploys-artifact"`, `"comparable": true`},
+	})
 }
 
 func TestLockUpdateUnshippedLockedProfileIsNotComparable(t *testing.T) {

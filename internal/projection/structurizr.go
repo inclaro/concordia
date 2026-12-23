@@ -1,6 +1,7 @@
 package projection
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -53,8 +54,30 @@ const (
 // cliNames are the program names that are looked up on the PATH, in this order.
 var cliNames = []string{"structurizr-cli", "structurizr.sh", "structurizr"}
 
-func executable(p string) bool {
-	info, err := os.Stat(p)
+// ExportRequest holds the arguments for `structurizr export`.
+type ExportRequest struct {
+	CLI       string
+	DSLPath   string
+	OutputDir string
+	Format    ExportFormat
+}
+
+type execTarget struct {
+	path string
+}
+
+type cliLocator struct {
+	pathEnv string
+}
+
+type cliInvocation struct {
+	cli  string
+	args []string
+	opts procexec.Options
+}
+
+func (t execTarget) executable() bool {
+	info, err := os.Stat(t.path)
 	if err != nil || info.IsDir() {
 		return false
 	}
@@ -63,17 +86,32 @@ func executable(p string) bool {
 	return runtime.GOOS == "windows" || info.Mode().Perm()&executableBits != 0
 }
 
-func onPath(name, pathEnv string) (string, bool) {
-	if filepath.IsAbs(name) || strings.Contains(name, "/") {
-		return name, executable(name)
+func (l cliLocator) onPath(target execTarget) (string, bool) {
+	if filepath.IsAbs(target.path) || strings.ContainsAny(target.path, `/\`) {
+		return target.absoluteExecutable()
 	}
 
-	for _, dir := range filepath.SplitList(pathEnv) {
+	for _, dir := range filepath.SplitList(l.pathEnv) {
 		if dir == "" {
 			continue
 		}
 
-		if p := filepath.Join(dir, name); executable(p) {
+		candidate := execTarget{path: filepath.Join(dir, target.path)}
+		if candidate.executable() {
+			return candidate.path, true
+		}
+	}
+
+	return "", false
+}
+
+func (l cliLocator) findFirst(names []string) (string, bool) {
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+
+		if p, ok := l.onPath(execTarget{path: name}); ok {
 			return p, true
 		}
 	}
@@ -81,25 +119,23 @@ func onPath(name, pathEnv string) (string, bool) {
 	return "", false
 }
 
+func (t execTarget) absoluteExecutable() (string, bool) {
+	abs, err := filepath.Abs(t.path)
+	if err != nil {
+		return "", false
+	}
+
+	return abs, execTarget{path: abs}.executable()
+}
+
 // FindCLI finds the Structurizr CLI: the program that STRUCTURIZR_CLI names, then
 // `structurizr-cli`, `structurizr.sh` and `structurizr` on the PATH. getenv gives
 // the environment value for a key ("" when it is not set).
 func FindCLI(getenv func(string) string) (string, bool) {
-	pathEnv := getenv("PATH")
+	locator := cliLocator{pathEnv: getenv("PATH")}
+	candidates := append([]string{getenv(EnvStructurizrCLI)}, cliNames...)
 
-	if fromEnv := getenv(EnvStructurizrCLI); fromEnv != "" {
-		if p, ok := onPath(fromEnv, pathEnv); ok {
-			return p, true
-		}
-	}
-
-	for _, name := range cliNames {
-		if p, ok := onPath(name, pathEnv); ok {
-			return p, true
-		}
-	}
-
-	return "", false
+	return locator.findFirst(candidates)
 }
 
 // RequireCLI finds the Structurizr CLI or gives CO-PRJ-001 (exit 5). need names
@@ -113,22 +149,27 @@ func RequireCLI(need string, getenv func(string) string) (string, error) {
 	return cli, nil
 }
 
-// tail gives the last n characters of s.
-func tail(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
+// cliFailureDetail extracts a bounded error message from a failed CLI result.
+func cliFailureDetail(res *procexec.Result) string {
+	detail := strings.TrimSpace(cmp.Or(res.Stderr, res.Stdout))
+	if detail == "" {
+		return "exit code " + strconv.Itoa(res.Code)
 	}
 
-	runes := []rune(s)
+	if utf8.RuneCountInString(detail) <= maxDetail {
+		return detail
+	}
 
-	return string(runes[len(runes)-n:])
+	runes := []rune(detail)
+
+	return string(runes[len(runes)-maxDetail:])
 }
 
 // execCLI runs the Structurizr CLI. A program that cannot start or a non-zero
 // exit code gives CO-PRJ-002; a process that stops for another reason gives a
 // plain error.
-func execCLI(ctx context.Context, cli string, args []string, opts procexec.Options) error {
-	res, err := procexec.Run(ctx, cli, args, opts)
+func execCLI(ctx context.Context, inv *cliInvocation) error {
+	res, err := procexec.Run(ctx, inv.cli, inv.args, inv.opts)
 
 	var spawn *procexec.SpawnError
 
@@ -136,39 +177,31 @@ func execCLI(ctx context.Context, cli string, args []string, opts procexec.Optio
 	case errors.As(err, &spawn):
 		return diag.Fail(diag.PRJ002, diag.Detail(spawn.Error()))
 	case err != nil:
-		return fmt.Errorf("run %s: %w", cli, err)
+		return fmt.Errorf("run %s: %w", inv.cli, err)
 	case res.Code == 0:
 		return nil
 	}
 
-	detail := tail(strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout)), maxDetail)
-	if detail == "" {
-		detail = "exit code " + strconv.Itoa(res.Code)
-	}
-
-	return diag.Fail(diag.PRJ002, diag.Detail(detail))
+	return diag.Fail(diag.PRJ002, diag.Detail(cliFailureDetail(&res)))
 }
 
-func runCLI(ctx context.Context, cli string, args []string) error {
-	return execCLI(ctx, cli, args, procexec.Options{Timeout: cliTimeout})
-}
+func runCLI(ctx context.Context, inv *cliInvocation) error {
+	inv.opts.Timeout = cliTimeout
 
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-
-	return b
+	return execCLI(ctx, inv)
 }
 
 // Validate runs `structurizr validate`. A failure gives CO-PRJ-002.
 func Validate(ctx context.Context, cli, dslPath string) error {
-	return runCLI(ctx, cli, []string{cmdValidate, flagWorkspace, dslPath})
+	return runCLI(ctx, &cliInvocation{cli: cli, args: []string{cmdValidate, flagWorkspace, dslPath}})
 }
 
 // Export runs `structurizr export`. A failure gives CO-PRJ-002.
-func Export(ctx context.Context, cli, dslPath string, format ExportFormat, outDir string) error {
-	return runCLI(ctx, cli, []string{cmdExport, flagWorkspace, dslPath, "-format", string(format), "-output", outDir})
+func Export(ctx context.Context, req *ExportRequest) error {
+	return runCLI(ctx, &cliInvocation{
+		cli:  req.CLI,
+		args: []string{cmdExport, flagWorkspace, req.DSLPath, "-format", string(req.Format), "-output", req.OutputDir},
+	})
 }
 
 // PinnedStructurizrCLI is the Structurizr CLI version that committed exports
@@ -214,24 +247,36 @@ func VerifyPinned(ctx context.Context, cli string, getenv func(string) string) (
 
 	defer func() { _ = os.RemoveAll(scratch) }()
 
-	res, err := procexec.Run(ctx, cli, []string{"version"}, procexec.Options{
-		Dir: scratch, Env: ConfinedEnv(getenv, scratch), Timeout: cliTimeout,
-	})
+	inv := &cliInvocation{
+		cli:  cli,
+		args: []string{"version"},
+		opts: procexec.Options{Dir: scratch, Env: ConfinedEnv(getenv, scratch), Timeout: cliTimeout},
+	}
 
+	return verifyVersionInvocation(ctx, inv)
+}
+
+func verifyVersionInvocation(ctx context.Context, inv *cliInvocation) (string, error) {
+	res, err := procexec.Run(ctx, inv.cli, inv.args, inv.opts)
+
+	return interpretVersionResult(&res, inv, err)
+}
+
+func interpretVersionResult(res *procexec.Result, inv *cliInvocation, err error) (string, error) {
 	var spawn *procexec.SpawnError
 
 	switch {
 	case errors.As(err, &spawn):
 		return "", diag.Fail(diag.PRJ001, diag.Params{"format": NeedViewExports})
 	case err != nil:
-		return "", fmt.Errorf("run %s: %w", cli, err)
+		return "", fmt.Errorf("run %s: %w", inv.cli, err)
 	case res.Code != 0:
-		return "", diag.Fail(diag.DGM004, diag.Detail(fmt.Sprintf("`%s version` failed with exit code %d", cli, res.Code)))
+		return "", diag.Fail(diag.DGM004, diag.Detail(fmt.Sprintf("`%s version` failed with exit code %d", inv.cli, res.Code)))
 	}
 
 	version := ParseCLIVersion(res.Stdout)
 	if version == "" {
-		return "", diag.Fail(diag.DGM004, diag.Detail(fmt.Sprintf("cannot read a version from `%s version`", cli)))
+		return "", diag.Fail(diag.DGM004, diag.Detail(fmt.Sprintf("cannot read a version from `%s version`", inv.cli)))
 	}
 
 	if version != PinnedStructurizrCLI {

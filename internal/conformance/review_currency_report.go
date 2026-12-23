@@ -196,7 +196,7 @@ func (r *reviewRun) reviewArea(rules []RuleResult, findings []Finding) AreaResul
 }
 
 // reviewRuleVerdicts gives the verdicts of the rules of the review area and their count by verdict.
-func reviewRuleVerdicts(rules []RuleResult) ([]RuleVerdict, RuleCounts) {
+func reviewRuleVerdicts(rules []RuleResult) (resultVerdicts []RuleVerdict, resultCounts RuleCounts) {
 	var (
 		verdicts []RuleVerdict
 		counts   RuleCounts

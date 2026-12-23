@@ -37,30 +37,46 @@ func adrOf(merged object) *ADR {
 	}
 
 	life := obj(raw, "lifecycle")
+
+	return &ADR{
+		Files:     strList(raw, "files", []string{}),
+		Lifecycle: ADRLifecycle{Active: strList(life, "active", DefaultADRActive()), StatusMap: adrStatusMap(life)},
+		Triggers:  adrTriggers(raw),
+	}
+}
+
+func adrStatusMap(life object) map[string]string {
 	statusMap := map[string]string{}
 
-	if m, isMap := life["statusMap"].(map[string]any); isMap {
-		for k, v := range m {
-			if s, isStr := v.(string); isStr {
-				statusMap[k] = s
-			}
+	rawMap, ok := life["statusMap"].(map[string]any)
+	if !ok {
+		return statusMap
+	}
+
+	for key, val := range rawMap {
+		if status, isStr := val.(string); isStr {
+			statusMap[key] = status
 		}
 	}
 
-	out := &ADR{
-		Files:     strList(raw, "files", []string{}),
-		Lifecycle: ADRLifecycle{Active: strList(life, "active", DefaultADRActive()), StatusMap: statusMap},
-		Triggers:  []ADRTrigger{},
+	return statusMap
+}
+
+func adrTriggers(raw object) []ADRTrigger {
+	out := []ADRTrigger{}
+
+	list, ok := raw["triggers"].([]any)
+	if !ok {
+		return out
 	}
 
-	list, _ := raw["triggers"].([]any)
 	for _, item := range list {
 		trig, isObj := item.(map[string]any)
 		if !isObj {
 			continue
 		}
 
-		out.Triggers = append(out.Triggers, ADRTrigger{
+		out = append(out, ADRTrigger{
 			ID:           str(trig, "id", ""),
 			Category:     str(trig, "category", ""),
 			Paths:        strList(trig, "paths", []string{}),

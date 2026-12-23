@@ -181,19 +181,27 @@ func exportTestWantRedactionRecords(t *testing.T, manifestText string, paths []s
 		t.Errorf("redactionRules = %q, want %q", manifest.RedactionRules, redact.Version)
 	}
 
-	redactedFiles := map[string]bool{}
-
-	for _, r := range manifest.Redactions {
-		if exportTestWantRedactionShape(t, &r) {
-			redactedFiles[r.File] = true
-		}
-	}
+	redactedFiles := exportTestCollectRedactedFiles(t, manifest.Redactions)
 
 	for _, p := range paths {
 		if !redactedFiles[p] {
 			t.Errorf("the manifest has no redaction record for %s: %+v", p, manifest.Redactions)
 		}
 	}
+}
+
+func exportTestCollectRedactedFiles(t *testing.T, records []exportTestRedaction) map[string]bool {
+	t.Helper()
+
+	redactedFiles := map[string]bool{}
+
+	for i := range records {
+		if exportTestWantRedactionShape(t, &records[i]) {
+			redactedFiles[records[i].File] = true
+		}
+	}
+
+	return redactedFiles
 }
 
 // exportTestWantNoSeeds checks that neither the bundle nor the output and the logs hold a seed.

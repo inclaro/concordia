@@ -403,6 +403,31 @@ func TestEvaluateArchitectureTriggerLocatesTheArchitectureFile(t *testing.T) {
 	evalWantEqual(t, "trigger location", f.Location.Path, baseSource)
 }
 
+func TestEvaluateArchitectureTriggerWithoutGitIsUnknown(t *testing.T) {
+	t.Parallel()
+
+	w := a12World(t, "  - id: ADR-0003\n    categories: [data-ownership]\n    governs: [{ref: 'calm:node:orders-db'}]\n")
+	w.triggers = []workspace.ADRTrigger{{
+		ID: "TRG-DATA", Category: "data-ownership", Architecture: []string{"relationship-added"},
+	}}
+	w.changed = &conformance.RunChanged{Ref: "main", Base: "abc", Files: []string{baseSource}}
+
+	input := w.input()
+	input.Workspace.Architecture.Source = baseSource
+	input.Projects[0].Git = nil
+
+	out, err := adr.Evaluate(t.Context(), input)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+
+	evalRequireEqual(t, "trigger summaries", len(out.Summary.Triggers), 1)
+	trigger := out.Summary.Triggers[0]
+	evalWantEqual(t, "trigger result", trigger.Result, string(conformance.VerdictUnknown))
+	evalWantEqual(t, "trigger reason", trigger.Reason, "base model unreadable: the change base needs a Git repository")
+	evalWantEqual(t, "scope verdict", ruleOf(t, out, adr.RuleScope).Verdict, conformance.VerdictUnknown)
+}
+
 // Scenario: Deterministic order.
 // Evaluate reads Git only through the port and gives the same result twice.
 func TestEvaluateIsDeterministic(t *testing.T) {
@@ -433,10 +458,10 @@ func TestEvaluateHistoryAnomaly(t *testing.T) {
 	t.Parallel()
 
 	w := newWorld(t, adr3Path, adr7Path)
-	w.addADR("1", adr3Path, "ADR-3", "ADR-0003: One", "accepted", "Accepted")
-	w.addADR("2", adr7Path, "ADR-7", "ADR-0007: Two", "accepted", "Accepted")
-	w.supersede("2", "1")
-	w.supersede("1", "2")
+	w.addADR(&testADR{id: "1", path: adr3Path, adrID: "ADR-3", title: "ADR-0003: One", status: "accepted", statusText: "Accepted"})
+	w.addADR(&testADR{id: "2", path: adr7Path, adrID: "ADR-7", title: "ADR-0007: Two", status: "accepted", statusText: "Accepted"})
+	w.supersede(testSupersede{newID: "2", oldID: "1"})
+	w.supersede(testSupersede{newID: "1", oldID: "2"})
 	w.register = a12Before
 
 	out := w.evaluate()
@@ -564,7 +589,7 @@ func wantUnrecognizedStatusShownAsIs(t *testing.T, register string) {
 	t.Helper()
 
 	w := newWorld(t, adr3Path)
-	w.addADR("1", adr3Path, "ADR-3", "ADR-0003: Orders", "unknown", "Under review")
+	w.addADR(&testADR{id: "1", path: adr3Path, adrID: "ADR-3", title: "ADR-0003: Orders", status: "unknown", statusText: "Under review"})
 	w.register = register
 
 	entry := w.evaluate().Summary.Decisions[0]
@@ -580,7 +605,7 @@ func wantMappedStatusShownWithItsMapping(t *testing.T, register string) {
 	t.Helper()
 
 	w := newWorld(t, adr3Path)
-	w.addADR("1", adr3Path, "ADR-3", "ADR-0003: Orders", "unknown", "Ratified")
+	w.addADR(&testADR{id: "1", path: adr3Path, adrID: "ADR-3", title: "ADR-0003: Orders", status: "unknown", statusText: "Ratified"})
 	w.register = register
 
 	in := w.input()

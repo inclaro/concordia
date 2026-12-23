@@ -3,8 +3,8 @@
 // `concordia assessment approve --sign`, and the verification of signed approval records all use it.
 //
 // The package starts cosign through internal/procexec and never uses a shell. Verification runs
-// `cosign verify-blob --bundle <bundle> [--key K | --certificate-identity I --certificate-oidc-issuer S]
-// [--trusted-root R] <blob>`; the signed in-toto statements of internal/assurance/statement use
+// `cosign verify-blob --bundle=<bundle> [--key=K | --certificate-identity=I --certificate-oidc-issuer=S]
+// [--trusted-root=R] -- <blob>`; the signed in-toto statements of internal/assurance/statement use
 // `cosign verify-blob-attestation` (VerifyBlobAttestation) with the same signer options. With cosign 3 (the pinned version), signing writes to the public transparency log and
 // verification fetches the Sigstore trusted root, so both need network access unless a trusted root file is given.
 package cosign
@@ -14,7 +14,6 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"strings"
 	"time"
 
 	"github.com/inclaro/concordia/internal/diag"
@@ -56,30 +55,40 @@ func Path(getenv func(string) string) (string, error) {
 // BundlePath gives the path of the sigstore bundle of a signed blob.
 func BundlePath(blob string) string { return blob + BundleSuffix }
 
-// SignBlob signs the file blob with `cosign sign-blob --yes --bundle` and gives the path of the bundle, which is
-// BundlePath(blob). key is a cosign key reference; empty means keyless signing. Failures are CO-REP-003 errors
-// (exit 5).
-func SignBlob(ctx context.Context, cosign, blob, key string) (string, error) {
-	bundle := BundlePath(blob)
+// SignRequest gives the cosign executable, blob path, optional bundle path, and optional signing key reference
+// for SignBlob and SignBlobTo. An empty Key means keyless signing.
+type SignRequest struct {
+	Cosign string
+	Blob   string
+	Bundle string
+	Key    string
+}
 
-	if err := SignBlobTo(ctx, cosign, blob, bundle, key); err != nil {
+// SignBlob signs the file req.Blob with `cosign sign-blob --yes --bundle` and gives the path of the bundle,
+// which is BundlePath(req.Blob). An empty req.Key means keyless signing. Failures are CO-REP-003 errors (exit 5).
+func SignBlob(ctx context.Context, req *SignRequest) (string, error) {
+	bundle := BundlePath(req.Blob)
+	target := *req
+	target.Bundle = bundle
+
+	if err := SignBlobTo(ctx, &target); err != nil {
 		return "", err
 	}
 
 	return bundle, nil
 }
 
-// SignBlobTo is SignBlob with the bundle written to the given path. A signed record uses it: the blob is the
+// SignBlobTo is SignBlob with the bundle written to req.Bundle. A signed record uses it: the blob is the
 // canonical JSON of the record in a temporary file, and the bundle goes beside the record file.
-func SignBlobTo(ctx context.Context, cosign, blob, bundle, key string) error {
-	args := []string{"sign-blob", "--yes", flagBundle, bundle}
-	if key != "" {
-		args = append(args, "--key", key)
+func SignBlobTo(ctx context.Context, req *SignRequest) error {
+	args := []string{"sign-blob", "--yes", flagBundle + "=" + req.Bundle}
+	if req.Key != "" {
+		args = append(args, "--key="+req.Key)
 	}
 
-	args = append(args, blob)
+	args = append(args, "--", req.Blob)
 
-	res, err := procexec.Run(ctx, cosign, args, procexec.Options{Timeout: Timeout})
+	res, err := procexec.Run(ctx, req.Cosign, args, procexec.Options{Timeout: Timeout})
 
 	var spawn *procexec.SpawnError
 
@@ -98,8 +107,8 @@ func SignBlobTo(ctx context.Context, cosign, blob, bundle, key string) error {
 }
 
 // VerifyOptions say which signer a signature must come from. Key is a cosign public key reference. Identity and
-// Issuer give the certificate identity and the OIDC issuer of a keyless signature. All empty lets cosign decide
-// (it then rejects a keyless signature, because cosign needs an identity to match).
+// Issuer give the certificate identity and the OIDC issuer of a keyless signature. Verification requires either
+// a key or both a certificate identity and an issuer, never both signer modes.
 type VerifyOptions struct {
 	Key      string
 	Identity string
@@ -111,6 +120,20 @@ type VerifyOptions struct {
 
 // Keyless says whether the options verify a keyless signature.
 func (o VerifyOptions) Keyless() bool { return o.Key == "" }
+
+func (o VerifyOptions) validate() error {
+	hasCertificate := o.Identity != "" || o.Issuer != ""
+	if o.Key != "" && hasCertificate {
+		return diag.Fail(diag.WRK010, diag.Detail("signer: a key and a certificate identity are both set"))
+	}
+
+	missingCertificate := o.Identity == "" || o.Issuer == ""
+	if o.Key == "" && missingCertificate {
+		return diag.Fail(diag.WRK010, diag.Detail("signer: a key or both a certificate identity and an issuer are required"))
+	}
+
+	return nil
+}
 
 // ErrorKind classifies a failed verification.
 type ErrorKind string
@@ -137,62 +160,96 @@ func (f *VerifyError) Error() string { return f.Detail }
 // Diagnostic gives the CO-REP-004 error (exit 2) of the failure.
 func (f *VerifyError) Diagnostic() *diag.Error { return diag.Fail(diag.REP004, diag.Detail(f.Detail)) }
 
-// VerifyBlob runs `cosign verify-blob` for the file blob and its sigstore bundle. It gives nil when cosign
-// accepts the signature and a *VerifyError otherwise.
-func VerifyBlob(ctx context.Context, cosign, blob, bundle string, opts VerifyOptions) error {
-	if _, err := os.Stat(bundle); err != nil {
-		return &VerifyError{Kind: KindMissingBundle, Detail: "signature file " + bundle + " not found"}
-	}
-
-	args := append([]string{"verify-blob", flagBundle, bundle}, signerArgs(opts)...)
-	args = append(args, blob)
-
-	return runVerify(ctx, cosign, args)
+// VerifyBlobRequest gives the cosign executable, blob path, sigstore bundle path, and signer options for
+// VerifyBlob.
+type VerifyBlobRequest struct {
+	Cosign  string
+	Blob    string
+	Bundle  string
+	Options VerifyOptions
 }
 
-// VerifyBlobAttestation runs `cosign verify-blob-attestation --bundle <bundle> --type <predicateType>
+// VerifyBlob runs `cosign verify-blob` for the file req.Blob and its sigstore bundle req.Bundle. It gives nil
+// when cosign accepts the signature, a CO-WRK-010 error for invalid signer options, and a *VerifyError otherwise.
+func VerifyBlob(ctx context.Context, req *VerifyBlobRequest) error {
+	if err := req.Options.validate(); err != nil {
+		return err
+	}
+
+	args := append([]string{"verify-blob", flagBundle + "=" + req.Bundle}, req.Options.signerArgs()...)
+	args = append(args, "--", req.Blob)
+
+	return (&verifyCall{cosign: req.Cosign, bundle: req.Bundle, args: args}).run(ctx)
+}
+
+// VerifyAttestationRequest gives the cosign executable, sigstore bundle path, expected predicate type, and
+// signer options for VerifyBlobAttestation.
+type VerifyAttestationRequest struct {
+	Cosign        string
+	Bundle        string
+	PredicateType string
+	Options       VerifyOptions
+}
+
+// VerifyBlobAttestation runs `cosign verify-blob-attestation --bundle=<bundle> --type=<predicateType>
 // --check-claims=false` for the sigstore bundle of an in-toto attestation. It gives nil when cosign accepts the
-// signature and the predicate type, and a *VerifyError otherwise.
+// signature and the predicate type, a CO-WRK-010 error for invalid signer options, and a *VerifyError otherwise.
 //
 // cosign checks the signature, the signer, and the predicate type only. It does not compare the subject digest:
 // the caller compares it (design D5), because the subject of an attestation is often an image digest or a commit,
 // not a file that cosign could hash.
-func VerifyBlobAttestation(ctx context.Context, cosign, bundle, predicateType string, opts VerifyOptions) error {
-	if _, err := os.Stat(bundle); err != nil {
-		return &VerifyError{Kind: KindMissingBundle, Detail: "signature file " + bundle + " not found"}
+func VerifyBlobAttestation(ctx context.Context, req *VerifyAttestationRequest) error {
+	if err := req.Options.validate(); err != nil {
+		return err
 	}
 
-	args := append([]string{"verify-blob-attestation", flagBundle, bundle, "--type", predicateType, "--check-claims=false"}, signerArgs(opts)...)
+	args := append([]string{
+		"verify-blob-attestation",
+		flagBundle + "=" + req.Bundle,
+		"--type=" + req.PredicateType,
+		"--check-claims=false",
+	}, req.Options.signerArgs()...)
 
-	return runVerify(ctx, cosign, args)
+	return (&verifyCall{cosign: req.Cosign, bundle: req.Bundle, args: args}).run(ctx)
 }
 
 // signerArgs are the flags that say who must have signed and which trusted root to use.
-func signerArgs(opts VerifyOptions) []string {
-	args := make([]string, 0, 8)
+func (o VerifyOptions) signerArgs() []string {
+	args := make([]string, 0, 3)
 
-	if opts.Key != "" {
-		args = append(args, "--key", opts.Key)
+	if o.Key != "" {
+		args = append(args, "--key="+o.Key)
 	}
 
-	if opts.Identity != "" {
-		args = append(args, "--certificate-identity", opts.Identity)
+	if o.Identity != "" {
+		args = append(args, "--certificate-identity="+o.Identity)
 	}
 
-	if opts.Issuer != "" {
-		args = append(args, "--certificate-oidc-issuer", opts.Issuer)
+	if o.Issuer != "" {
+		args = append(args, "--certificate-oidc-issuer="+o.Issuer)
 	}
 
-	if opts.TrustedRoot != "" {
-		args = append(args, "--trusted-root", opts.TrustedRoot)
+	if o.TrustedRoot != "" {
+		args = append(args, "--trusted-root="+o.TrustedRoot)
 	}
 
 	return args
 }
 
-// runVerify starts cosign with a verification command line and classifies the outcome.
-func runVerify(ctx context.Context, cosign string, args []string) error {
-	res, err := procexec.Run(ctx, cosign, args, procexec.Options{Timeout: Timeout})
+// verifyCall holds the executable, bundle path, and command-line arguments of one cosign verification run.
+type verifyCall struct {
+	cosign string
+	bundle string
+	args   []string
+}
+
+// run starts cosign with a verification command line and classifies the outcome.
+func (c *verifyCall) run(ctx context.Context) error {
+	if _, err := os.Stat(c.bundle); err != nil {
+		return &VerifyError{Kind: KindMissingBundle, Detail: "signature file " + c.bundle + " not found"}
+	}
+
+	res, err := procexec.Run(ctx, c.cosign, c.args, procexec.Options{Timeout: Timeout})
 
 	switch {
 	case err != nil:
@@ -204,13 +261,4 @@ func runVerify(ctx context.Context, cosign string, args []string) error {
 	}
 
 	return nil
-}
-
-func lastChars(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if len(s) > n {
-		return s[len(s)-n:]
-	}
-
-	return s
 }

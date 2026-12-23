@@ -33,8 +33,43 @@ func (l *loader) collectNode(decl obj, pointer string) {
 		Owner:       asStr(ext["owner"]),
 		C4Level:     C4Level(asStr(ext["c4-level"])),
 		Trust:       l.trustOf(ext["trust"], pointer+"/concordia/trust"),
+		Provenance:  elementProvenance(ext, decl),
 	})
 	l.collectControls(decl["controls"], ControlScope{Level: ScopeNode, ID: uniqueID}, pointer+"/controls")
+}
+
+func elementProvenance(ext, decl obj) *IntentProvenance {
+	if prov := provenanceOf(ext["provenance"]); prov != nil {
+		return prov
+	}
+
+	if meta, ok := asObj(decl["metadata"]); ok {
+		if prov := provenanceOf(meta["provenance"]); prov != nil {
+			return prov
+		}
+
+		return provenanceOf(meta["concordia.provenance"])
+	}
+
+	return nil
+}
+
+func provenanceOf(raw any) *IntentProvenance {
+	objMap, ok := asObj(raw)
+	if !ok {
+		return nil
+	}
+
+	origin := asStr(objMap["origin"])
+	if origin != OriginAgentInferred && origin != OriginHumanRatified {
+		return nil
+	}
+
+	return &IntentProvenance{
+		Origin:         origin,
+		RatifiedBy:     asStr(objMap["ratifiedBy"]),
+		AttestationRef: asStr(objMap["attestationRef"]),
+	}
 }
 
 // nodeExtension gives the `concordia` extension of a node declaration. It is

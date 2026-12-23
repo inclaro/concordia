@@ -187,7 +187,9 @@ func plcHelper(t *testing.T, d *deployment) (deploy.PlacementSet, *intent.Archit
 
 	set := binding.Resolve(bindings.Bindings, observed, nil, binding.WithClusterOf(func(env string) string { return clusters[env] }))
 
-	return deploy.Placements(evidence, &set, bindings.Bindings, environments, loaded.Model), loaded.Model
+	return deploy.Placements(&deploy.PlacementsInput{
+		Evidence: evidence, BindingSet: &set, Model: loaded.Model, Bindings: bindings.Bindings, Environments: environments,
+	}), loaded.Model
 }
 
 // plcDeclaredContainers gives the containers of the `deployed-in` relationships of each deployed node.

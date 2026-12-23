@@ -55,10 +55,18 @@ func TestLabelSelectorMatches(t *testing.T) {
 func TestDigestOfIsStable(t *testing.T) {
 	t.Parallel()
 
-	a := evaluate.DigestOf(map[string]int{"b": 1, "a": 2})
-	b := evaluate.DigestOf(map[string]int{"a": 2, "b": 1})
+	first := evaluate.DigestOf(map[string]int{"b": 1, "a": 2})
+	second := evaluate.DigestOf(map[string]int{"a": 2, "b": 1})
 
-	if a != b || !strings.HasPrefix(a, "sha256:") || len(a) != len("sha256:")+64 {
-		t.Fatalf("digests = %q, %q", a, b)
+	if first != second {
+		t.Fatalf("digests = %q, %q", first, second)
 	}
+
+	if !isSHA256Digest(first) {
+		t.Fatalf("digests = %q, %q", first, second)
+	}
+}
+
+func isSHA256Digest(value string) bool {
+	return strings.HasPrefix(value, "sha256:") && len(value) == len("sha256:")+64
 }

@@ -4,7 +4,7 @@ Concordia compares what the architecture says should be true with what the code,
 
 ## Intent and observation
 
-**Intent** is your architecture model, written in CALM 1.2 or 1.3. It lists nodes, the relationships between them, and controls. A policy pack adds rules about those nodes, such as "billing must not import from fulfillment internals".
+**Intent** is your architecture model, written in CALM 1.2, 1.3, or 1.4. It lists nodes, the relationships between them, and controls. A policy pack adds rules about those nodes, such as "billing must not import from fulfillment internals".
 
 **Observation** is a graph of your code. Concordia asks Codebase Memory (CBM) to index the repository, then reads the edges of that graph: which file imports which, which function calls which. The same graph holds infrastructure facts that the provider parses from committed manifests, such as which workload uses which image.
 

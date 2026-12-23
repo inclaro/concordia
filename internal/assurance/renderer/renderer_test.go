@@ -53,6 +53,17 @@ func envOf(values map[string]string) func(string) string {
 	return func(key string) string { return values[key] }
 }
 
+func mustProbe(t *testing.T, tool string, getenv func(string) string) renderer.Found {
+	t.Helper()
+
+	found, err := renderer.Probe(context.Background(), tool, getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return found
+}
+
 func TestProbeGivesVersionAndDigestOfTheExecutable(t *testing.T) {
 	t.Parallel()
 
@@ -69,18 +80,14 @@ func TestProbeGivesVersionAndDigestOfTheExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	found, err := renderer.Probe(context.Background(), workspace.RenderToolHelm, getenv)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	found := mustProbe(t, workspace.RenderToolHelm, getenv)
 	if want := (workspace.RendererPin{Tool: "helm", Version: "v4.3.1", SHA256: sum}); found.Pin != want || found.Path != helm {
 		t.Errorf("found %+v, want %+v at %s", found, want, helm)
 	}
 
-	found, err = renderer.Probe(context.Background(), workspace.RenderToolKustomize, getenv)
-	if err != nil || found.Pin.Version != "v5.8.3" || found.Pin.Tool != "kustomize" {
-		t.Errorf("found %+v err %v", found, err)
+	found = mustProbe(t, workspace.RenderToolKustomize, getenv)
+	if found.Pin.Version != "v5.8.3" || found.Pin.Tool != "kustomize" {
+		t.Errorf("found %+v", found)
 	}
 }
 
@@ -109,7 +116,11 @@ func TestProbeFailuresAreToolchainErrors(t *testing.T) {
 			_, err := renderer.Probe(context.Background(), tc.tool, envOf(tc.env))
 
 			var de *diag.Error
-			if !errors.As(err, &de) || de.Diagnostic.Code != diag.PRV003 || de.ExitCode != diag.Toolchain {
+			if !errors.As(err, &de) {
+				t.Fatalf("want CO-PRV-003 exit 5, got %v", err)
+			}
+
+			if de.Diagnostic.Code != diag.PRV003 || de.ExitCode != diag.Toolchain {
 				t.Fatalf("want CO-PRV-003 exit 5, got %v", err)
 			}
 		})

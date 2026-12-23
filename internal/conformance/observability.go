@@ -12,60 +12,66 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
-// Observability holds the counters of one run (PRD §15). They are plain integers with fixed names: they contain
-// no text, path, name, or value from the repository. The run manifest has the same object.
-type Observability struct {
-	// IngestedFacts counts the facts that the provider returned: the evidence edges and the unsupported facts of all projects.
-	IngestedFacts int `json:"ingestedFacts"`
-	// NormalizedFacts counts the evidence edges with a canonical kind (not `ambiguous`, not `unsupported`).
-	NormalizedFacts int `json:"normalizedFacts"`
-	// UnresolvedFacts counts the facts that could not be fully identified: edges with an unbound endpoint or an
-	// endpoint that the graph query did not return, and edges whose resolution is `ambiguous` or `unresolved`.
-	UnresolvedFacts int `json:"unresolvedFacts"`
-	// UnsupportedFacts counts the native edges of types that Concordia does not map (kept as evidence of kind `unsupported`).
-	UnsupportedFacts int `json:"unsupportedFacts"`
-	// CoverageGaps counts the predicate coverage records of the run whose status is not `complete`.
-	CoverageGaps int `json:"coverageGaps"`
-	// Conflicts counts the competing declarations of one resource identity, the observed entities that several
-	// non-exclusive bindings map to different CALM elements, and the evidence conflicts of obligation results.
-	Conflicts int `json:"conflicts"`
-	// CacheHits counts the remote resources that the run took from the resource cache.
-	CacheHits int `json:"cacheHits"`
-	// StageFailures counts the projects whose query failed and whose coverage is therefore `failed` (CO-OBS-018).
-	StageFailures int `json:"stageFailures"`
-}
-
 // observabilityOf gives the counters from the merged evidence and the coverage section of the run. conflicts and
 // cacheHits come from the stages that know them.
 func observabilityOf(evidence *observation.EvidenceQueryResult, coverage *RunCoverage, conflicts, cacheHits int) Observability {
-	obs := Observability{Conflicts: conflicts, CacheHits: cacheHits, StageFailures: len(coverage.ScopeFailures)}
+	unsupported := unmappedEdgeCount(evidence.UnmappedNativeEdges)
+	normalized, unresolved := countEdgeObservability(evidence.Edges)
 
-	for _, count := range evidence.UnmappedNativeEdges {
-		obs.UnsupportedFacts += count
+	return Observability{
+		Conflicts:        conflicts,
+		CacheHits:        cacheHits,
+		StageFailures:    len(coverage.ScopeFailures),
+		UnsupportedFacts: unsupported,
+		// The facts of an unmapped native kind are kept in Unsupported; the counts say how many native edges there were.
+		IngestedFacts:   len(evidence.Edges) + max(len(evidence.Unsupported), unsupported),
+		NormalizedFacts: normalized,
+		UnresolvedFacts: unresolved + coverage.Skipped.Unbound + coverage.Skipped.EndpointMissing,
+		CoverageGaps:    coverageGapCount(coverage.Predicates),
+	}
+}
+
+func unmappedEdgeCount(counts map[string]int) int {
+	total := 0
+	for _, count := range counts {
+		total += count
 	}
 
-	// The facts of an unmapped native kind are kept in Unsupported; the counts say how many native edges there were.
-	obs.IngestedFacts = len(evidence.Edges) + max(len(evidence.Unsupported), obs.UnsupportedFacts)
+	return total
+}
 
-	for _, edge := range evidence.Edges {
-		if edge.Kind != observation.KindAmbiguous && edge.Kind != observation.KindUnsupported {
-			obs.NormalizedFacts++
+func countEdgeObservability(edges []*observation.EvidenceEdge) (normalized, unresolved int) {
+	for _, edge := range edges {
+		if isNormalizedEdgeKind(edge.Kind) {
+			normalized++
 		}
 
-		if edge.Resolution == observation.ResolutionAmbiguous || edge.Resolution == observation.ResolutionUnresolved {
-			obs.UnresolvedFacts++
-		}
-	}
-
-	obs.UnresolvedFacts += coverage.Skipped.Unbound + coverage.Skipped.EndpointMissing
-
-	for i := range coverage.Predicates {
-		if coverage.Predicates[i].Status != observation.CoverageComplete {
-			obs.CoverageGaps++
+		if isUnresolvedEdge(edge.Resolution) {
+			unresolved++
 		}
 	}
 
-	return obs
+	return normalized, unresolved
+}
+
+func isNormalizedEdgeKind(kind observation.CanonicalEdgeKind) bool {
+	return kind != observation.KindAmbiguous && kind != observation.KindUnsupported
+}
+
+func isUnresolvedEdge(res observation.Resolution) bool {
+	return res == observation.ResolutionAmbiguous || res == observation.ResolutionUnresolved
+}
+
+func coverageGapCount(predicates []observation.PredicateCoverage) int {
+	gaps := 0
+
+	for i := range predicates {
+		if predicates[i].Status != observation.CoverageComplete {
+			gaps++
+		}
+	}
+
+	return gaps
 }
 
 // identityConflicts gives the groups of competing declarations of one resource identity (observation.Conflicts).
@@ -117,12 +123,28 @@ func occurrenceConflicts(rules []RuleResult) int {
 	conflicts := 0
 
 	for i := range rules {
-		for j := range rules[i].Obligations {
-			for k := range rules[i].Obligations[j].Occurrences {
-				if rules[i].Obligations[j].Occurrences[k].Class == OccurrenceConflict {
-					conflicts++
-				}
-			}
+		conflicts += obligationConflicts(rules[i].Obligations)
+	}
+
+	return conflicts
+}
+
+func obligationConflicts(obligations []ObligationResult) int {
+	conflicts := 0
+
+	for i := range obligations {
+		conflicts += countOccurrenceConflicts(obligations[i].Occurrences)
+	}
+
+	return conflicts
+}
+
+func countOccurrenceConflicts(occurrences []OccurrenceResult) int {
+	conflicts := 0
+
+	for i := range occurrences {
+		if occurrences[i].Class == OccurrenceConflict {
+			conflicts++
 		}
 	}
 

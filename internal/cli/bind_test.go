@@ -314,10 +314,10 @@ func deploySetup(t *testing.T, files map[string]string) (string, cli.Deps) {
 
 	testutil.WriteTree(t, dir, tree)
 
-	prod := testutil.ResourceNode("10", "k8s/prod/billing.yaml", "apps", "Deployment", "payments", "billing-api")
-	staging := testutil.ResourceNode("11", "k8s/staging/billing.yaml", "apps", "Deployment", "payments", "billing-api")
-	namespace := testutil.ResourceNode("12", "k8s/prod/namespace.yaml", "core", "Namespace", testutil.ClusterScoped, "billing")
-	unrelated := testutil.ResourceNode("13", "k8s/prod/other.yaml", "apps", "Deployment", "payments", "ledger")
+	prod := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "10", Path: "k8s/prod/billing.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "billing-api"})
+	staging := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "11", Path: "k8s/staging/billing.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "billing-api"})
+	namespace := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "12", Path: "k8s/prod/namespace.yaml", Group: "core", Kind: "Namespace", Namespace: testutil.ClusterScoped, Name: "billing"})
+	unrelated := testutil.ResourceNode(&testutil.ResourceNodeSpec{ID: "13", Path: "k8s/prod/other.yaml", Group: "apps", Kind: "Deployment", Namespace: "payments", Name: "ledger"})
 	image := testutil.ImageNode("14", "registry.example.com/shop/billing")
 
 	nodes := make([]testutil.FakeNode, 0, 5+len(bindFiles))
@@ -329,9 +329,9 @@ func deploySetup(t *testing.T, files map[string]string) (string, cli.Deps) {
 
 	edges := make([]testutil.FakeEdge, 0, 3)
 	edges = append(edges,
-		testutil.InfraEdge(&prod, &image, "USES_IMAGE", testutil.Discriminators{}, map[string]string{"container": "api", "image": "registry.example.com/shop/billing:1.0"}),
-		testutil.InfraEdge(&staging, &image, "USES_IMAGE", testutil.Discriminators{}, map[string]string{"container": "api", "image": "registry.example.com/shop/billing:1.0"}),
-		testutil.InfraEdge(&prod, &namespace, "CONFIGURES", testutil.Discriminators{Via: "k8s"}, nil),
+		testutil.InfraEdge(&testutil.InfraEdgeSpec{From: &prod, To: &image, Type: "USAGE", Discriminators: testutil.Discriminators{Ref: "image"}, Extra: map[string]string{"container": "api", "image": "registry.example.com/shop/billing:1.0"}}),
+		testutil.InfraEdge(&testutil.InfraEdgeSpec{From: &staging, To: &image, Type: "USAGE", Discriminators: testutil.Discriminators{Ref: "image"}, Extra: map[string]string{"container": "api", "image": "registry.example.com/shop/billing:1.0"}}),
+		testutil.InfraEdge(&testutil.InfraEdgeSpec{From: &prod, To: &namespace, Type: "CONFIGURES", Discriminators: testutil.Discriminators{Via: "k8s"}}),
 	)
 
 	client := observation.NewFakeClient(testutil.NewFakeGraph("demo", nodes, edges).Handler, "")
@@ -400,4 +400,97 @@ bindings:
 	if res.Code != 0 {
 		t.Fatalf("validate: exit code = %d, stderr = %q", res.Code, res.Stderr)
 	}
+}
+
+func TestBindValidateResolvesRequiredDeployedWorkloadBinding(t *testing.T) {
+	t.Parallel()
+
+	active := `
+apiVersion: concordia.io/v1alpha1
+kind: BindingSet
+bindings:
+  - id: w1
+    architectureRef: calm:node:billing-service
+    required: true
+    match: {any: [{kind: workload, environment: production, apiGroup: apps, resourceKind: Deployment, namespace: payments, name: billing-api}]}
+`
+
+	dir, deps := deploySetup(t, map[string]string{"bindings/workload.yaml": active})
+
+	res := runWith(t, &runConfig{Dir: dir, Deps: deps}, "bind", "validate")
+	if res.Code != 0 {
+		t.Fatalf("validate required deployed workload: exit code = %d, stderr = %q", res.Code, res.Stderr)
+	}
+}
+
+func TestBindValidateForwardsArchitectureAndErrorsOnAssuranceFailure(t *testing.T) {
+	t.Parallel()
+
+	t.Run("forwards architecture with valid rendering input", func(t *testing.T) {
+		t.Parallel()
+
+		ws := `
+apiVersion: concordia.io/v1alpha1
+kind: Workspace
+metadata: {name: demo}
+architecture: {source: architecture/missing.calm.json}
+environments:
+  - id: staging
+    sources: ["deploy/**"]
+observation:
+  projects:
+    - {name: demo, root: ., include: ["services/**"], exclude: []}
+assurance:
+  rendering:
+    sources:
+      - {environment: staging, tool: plain, path: deploy/plain}
+`
+		dir, deps := bindSetup(t, map[string]string{
+			"concordia.yaml":           ws,
+			"architecture/alt.json":    bindArch(t, nil),
+			"bindings/bindings.yaml":   bindingsYAML(`{sourceRoot: "services/billing/**"}`),
+			"deploy/plain/service.yml": "apiVersion: v1\nkind: Service\nmetadata:\n  name: billing\n",
+		})
+
+		res := runWith(t, &runConfig{Dir: dir, Deps: deps}, "bind", "validate", "--architecture", "architecture/alt.json")
+		if res.Code != 0 {
+			t.Fatalf("expected exit 0 with --architecture alt and valid rendering input; got code=%d stdout=%q stderr=%q", res.Code, res.Stdout, res.Stderr)
+		}
+	})
+
+	t.Run("errors on assurance failure rather than missing default architecture", func(t *testing.T) {
+		t.Parallel()
+
+		ws := `
+apiVersion: concordia.io/v1alpha1
+kind: Workspace
+metadata: {name: demo}
+architecture: {source: architecture/missing.calm.json}
+environments:
+  - id: staging
+    sources: ["deploy/**"]
+observation:
+  projects:
+    - {name: demo, root: ., include: ["services/**"], exclude: []}
+assurance:
+  rendering:
+    sources:
+      - {environment: staging, tool: kustomize, path: deploy/overlay}
+`
+		dir, deps := bindSetup(t, map[string]string{
+			"concordia.yaml":                    ws,
+			"architecture/alt.json":             bindArch(t, nil),
+			"bindings/bindings.yaml":            bindingsYAML(`{sourceRoot: "services/billing/**"}`),
+			"deploy/overlay/kustomization.yaml": "resources: []\n",
+		})
+
+		res := runWith(t, &runConfig{Dir: dir, Deps: deps, Env: map[string]string{"KUSTOMIZE": "/nonexistent/kustomize"}}, "bind", "validate", "--architecture", "architecture/alt.json")
+		if res.Code == 0 || !strings.Contains(res.Stderr, "CO-PRV-003") {
+			t.Fatalf("expected non-zero exit with CO-PRV-003 when assurance load fails; got code=%d stdout=%q stderr=%q", res.Code, res.Stdout, res.Stderr)
+		}
+
+		if strings.Contains(res.Stderr, "missing.calm.json") {
+			t.Fatalf("expected rendering failure rather than default missing architecture error, stderr=%q", res.Stderr)
+		}
+	})
 }

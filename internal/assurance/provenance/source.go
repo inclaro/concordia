@@ -108,7 +108,11 @@ func gitLocation(text string) (string, bool) {
 
 	// The scp form: `git@host:owner/repo`.
 	user, path, found := strings.Cut(text, ":")
-	if !found || !strings.Contains(user, "@") || strings.Contains(user, "/") {
+	if !found {
+		return "", false
+	}
+
+	if !strings.Contains(user, "@") || strings.Contains(user, "/") {
 		return "", false
 	}
 

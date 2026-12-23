@@ -32,7 +32,7 @@ var (
 	// fileNamePattern limits an archive or binary name to one path element.
 	fileNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	versionPattern  = regexp.MustCompile(`^v\d[A-Za-z0-9._-]*$`)
-	repoPattern     = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+	repoPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
 )
 
 // Asset is the pinned release archive of one platform and the binary inside it.
@@ -178,18 +178,37 @@ func parseAsset(fields []string) (Asset, error) {
 		BinarySHA256:  digest.Prefix + fields[4],
 	}
 
-	switch {
-	case !platformPattern.MatchString(asset.Platform):
-		return Asset{}, fmt.Errorf("'%s' is not a platform (<goos>-<goarch>)", asset.Platform)
-	case !fileNamePattern.MatchString(asset.Archive):
-		return Asset{}, fmt.Errorf("platform %s: archive name '%s' is not valid", asset.Platform, asset.Archive)
-	case !fileNamePattern.MatchString(asset.Binary):
-		return Asset{}, fmt.Errorf("platform %s: binary name '%s' is not valid", asset.Platform, asset.Binary)
-	case !hexPattern.MatchString(fields[2]) || !hexPattern.MatchString(fields[4]):
-		return Asset{}, fmt.Errorf("platform %s: a digest is not %d lower-case hex digits", asset.Platform, hexLength)
-	case !strings.HasSuffix(asset.Archive, ".tar.gz") && !strings.HasSuffix(asset.Archive, ".zip"):
-		return Asset{}, fmt.Errorf("platform %s: archive '%s' is not a .tar.gz or .zip file", asset.Platform, asset.Archive)
+	if err := asset.validate(); err != nil {
+		return Asset{}, err
 	}
 
 	return asset, nil
+}
+
+func (a *Asset) validate() error {
+	switch {
+	case !platformPattern.MatchString(a.Platform):
+		return fmt.Errorf("'%s' is not a platform (<goos>-<goarch>)", a.Platform)
+	case !fileNamePattern.MatchString(a.Archive):
+		return fmt.Errorf("platform %s: archive name '%s' is not valid", a.Platform, a.Archive)
+	case !fileNamePattern.MatchString(a.Binary):
+		return fmt.Errorf("platform %s: binary name '%s' is not valid", a.Platform, a.Binary)
+	case !a.hasValidDigests():
+		return fmt.Errorf("platform %s: a digest is not %d lower-case hex digits", a.Platform, hexLength)
+	case !a.hasSupportedArchive():
+		return fmt.Errorf("platform %s: archive '%s' is not a .tar.gz or .zip file", a.Platform, a.Archive)
+	}
+
+	return nil
+}
+
+func (a *Asset) hasValidDigests() bool {
+	archiveHex := strings.TrimPrefix(a.ArchiveSHA256, digest.Prefix)
+	binaryHex := strings.TrimPrefix(a.BinarySHA256, digest.Prefix)
+
+	return hexPattern.MatchString(archiveHex) && hexPattern.MatchString(binaryHex)
+}
+
+func (a *Asset) hasSupportedArchive() bool {
+	return strings.HasSuffix(a.Archive, ".tar.gz") || strings.HasSuffix(a.Archive, ".zip")
 }

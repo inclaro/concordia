@@ -14,12 +14,34 @@ func effectiveAccessRule(dimension, expect, extra string) string {
 		"\n        from: {calmNodes: [billing]}\n        to: {calmNodes: [db]}\n        expect: " + expect + "\n" + extra)
 }
 
+type effectiveAccessCase struct {
+	name, dimension, expect string
+}
+
+func assertEffectiveAccessPlan(t *testing.T, plan *policy.RulePlan, want effectiveAccessCase) {
+	t.Helper()
+
+	assertAdvisoryFamily(t, plan, policy.FamilyEffectiveAccess)
+	assertNoEdgeFindings(t, plan)
+
+	got := plan.Predicate.EffectiveAccess
+	if got.Dimension != want.dimension || got.Expect != want.expect {
+		t.Errorf("effective access = %+v", got)
+	}
+
+	if len(got.Ports) != 0 {
+		t.Errorf("effective access ports = %v, want empty", got.Ports)
+	}
+
+	if !slices.Equal(plan.Subjects, []string{"billing"}) || !slices.Equal(plan.Targets, []string{"db"}) {
+		t.Errorf("subjects %v targets %v", plan.Subjects, plan.Targets)
+	}
+}
+
 func TestCompilesEffectiveAccess(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name, dimension, expect string
-	}{
+	for _, tc := range []effectiveAccessCase{
 		{"network denied", "network", "denied"},
 		{"network allowed", "network", "allowed"},
 		{"authorization not granted", "authorization", "not-granted"},
@@ -31,22 +53,8 @@ func TestCompilesEffectiveAccess(t *testing.T) {
 			res := compileOne(t, pack(effectiveAccessRule(tc.dimension, tc.expect, "")))
 			wantCodes(t, &res)
 
-			p := res.Plans[0]
-			if p.Predicate.Family != policy.FamilyEffectiveAccess || p.Predicate.Maturity != policy.MaturityAdvisory {
-				t.Fatalf("predicate = %+v", p.Predicate)
-			}
-
-			if got := p.Predicate.EffectiveAccess; got.Dimension != tc.dimension || got.Expect != tc.expect || len(got.Ports) != 0 {
-				t.Errorf("effective access = %+v", got)
-			}
-
-			if !slices.Equal(p.Subjects, []string{"billing"}) || !slices.Equal(p.Targets, []string{"db"}) {
-				t.Errorf("subjects %v targets %v", p.Subjects, p.Targets)
-			}
-
-			if p.Predicate.Family.EdgeFindings() {
-				t.Error("an effective-access rule must not be reducible to changed code")
-			}
+			plan := requireSinglePlan(t, &res)
+			assertEffectiveAccessPlan(t, &plan, tc)
 		})
 	}
 }
@@ -104,6 +112,21 @@ func checkControl(checkIDs ...string) intent.ControlAttachment {
 	}
 }
 
+func assertCheckResultPlan(t *testing.T, plan *policy.RulePlan) {
+	t.Helper()
+
+	assertAdvisoryFamily(t, plan, policy.FamilyCheckResult)
+	assertNoEdgeFindings(t, plan)
+
+	if got := plan.Predicate.CheckResult; got.Check != "unit-tests" || got.Environment != "production" {
+		t.Errorf("check result = %+v", got)
+	}
+
+	if !slices.Equal(plan.Subjects, []string{"billing"}) || len(plan.Targets) != 0 {
+		t.Errorf("subjects %v targets %v", plan.Subjects, plan.Targets)
+	}
+}
+
 func TestCompilesCheckResult(t *testing.T) {
 	t.Parallel()
 
@@ -124,22 +147,8 @@ func TestCompilesCheckResult(t *testing.T) {
 			res := compile(t, []policy.PolicyFile{pack(rule(body))}, tc.m, tc.o)
 			wantCodes(t, &res)
 
-			p := res.Plans[0]
-			if p.Predicate.Family != policy.FamilyCheckResult || p.Predicate.Maturity != policy.MaturityAdvisory {
-				t.Fatalf("predicate = %+v", p.Predicate)
-			}
-
-			if got := p.Predicate.CheckResult; got.Check != "unit-tests" || got.Environment != "production" {
-				t.Errorf("check result = %+v", got)
-			}
-
-			if !slices.Equal(p.Subjects, []string{"billing"}) || len(p.Targets) != 0 {
-				t.Errorf("subjects %v targets %v", p.Subjects, p.Targets)
-			}
-
-			if p.Predicate.Family.EdgeFindings() {
-				t.Error("a check-result rule must not be reducible to changed code")
-			}
+			plan := requireSinglePlan(t, &res)
+			assertCheckResultPlan(t, &plan)
 		})
 	}
 }

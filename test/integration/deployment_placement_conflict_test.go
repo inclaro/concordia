@@ -30,8 +30,8 @@ func plcAgreementSpec(t *testing.T, agreement string) *deploymentSpec {
 	t.Helper()
 
 	bindings := plcBindings(
-		plcAgreement(workloadBinding("bind-api-staging", "api-service", "staging", "api", "payments-staging"), agreement),
-		plcAgreement(workloadBinding("bind-worker-staging", "api-service", "staging", "worker", "payments"), agreement),
+		plcAgreement(workloadBinding(&workloadBindingSpec{id: "bind-api-staging", node: "api-service", env: "staging", name: "api", namespace: "payments-staging"}), agreement),
+		plcAgreement(workloadBinding(&workloadBindingSpec{id: "bind-worker-staging", node: "api-service", env: "staging", name: "worker", namespace: "payments"}), agreement),
 		plcNamespace("bind-ns-api", "prod-cluster", "staging", "payments-staging"),
 		plcNamespace("bind-ns-worker", "dev-cluster", "staging", "payments"),
 	)
@@ -103,8 +103,8 @@ func plcConflictAmbiguousWorkloadBinding(t *testing.T) {
 
 	// Deployment payments/api of production matches non-exclusive bindings of the same tier for two nodes.
 	bindings := plcBindings(
-		plcNonExclusive(workloadBinding("bind-api-workload", "api-service", "production", "api", "payments")),
-		plcNonExclusive(workloadBinding("bind-api-workload-twin", "worker-service", "production", "api", "payments")),
+		plcNonExclusive(workloadBinding(&workloadBindingSpec{id: "bind-api-workload", node: "api-service", env: "production", name: "api", namespace: "payments"})),
+		plcNonExclusive(workloadBinding(&workloadBindingSpec{id: "bind-api-workload-twin", node: "worker-service", env: "production", name: "api", namespace: "payments"})),
 		plcNamespace("bind-ns-prod", "prod-cluster", "production", "payments"),
 	)
 	d := deploymentRun(t, &deploymentSpec{bindings: bindings})
@@ -153,7 +153,7 @@ func plcConflictCompetingDeclarations(t *testing.T) {
 
 	// k8s/prod/reports.yaml and k8s/overrides/reports.yaml both declare Deployment payments/reports in production.
 	bindings := plcBindings(
-		workloadBinding("bind-reports-workload", "worker-service", "production", "reports", "payments"),
+		workloadBinding(&workloadBindingSpec{id: "bind-reports-workload", node: "worker-service", env: "production", name: "reports", namespace: "payments"}),
 		plcNamespace("bind-ns-prod", "prod-cluster", "production", "payments"),
 	)
 	d := deploymentRun(t, &deploymentSpec{bindings: bindings, environments: plcEnvironments("k8s/overrides/**")})

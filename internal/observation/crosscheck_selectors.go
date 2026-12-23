@@ -76,7 +76,7 @@ func networkPolicySites(doc *manifestDoc, spec *yaml.Node) []selectorSite {
 
 // appendPeerSites adds the pod and namespace selectors of one network policy peer.
 func appendPeerSites(sites []selectorSite, doc *manifestDoc, peer *yaml.Node) []selectorSite {
-	for _, key := range []string{"podSelector", "namespaceSelector"} {
+	for _, key := range []string{propPodSelector, "namespaceSelector"} {
 		if k, v := field(peer, key); v != nil {
 			sites = append(sites, selectorSite{node: v, line: doc.line(k)})
 		}
@@ -86,7 +86,7 @@ func appendPeerSites(sites []selectorSite, doc *manifestDoc, peer *yaml.Node) []
 }
 
 func (c *crossChecker) selectorGaps(doc *manifestDoc, env string, base *CoverageGap) {
-	nodes := c.provider.resources(doc.path, doc.kind, doc.name, env)
+	nodes := c.provider.resources(doc, env)
 	selected := c.provider.isSelected(nodes)
 
 	for _, site := range selectorSites(doc) {
@@ -113,7 +113,11 @@ func fillSelectorGap(gap *CoverageGap, doc *manifestDoc, site *selectorSite, unj
 		}
 	}
 
-	if !site.join || !unjoined || (doc.kind != kindService && !shape.labels) {
+	if !site.join || !unjoined {
+		return false
+	}
+
+	if !isJoinableSelector(doc, shape) {
 		return false
 	}
 
@@ -121,6 +125,10 @@ func fillSelectorGap(gap *CoverageGap, doc *manifestDoc, site *selectorSite, unj
 	gap.Detail = "selector not joined; causes not excluded: target in another directory, competing declaration, undeclared target"
 
 	return true
+}
+
+func isJoinableSelector(doc *manifestDoc, shape selectorShape) bool {
+	return doc.kind == kindService || shape.labels
 }
 
 // shapeLoss gives the loss of a selector by its shape alone, "" when the shape gives none.

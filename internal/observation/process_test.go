@@ -130,6 +130,8 @@ func TestProcessClient(t *testing.T) {
 		{checkSessionOnCall, "OnCall sees each call"},
 		{checkProcessClientVersion, "reads the version"},
 		{checkProcessClientUnreadableVersion, "a version that cannot be read gives CO-OBS-001"},
+		{checkProcessClientRejectsFailedPreferredProbe, "a failing version probe never adopts a preferred executable"},
+		{checkProcessClientConcurrentPreferredProbe, "concurrent Version calls serialize preferred executable probing"},
 	})
 }
 
@@ -359,6 +361,18 @@ func checkSessionRetries(t *testing.T) {
 	attrRequireEqual(t, "processes started", lines(t, fake.starts), 5)
 }
 
+func TestRPCErrorIsNotRetried(t *testing.T) {
+	calls := 0
+	fake := newFakeCBM(t, "server", observation.ProcessOptions{
+		Retries: 3,
+		OnCall:  func(string) { calls++ },
+	})
+	_, err := fake.call(t.Context(), "query_graph", "rpc-error")
+	de := diagOf(t, err, "CO-OBS-001", diag.AdapterFailure)
+	requireMessageContains(t, de, "invalid params")
+	attrRequireEqual(t, "calls", calls, 1)
+}
+
 func checkSessionTimeout(t *testing.T) {
 	t.Helper()
 
@@ -469,4 +483,61 @@ func checkProcessClientUnreadableVersion(t *testing.T) {
 
 	_, err := c.Version(t.Context())
 	wantDiag(t, err, "CO-OBS-001", diag.AdapterFailure)
+}
+
+func checkProcessClientRejectsFailedPreferredProbe(t *testing.T) {
+	t.Helper()
+
+	fallback := script(t, `echo "codebase-memory-mcp 0.12.2"`)
+	failing := script(t, `echo "codebase-memory-mcp 0.12.3"; exit 1`)
+
+	c := observation.NewProcessClient(observation.ProcessOptions{Executable: fallback})
+	c.SetPreferredExecutable(failing)
+
+	v, err := c.Version(t.Context())
+	if err != nil {
+		t.Fatalf("version: %v", err)
+	}
+
+	attrRequireEqual(t, "fallback version kept", v, "0.12.2")
+	attrRequireEqual(t, "fallback executable kept", c.Executable(), fallback)
+}
+
+func checkProcessClientConcurrentPreferredProbe(t *testing.T) {
+	t.Helper()
+
+	fallback := script(t, `echo "codebase-memory-mcp 0.12.2"`)
+	preferred := script(t, `sleep 0.05; echo "codebase-memory-mcp 0.12.3"`)
+
+	c := observation.NewProcessClient(observation.ProcessOptions{Executable: fallback})
+	c.SetPreferredExecutable(preferred)
+
+	const callers = 4
+
+	var wg sync.WaitGroup
+
+	versions := make([]string, callers)
+	errs := make([]error, callers)
+
+	for i := range callers {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			versions[i], errs[i] = c.Version(t.Context())
+		}()
+	}
+
+	wg.Wait()
+
+	for i := range callers {
+		if errs[i] != nil {
+			t.Fatalf("caller %d version err: %v", i, errs[i])
+		}
+
+		attrRequireEqual(t, "adopted version", versions[i], "0.12.3")
+	}
+
+	attrRequireEqual(t, "adopted executable", c.Executable(), preferred)
 }

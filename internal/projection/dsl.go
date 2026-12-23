@@ -170,7 +170,12 @@ func elementStatus(id string, run *RunView) string {
 			continue
 		}
 
-		if idx := slices.Index(verdictOrder, rule.Verdict); worst == -1 || idx < worst {
+		idx := slices.Index(verdictOrder, rule.Verdict)
+		if idx < 0 {
+			continue
+		}
+
+		if worst == -1 || idx < worst {
 			worst = idx
 		}
 	}
@@ -388,26 +393,33 @@ func (m *dslModel) writeModel(out *dslWriter, model *intent.ArchitectureModel, o
 	rels := append(m.declaredRelationships(model), m.observedOnly()...)
 
 	out.line(1, "model {")
-
-	for i := range m.els {
-		if m.els[i].Parent == "" {
-			m.emit(out, &m.els[i], 2)
-		}
-	}
-
+	m.writeRootElements(out)
 	m.deployments = m.writeDeployment(out, model, opts)
 
 	for i := range rels {
 		m.writeRelationship(out, &rels[i])
 	}
 
-	if opts.Dynamic != nil {
-		for _, pair := range m.evidenceRelationships(opts.Dynamic, rels) {
-			m.writeEvidenceRelationship(out, pair)
+	m.writeEvidenceRelationships(out, opts.Dynamic, rels)
+	out.line(1, "}")
+}
+
+func (m *dslModel) writeRootElements(out *dslWriter) {
+	for i := range m.els {
+		if m.els[i].Parent == "" {
+			m.emit(out, &m.els[i], 2)
 		}
 	}
+}
 
-	out.line(1, "}")
+func (m *dslModel) writeEvidenceRelationships(out *dslWriter, dynamic *DynamicPath, rels []rel) {
+	if dynamic == nil {
+		return
+	}
+
+	for _, pair := range m.evidenceRelationships(dynamic, rels) {
+		m.writeEvidenceRelationship(out, pair)
+	}
 }
 
 // ToStructurizrDSL makes the Structurizr DSL workspace. The output is

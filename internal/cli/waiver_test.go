@@ -192,16 +192,16 @@ func TestWaiverAddScopedRejectsInvalidInputWithEXC002(t *testing.T) {
 	}{
 		"finding with a scope flag":      {args: append(scopedAddArgs(), "--finding", waiverFP())},
 		"no finding and no scope":        {args: []string{"waiver", "add", "--rule", "R-1", "--owner", "o", "--reason", "r", "--expires", "2026-12-31"}},
-		"wildcard subject":               {args: replaceArg(scopedAddArgs(), "ASM-EDGE", "*")},
-		"wildcard environment":           {args: replaceArg(scopedAddArgs(), "production", "prod-*")},
-		"missing approver":               {args: removeArgs(scopedAddArgs(), "--approver", "alice@example.com@exception-board")},
-		"approver without authority":     {args: replaceArg(scopedAddArgs(), "alice@example.com@exception-board", "alice")},
-		"approver with empty authority":  {args: replaceArg(scopedAddArgs(), "alice@example.com@exception-board", "alice@")},
-		"missing rule":                   {args: removeArgs(scopedAddArgs(), "--rule", "REV-APR-001")},
+		"wildcard subject":               {args: replaceArg(argEdit{args: scopedAddArgs(), old: "ASM-EDGE", replacement: "*"})},
+		"wildcard environment":           {args: replaceArg(argEdit{args: scopedAddArgs(), old: "production", replacement: "prod-*"})},
+		"missing approver":               {args: removeArgs(argEdit{args: scopedAddArgs(), old: "--approver", replacement: "alice@example.com@exception-board"})},
+		"approver without authority":     {args: replaceArg(argEdit{args: scopedAddArgs(), old: "alice@example.com@exception-board", replacement: "alice"})},
+		"approver with empty authority":  {args: replaceArg(argEdit{args: scopedAddArgs(), old: "alice@example.com@exception-board", replacement: "alice@"})},
+		"missing rule":                   {args: removeArgs(argEdit{args: scopedAddArgs(), old: "--rule", replacement: "REV-APR-001"})},
 		"approver without a scope":       {args: []string{"waiver", "add", "--finding", waiverFP(), "--rule", "R-1", "--approver", "a@b", "--owner", "o", "--reason", "r", "--expires", "2026-12-31"}},
 		"evidence that does not exist":   {args: scopedAddArgs("--evidence", "docs/missing.md")},
 		"evidence outside the workspace": {args: scopedAddArgs("--evidence", "../outside.md")},
-		"expiry in the past":             {args: replaceArg(scopedAddArgs(), "2026-12-31", "2026-05-01")},
+		"expiry in the past":             {args: replaceArg(argEdit{args: scopedAddArgs(), old: "2026-12-31", replacement: "2026-05-01"})},
 		"duration above the maximum": {
 			args:      scopedAddArgs(),
 			workspace: waiverWorkspaceYAML + "exceptions: { maxExpiryDays: 30 }\n",
@@ -229,18 +229,24 @@ func TestWaiverAddScopedRejectsInvalidInputWithEXC002(t *testing.T) {
 	}
 }
 
-func replaceArg(args []string, old, replacement string) []string {
-	out := slices.Clone(args)
-	if i := slices.Index(out, old); i >= 0 {
-		out[i] = replacement
+type argEdit struct {
+	old         string
+	replacement string
+	args        []string
+}
+
+func replaceArg(edit argEdit) []string {
+	out := slices.Clone(edit.args)
+	if i := slices.Index(out, edit.old); i >= 0 {
+		out[i] = edit.replacement
 	}
 
 	return out
 }
 
-func removeArgs(args []string, flag, value string) []string {
-	out := slices.Clone(args)
-	if i := slices.Index(out, flag); i >= 0 && out[i+1] == value {
+func removeArgs(edit argEdit) []string {
+	out := slices.Clone(edit.args)
+	if i := slices.Index(out, edit.old); i >= 0 && out[i+1] == edit.replacement {
 		out = slices.Delete(out, i, i+2)
 	}
 
@@ -308,7 +314,11 @@ func TestWaiverValidateWarnsForAScopedWaiverWithoutAFinding(t *testing.T) {
 	res := runWith(t, cfg, "waiver", "validate")
 
 	hasWarning := strings.Count(res.Stderr, "CO-EXC-010") == 1 && strings.Contains(res.Stderr, "WV-1")
-	if res.Code != 0 || !hasWarning || strings.Contains(res.Stderr, "CO-EXC-003") {
+	if res.Code != 0 {
+		t.Errorf("exit code = %d, stderr = %q: WV-1 covers no finding, WV-2 covers one", res.Code, res.Stderr)
+	}
+
+	if !hasWarning || strings.Contains(res.Stderr, "CO-EXC-003") {
 		t.Errorf("exit code = %d, stderr = %q: WV-1 covers no finding, WV-2 covers one", res.Code, res.Stderr)
 	}
 }

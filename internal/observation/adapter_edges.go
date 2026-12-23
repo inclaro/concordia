@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/digest"
 	"github.com/inclaro/concordia/internal/logger"
@@ -22,15 +23,127 @@ func quotePath(p string) (string, error) {
 	return "'" + p + "'", nil
 }
 
+type (
+	pathPrefix string
+	prefixSet  []pathPrefix
+)
+
 // edgeFetch is the state of one FetchEdges call.
 type edgeFetch struct {
-	p           *CbmProvider
-	ref         *GraphSnapshotRef
-	nodes       map[string]ObservedNode
-	analyzer    AnalyzerDescriptor
-	digests     []string
-	edges       []*EvidenceEdge
-	unsupported []*EvidenceEdge
+	p            *CbmProvider
+	ref          *GraphSnapshotRef
+	nodes        map[string]ObservedNode
+	analyzer     AnalyzerDescriptor
+	digests      []string
+	edges        []*EvidenceEdge
+	unsupported  []*EvidenceEdge
+	pathPrefixes prefixSet
+	allFiles     []string
+	filesLoaded  bool
+	mappedOnly   bool
+}
+
+// scopedCodeEdgeTypes are the mapped code edge types that may be restricted by FetchOptions.PathPrefixes.
+// Infrastructure, deployment, ADR, diagram, test-candidate, and unmapped edge types are never scoped by path prefix.
+var scopedCodeEdgeTypes = map[string]bool{
+	"DEFINES":        true,
+	"DEFINES_METHOD": true,
+	"CALLS":          true,
+	"IMPORTS":        true,
+	"OVERRIDES":      true,
+	"INHERITS":       true,
+	"IMPLEMENTS":     true,
+}
+
+func isScopedCodeEdgeType(nativeKind string) bool {
+	return scopedCodeEdgeTypes[nativeKind]
+}
+
+// normalizePathPrefixes returns sorted, deduplicated, pairwise-disjoint slash-separated prefixes.
+func normalizePathPrefixes(prefixes []string) prefixSet {
+	cleaned := cleanPathPrefixes(prefixes)
+	if len(cleaned) == 0 {
+		return nil
+	}
+
+	slices.SortFunc(cleaned, func(a, b pathPrefix) int { return canonjson.CompareUTF16(string(a), string(b)) })
+
+	return dedupeDisjointPrefixes(cleaned)
+}
+
+func cleanPathPrefixes(prefixes []string) prefixSet {
+	cleaned := make(prefixSet, 0, len(prefixes))
+
+	for _, raw := range prefixes {
+		if p := cleanPathPrefix(raw); p != "" {
+			cleaned = append(cleaned, p)
+		}
+	}
+
+	return cleaned
+}
+
+func dedupeDisjointPrefixes(sorted prefixSet) prefixSet {
+	out := make(prefixSet, 0, len(sorted))
+	for _, p := range sorted {
+		if !out.covers(p) {
+			out = append(out, p)
+		}
+	}
+
+	return out
+}
+
+func cleanPathPrefix(raw string) pathPrefix {
+	p := strings.ReplaceAll(raw, `\`, "/")
+	for {
+		trimmed := strings.TrimLeft(p, "/")
+		trimmed = strings.TrimPrefix(trimmed, "./")
+
+		if trimmed == p {
+			return pathPrefix(p)
+		}
+
+		p = trimmed
+	}
+}
+
+func (s prefixSet) covers(candidate pathPrefix) bool {
+	for _, k := range s {
+		if k == candidate {
+			return true
+		}
+
+		if strings.HasSuffix(string(k), "/") && strings.HasPrefix(string(candidate), string(k)) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (s prefixSet) allQuotable() bool {
+	for _, p := range s {
+		if _, err := quotePath(string(p)); err != nil {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (p pathPrefix) filterFiles(files []string) []string {
+	text := string(p)
+
+	var out []string
+
+	for _, f := range files {
+		if strings.HasPrefix(f, text) {
+			out = append(out, f)
+		}
+	}
+
+	return out
 }
 
 // edgePart is the query of one native edge type from one node label.
@@ -319,14 +432,25 @@ func (f *edgeFetch) fetchLabel(ctx context.Context, part *edgePart) error {
 		return err
 	}
 
+	if f.shouldFetchPrefixed(part, total) {
+		return f.fetchPrefixed(ctx, part)
+	}
+
 	if total <= f.p.maxRows {
 		_, err = f.fetchPart(ctx, part, "", total)
 
 		return err
 	}
 
-	// More rows than one query can give: divide by path segments of the source file.
-	files, err := f.p.ListFiles(ctx, f.ref)
+	return f.fetchDivided(ctx, part, total)
+}
+
+func (f *edgeFetch) shouldFetchPrefixed(part *edgePart, total int) bool {
+	return len(f.pathPrefixes) > 0 && isScopedCodeEdgeType(part.nativeKind) && total >= f.p.prefixMinRows && f.pathPrefixes.allQuotable()
+}
+
+func (f *edgeFetch) fetchDivided(ctx context.Context, part *edgePart, total int) error {
+	files, err := f.listFiles(ctx)
 	if err != nil {
 		return err
 	}
@@ -339,6 +463,89 @@ func (f *edgeFetch) fetchLabel(ctx context.Context, part *edgePart) error {
 	if collected != total {
 		return diag.Fail(diag.OBS010, diag.Detail(fmt.Sprintf("%s from %s: parts give %d rows, count is %d",
 			part.nativeKind, part.nodeLabel, collected, total)))
+	}
+
+	return nil
+}
+
+func (f *edgeFetch) listFiles(ctx context.Context) ([]string, error) {
+	if f.filesLoaded {
+		return f.allFiles, nil
+	}
+
+	files, err := f.p.ListFiles(ctx, f.ref)
+	if err != nil {
+		return nil, err
+	}
+
+	f.allFiles = files
+	f.filesLoaded = true
+
+	return files, nil
+}
+
+func (f *edgeFetch) fetchPrefixed(ctx context.Context, part *edgePart) error {
+	for _, prefix := range f.pathPrefixes {
+		if err := f.collectPrefixed(ctx, part, prefix); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (f *edgeFetch) collectPrefixed(ctx context.Context, part *edgePart, prefix pathPrefix) error {
+	seg := pathSegment{path: string(prefix), dir: strings.HasSuffix(string(prefix), "/")}
+	if !seg.dir {
+		seg.files = []string{string(prefix)}
+	}
+
+	where, err := seg.whereClause()
+	if err != nil {
+		return err
+	}
+
+	count, err := f.countOf(ctx, part.match, where)
+	if err != nil || count == 0 {
+		return err
+	}
+
+	if count <= f.p.maxRows {
+		_, err = f.fetchPart(ctx, part, where, count)
+
+		return err
+	}
+
+	return f.dividePrefixed(ctx, &prefixedPart{part: part, prefix: prefix, where: where, count: count})
+}
+
+type prefixedPart struct {
+	part   *edgePart
+	prefix pathPrefix
+	where  string
+	count  int
+}
+
+func (f *edgeFetch) dividePrefixed(ctx context.Context, req *prefixedPart) error {
+	dirPath := string(req.prefix)
+	if !strings.HasSuffix(dirPath, "/") {
+		return diag.Fail(diag.OBS010, diag.Detail(fmt.Sprintf("%s from %s in %s: %d rows, more than %d in one file",
+			req.part.nativeKind, req.part.nodeLabel, dirPath, req.count, f.p.maxRows)))
+	}
+
+	files, err := f.listFiles(ctx)
+	if err != nil {
+		return err
+	}
+
+	collected, err := f.divide(ctx, req.part, pathScope{prefix: dirPath, files: req.prefix.filterFiles(files)})
+	if err != nil {
+		return err
+	}
+
+	if collected != req.count {
+		return diag.Fail(diag.OBS010, diag.Detail(fmt.Sprintf("%s from %s %s: parts give %d rows, count is %d",
+			req.part.nativeKind, req.part.nodeLabel, strings.TrimSpace(req.where), collected, req.count)))
 	}
 
 	return nil
@@ -470,7 +677,7 @@ func partsOf(schema *GraphSchema, edgeType *SchemaEdgeType) []*edgePart {
 	return parts
 }
 
-func newEdgeFetch(p *CbmProvider, ref *GraphSnapshotRef) *edgeFetch {
+func newEdgeFetch(p *CbmProvider, ref *GraphSnapshotRef, opts FetchOptions) *edgeFetch {
 	return &edgeFetch{
 		p:     p,
 		ref:   ref,
@@ -480,13 +687,9 @@ func newEdgeFetch(p *CbmProvider, ref *GraphSnapshotRef) *edgeFetch {
 			Version:       p.version,
 			AdapterSchema: AdapterSchema,
 		},
+		mappedOnly:   opts.MappedOnly,
+		pathPrefixes: normalizePathPrefixes(opts.PathPrefixes),
 	}
-}
-
-// isWantedEdgeType says whether a fetch of nativeKinds reads an edge type: a
-// type that the rule table does not know is always read (as unsupported facts).
-func isWantedEdgeType(edgeType *SchemaEdgeType, nativeKinds []string) bool {
-	return !IsMappedNative(edgeType.Type) || slices.Contains(nativeKinds, edgeType.Type)
 }
 
 // fetchEdgeTypes fetches the edges of the wanted native types of the schema.
@@ -496,15 +699,7 @@ func (f *edgeFetch) fetchEdgeTypes(ctx context.Context, nativeKinds []string) (m
 
 	for i := range f.ref.Schema.EdgeTypes {
 		edgeType := &f.ref.Schema.EdgeTypes[i]
-		if edgeType.Count <= 0 {
-			continue
-		}
-
-		if !IsMappedNative(edgeType.Type) {
-			unmapped[edgeType.Type] = int(edgeType.Count)
-		}
-
-		if !isWantedEdgeType(edgeType, nativeKinds) {
+		if !f.wantEdgeType(edgeType, nativeKinds, unmapped) {
 			continue
 		}
 
@@ -514,6 +709,24 @@ func (f *edgeFetch) fetchEdgeTypes(ctx context.Context, nativeKinds []string) (m
 	}
 
 	return unmapped, nil
+}
+
+func (f *edgeFetch) wantEdgeType(edgeType *SchemaEdgeType, nativeKinds []string, unmapped map[string]int) bool {
+	if edgeType.Count <= 0 {
+		return false
+	}
+
+	if IsMappedNative(edgeType.Type) {
+		return slices.Contains(nativeKinds, edgeType.Type)
+	}
+
+	if f.mappedOnly {
+		return false
+	}
+
+	unmapped[edgeType.Type] = int(edgeType.Count)
+
+	return true
 }
 
 // fetchEdgeType fetches the edges of one native type from each node label.
@@ -534,6 +747,10 @@ func (f *edgeFetch) fetchExtraNodes(ctx context.Context, nativeKinds []string) e
 		if err := f.fetchDecisionNodes(ctx); err != nil {
 			return err
 		}
+	}
+
+	if !slices.Contains(nativeKinds, nativeDiagramArrow) {
+		return f.fetchNodeProperties(ctx)
 	}
 
 	if err := f.fetchDiagramNodes(ctx); err != nil {
@@ -567,7 +784,12 @@ func (f *edgeFetch) result(unmapped map[string]int) EvidenceQueryResult {
 // checked against its `count(r)`. Node properties that Concordia keeps
 // verbatim (see nodePropertyColumns) come from one more query for each label.
 func (p *CbmProvider) FetchEdges(ctx context.Context, ref *GraphSnapshotRef, nativeKinds []string) (EvidenceQueryResult, error) {
-	fetch := newEdgeFetch(p, ref)
+	return p.FetchEdgesWithOptions(ctx, ref, nativeKinds, FetchOptions{})
+}
+
+// FetchEdgesWithOptions fetches and normalizes edges with optional narrowing (MappedOnly and/or PathPrefixes).
+func (p *CbmProvider) FetchEdgesWithOptions(ctx context.Context, ref *GraphSnapshotRef, nativeKinds []string, opts FetchOptions) (EvidenceQueryResult, error) {
+	fetch := newEdgeFetch(p, ref, opts)
 
 	unmapped, err := fetch.fetchEdgeTypes(ctx, nativeKinds)
 	if err != nil {

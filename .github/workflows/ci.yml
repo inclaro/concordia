@@ -2,13 +2,19 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - "release/**"
     tags: ['v*']
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && format('push-{0}', github.ref_name) || format('manual-{0}', github.run_id)) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
@@ -30,11 +36,15 @@ jobs:
       - name: Install git on Windows
         if: runner.os == 'Windows'
         shell: powershell
+        env:
+          # https://github.com/git-for-windows/git/releases/tag/v2.47.1.windows.1
+          MINGIT_SHA256: 50b04b55425b5c465d076cdb184f63a0cd0f86f6ec8bb4d5860114a713d2c29a
         run: |
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $env:RUNNER_TEMP 'mingit'
           $zip = Join-Path $env:RUNNER_TEMP 'mingit.zip'
           Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.1/MinGit-2.47.1-64-bit.zip' -OutFile $zip
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $env:MINGIT_SHA256) { throw 'MinGit checksum verification failed' }
           Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
           Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $dir 'cmd')
           # Long paths for checkout and every later git invocation.
@@ -48,6 +58,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up mise
         if: runner.os != 'Windows'
@@ -60,18 +71,24 @@ jobs:
       - name: Set up mise (Windows)
         if: runner.os == 'Windows'
         shell: powershell
+        env:
+          # https://github.com/jdx/mise/releases/download/v2026.10.17/SHASUMS256.txt
+          MISE_SHA256: 32bcfda5f72bf7cb189e18ba93c2798bffcb4a678fd004e3127780363f2d8c8c
         run: |
           $ErrorActionPreference = 'Stop'
           # mise.exe needs the Visual C++ runtime, which the runner image lacks (exit code 0xC0000135).
           if (-not (Test-Path 'C:\Windows\System32\vcruntime140.dll')) {
             $redist = Join-Path $env:RUNNER_TEMP 'vc_redist.x64.exe'
             Invoke-WebRequest -UseBasicParsing -Uri 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile $redist
+            $signature = Get-AuthenticodeSignature -LiteralPath $redist
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') { throw 'Visual C++ runtime signature verification failed' }
             $install = Start-Process -FilePath $redist -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
             if ($install.ExitCode -ne 0 -and $install.ExitCode -ne 3010) { throw "vc_redist failed with exit code $($install.ExitCode)" }
           }
           $dir = Join-Path $env:RUNNER_TEMP 'mise-bin'
           $zip = Join-Path $env:RUNNER_TEMP 'mise.zip'
           Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/jdx/mise/releases/download/v2026.10.17/mise-v2026.10.17-windows-x64.zip' -OutFile $zip
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $env:MISE_SHA256) { throw 'mise checksum verification failed' }
           Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
           Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $dir 'mise\bin')
           Add-Content -Path $env:GITHUB_ENV -Value 'MISE_YES=1'

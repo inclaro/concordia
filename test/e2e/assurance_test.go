@@ -47,7 +47,8 @@ func asrFullWorld(t *testing.T) *asrWorld {
 	w.withShop = true
 	w.evaluators = asrNetworkEnforced
 	w.rules = []string{
-		asrEffectiveRule("ACC-001", "shop-api", "denied"), asrEffectiveRule("ACC-002", "shop-web", "allowed", 8080),
+		asrEffectiveRule(asrEffectiveRuleSpec{id: "ACC-001", from: "shop-api", expect: "denied"}),
+		asrEffectiveRule(asrEffectiveRuleSpec{id: "ACC-002", from: "shop-web", expect: "allowed", ports: []int{8080}}),
 		asrCheckRule,
 	}
 	w.results = []asrCheckResult{{file: "unit.json"}}
@@ -171,20 +172,26 @@ func (r *asrRepo) bundleFiles() (dir string, paths []string) {
 	return dir, paths
 }
 
+// bundleStatementWant names the digest and optional subject expected for a statement persisted in a bundle.
+type bundleStatementWant struct {
+	digest  string
+	subject string
+}
+
 // requireStatementInBundle says that the statement with the digest is persisted in the bundle, with its subject.
-func requireStatementInBundle(t *testing.T, dir string, paths []string, digest, subject string) {
+func requireStatementInBundle(t *testing.T, dir string, paths []string, want bundleStatementWant) {
 	t.Helper()
 
 	persisted := bundleStatements(t, dir, paths)
 
-	subjects, ok := persisted[digest]
+	subjects, ok := persisted[want.digest]
 	if !ok {
-		t.Errorf("the bundle does not hold the statement %s: %v", digest, paths)
+		t.Errorf("the bundle does not hold the statement %s: %v", want.digest, paths)
 
 		return
 	}
 
-	if subject != "" && !slices.Contains(subjects, subject) {
-		t.Errorf("the statement %s has the subjects %v in the bundle, want %s", digest, subjects, subject)
+	if want.subject != "" && !slices.Contains(subjects, want.subject) {
+		t.Errorf("the statement %s has the subjects %v in the bundle, want %s", want.digest, subjects, want.subject)
 	}
 }

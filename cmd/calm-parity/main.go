@@ -51,9 +51,21 @@ func run(ctx context.Context, args []string) error {
 		return fmt.Errorf("parse flags: %w", err)
 	}
 
-	if opts.Upstream == "" || opts.Node == "" || opts.Cases == "" {
+	if !hasAllRecordFlags(&opts) {
 		return errors.New("record needs --upstream, --node, and --cases")
 	}
 
-	return parity.Record(ctx, &opts) //nolint:wrapcheck // the errors of Record name their cause.
+	return parity.Record(ctx, &opts)
+}
+
+func hasAllRecordFlags(opts *parity.RecordOptions) bool {
+	if opts.Upstream == "" {
+		return false
+	}
+
+	if opts.Node == "" {
+		return false
+	}
+
+	return opts.Cases != ""
 }

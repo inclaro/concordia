@@ -50,8 +50,8 @@ func plcCorrectAndReversePlacementAreSeparate(t *testing.T) {
 	// api workload of production is placed correctly; reports is bound to the container and placed in the namespace of the node.
 	// Namespace payments is bound to prod-cluster for the correct placement and the reverse one needs a second namespace: use staging.
 	bindings := plcBindings(
-		workloadBinding("bind-api-staging", "api-service", "staging", "api", "payments-staging"),
-		workloadBinding("bind-worker-staging", "prod-cluster", "staging", "worker", "payments"),
+		workloadBinding(&workloadBindingSpec{id: "bind-api-staging", node: "api-service", env: "staging", name: "api", namespace: "payments-staging"}),
+		workloadBinding(&workloadBindingSpec{id: "bind-worker-staging", node: "prod-cluster", env: "staging", name: "worker", namespace: "payments"}),
 		plcNamespace("bind-ns-api", "prod-cluster", "staging", "payments-staging"),
 		plcNamespace("bind-ns-worker", "api-service", "staging", "payments"),
 	)
@@ -93,7 +93,7 @@ func TestPlacementIsIndependentOfPairReconciliation(t *testing.T) {
 
 // plcAbsentAPIBindings leaves api-service without a workload in either environment: INFRA-PLC-001 is a violation in both.
 func plcAbsentAPIBindings() string {
-	return plcBindings(workloadBinding("bind-worker-staging", "worker-service", "staging", "worker", "payments"))
+	return plcBindings(workloadBinding(&workloadBindingSpec{id: "bind-worker-staging", node: "worker-service", env: "staging", name: "worker", namespace: "payments"}))
 }
 
 // plcIsAPIProductionViolation reports whether the finding is the violation of api-service in production for the obligation.

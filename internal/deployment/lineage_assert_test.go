@@ -63,7 +63,7 @@ func lineageSharedImageInput(t *testing.T) *deployment.Input {
 }
 
 // lineageOrdersWorld is a production workload of orders-service that is bound and has complete coverage.
-func lineageOrdersWorld() (w *world, workload string) {
+func lineageOrdersWorld() (w *world, workload worldNode) {
 	w = newWorld()
 	workload = w.workload("w", "production", "k8s/prod/orders.yaml", "apps/Deployment/shop/orders")
 	w.bind(workload, "orders-service", "b")

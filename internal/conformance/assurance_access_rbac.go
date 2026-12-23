@@ -109,7 +109,7 @@ func (r *rbacAsker) query(subject rbac.Subject, target *render.Resource, verb st
 		evaluator: result.Evaluator, version: result.Version, digest: r.digest,
 	}))
 
-	found := probe{label: text, assumptions: result.Assumptions, evidence: strings.Join(slices.Compact(names), ", ")}
+	found := probe{label: text, assumptions: result.Assumptions, evidence: strings.Join(names, ", ")}
 
 	switch result.Verdict {
 	case rbac.Granted:
@@ -147,7 +147,9 @@ func rbacEvidenceNames(result *rbac.Result) []string {
 		names = append(names, fmt.Sprintf("missing %s %s", missing.Kind, refName(missing)))
 	}
 
-	return names
+	slices.Sort(names)
+
+	return slices.Compact(names)
 }
 
 // refName is `namespace/name`, or the name of a cluster-scoped object.

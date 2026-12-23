@@ -144,7 +144,7 @@ func (f *ReviewFacts) buildReferences() {
 			facets := impact.Facets{"reference": {to.objKey}, "role": {mode}, "consumer": {from.objKey}}
 
 			builder.add(&reviewCandidate{
-				item:     f.contract.NewItem(kind, from.scoped+"#"+mode+":"+to.objKey, facets, nil, nil),
+				item:     f.contract.NewItem(&impact.ItemInput{Kind: kind, Identity: from.scoped + "#" + mode + ":" + to.objKey, Facets: facets}),
 				env:      edge.Environment,
 				calm:     f.calmOf(edge.From),
 				consumer: from.scoped,
@@ -188,8 +188,12 @@ func (f *ReviewFacts) resourceEdges(kind observation.CanonicalEdgeKind) []*resou
 // is `<from scoped>#<ref>:<to obj_key>`.
 func (f *ReviewFacts) resourceEdgeCandidate(link *resourceEdge, kind impact.Kind, ref string, facets impact.Facets) *reviewCandidate {
 	return &reviewCandidate{
-		item: f.contract.NewItem(kind, link.from.scoped+"#"+ref+":"+link.to.objKey, facets, nil, nil),
-		env:  link.edge.Environment, calm: f.calmOf(link.edge.From), consumer: link.from.scoped,
+		item: f.contract.NewItem(&impact.ItemInput{
+			Kind:     kind,
+			Identity: link.from.scoped + "#" + ref + ":" + link.to.objKey,
+			Facets:   facets,
+		}),
+		env: link.edge.Environment, calm: f.calmOf(link.edge.From), consumer: link.from.scoped,
 	}
 }
 
@@ -287,8 +291,12 @@ func (f *ReviewFacts) buildEntryPoints() {
 		draft.facets["exposureClass"] = []string{exposureClass(draft.resource.kind, gateways[draft.nodeID])}
 
 		builder.add(&reviewCandidate{
-			item: f.contract.NewItem(impact.KindPublicEntryPoint, draft.resource.scoped, draft.facets, nil, nil),
-			env:  draft.env, calm: f.calmOf(draft.nodeID), consumer: draft.resource.scoped,
+			item: f.contract.NewItem(&impact.ItemInput{
+				Kind:     impact.KindPublicEntryPoint,
+				Identity: draft.resource.scoped,
+				Facets:   draft.facets,
+			}),
+			env: draft.env, calm: f.calmOf(draft.nodeID), consumer: draft.resource.scoped,
 		})
 	}
 
@@ -408,17 +416,20 @@ func (f *ReviewFacts) buildWorkloads() {
 		}
 
 		placement.add(f.workloadCandidate(workload, impact.KindPlacement, workload.Identity, workloadFacets(workload, regions)))
-
-		for j := range workload.Occurrences {
-			occurrence := &workload.Occurrences[j]
-			if !occurrence.Unresolved {
-				images.add(f.workloadCandidate(workload, impact.KindImplementation, workload.Identity+"#image:"+occurrence.Container, imageFacets(occurrence)))
-			}
-		}
+		f.addWorkloadImages(&images, workload)
 	}
 
 	f.put(impact.KindPlacement, placement.out)
 	f.put(impact.KindImplementation, images.out)
+}
+
+func (f *ReviewFacts) addWorkloadImages(images *reviewBuilder, workload *deployment.Workload) {
+	for j := range workload.Occurrences {
+		occurrence := &workload.Occurrences[j]
+		if !occurrence.Unresolved {
+			images.add(f.workloadCandidate(workload, impact.KindImplementation, workload.Identity+"#image:"+occurrence.Container, imageFacets(occurrence)))
+		}
+	}
 }
 
 // regionByNode is the `region` of the declared trust of each endpoint node, empty without a model.
@@ -438,7 +449,7 @@ func (f *ReviewFacts) regionByNode() map[string]string {
 // workloadCandidate makes the candidate of an item of a workload.
 func (f *ReviewFacts) workloadCandidate(workload *deployment.Workload, kind impact.Kind, identity string, facets impact.Facets) *reviewCandidate {
 	return &reviewCandidate{
-		item: f.contract.NewItem(kind, identity, facets, nil, nil),
+		item: f.contract.NewItem(&impact.ItemInput{Kind: kind, Identity: identity, Facets: facets}),
 		env:  workload.Environment, calm: slices.Clone(workload.Subjects), consumer: workload.Identity,
 	}
 }
@@ -512,7 +523,11 @@ func (f *ReviewFacts) buildModel() {
 		}
 
 		protocols.add(&reviewCandidate{
-			item: f.contract.NewItem(impact.KindProtocol, "calm:relationship:"+rel.ID, impact.Facets{"protocol": {rel.Protocol}, "flow": {rel.ID}}, nil, nil),
+			item: f.contract.NewItem(&impact.ItemInput{
+				Kind:     impact.KindProtocol,
+				Identity: "calm:relationship:" + rel.ID,
+				Facets:   impact.Facets{"protocol": {rel.Protocol}, "flow": {rel.ID}},
+			}),
 			calm: relationshipNodes(rel),
 		})
 	}
@@ -521,7 +536,11 @@ func (f *ReviewFacts) buildModel() {
 		control := &f.model.Controls[i]
 
 		controls.add(&reviewCandidate{
-			item: f.contract.NewItem(impact.KindControl, controlIdentity(control), controlFacets(control), nil, nil),
+			item: f.contract.NewItem(&impact.ItemInput{
+				Kind:     impact.KindControl,
+				Identity: controlIdentity(control),
+				Facets:   controlFacets(control),
+			}),
 			calm: f.controlNodes(control),
 		})
 	}
@@ -566,6 +585,10 @@ func controlFacets(control *intent.ControlAttachment) impact.Facets {
 		for _, id := range cfg.RuleIDs {
 			config = append(config, "rule="+id)
 		}
+
+		for _, id := range cfg.CheckIDs {
+			config = append(config, "check="+id)
+		}
 	}
 
 	return impact.Facets{
@@ -597,14 +620,22 @@ func (f *ReviewFacts) buildTrustItems() {
 	add := func(element string, decl declarationView, calm []string) {
 		if dims := decl.dimensions(); len(dims) > 0 {
 			trusts.add(&reviewCandidate{
-				item: f.contract.NewItem(impact.KindTrustContext, element+"#trust", impact.Facets{"element": {element}, "dimensions": dims}, nil, nil),
+				item: f.contract.NewItem(&impact.ItemInput{
+					Kind:     impact.KindTrustContext,
+					Identity: element + "#trust",
+					Facets:   impact.Facets{"element": {element}, "dimensions": dims},
+				}),
 				calm: calm,
 			})
 		}
 
 		if decl.classification != "" {
 			classes.add(&reviewCandidate{
-				item: f.contract.NewItem(impact.KindDataClassification, element+"#classification", impact.Facets{"element": {element}, "classification": {decl.classification}}, nil, nil),
+				item: f.contract.NewItem(&impact.ItemInput{
+					Kind:     impact.KindDataClassification,
+					Identity: element + "#classification",
+					Facets:   impact.Facets{"element": {element}, "classification": {decl.classification}},
+				}),
 				calm: calm,
 			})
 		}
@@ -665,9 +696,11 @@ func (f *ReviewFacts) bindingItem(entry *binding.Binding) reviewCandidate {
 	}
 
 	return reviewCandidate{
-		item: f.contract.NewItem(
-			impact.KindBinding, "binding:"+entry.ID,
-			impact.Facets{"source": {entry.ArchitectureRef}, "target": targets, "mode": mode}, nil, nil),
+		item: f.contract.NewItem(&impact.ItemInput{
+			Kind:     impact.KindBinding,
+			Identity: "binding:" + entry.ID,
+			Facets:   impact.Facets{"source": {entry.ArchitectureRef}, "target": targets, "mode": mode},
+		}),
 		calm: []string{entry.ArchitectureRef},
 	}
 }
@@ -692,7 +725,7 @@ func matchText(match *binding.Match) string {
 		{"name", match.Name},
 		{"repository", match.Repository},
 		{"digest", match.Digest},
-		{"address", match.Address},
+		{propAddress, match.Address},
 		{"file", match.File},
 		{"service", match.Service},
 	}
@@ -743,7 +776,11 @@ func (f *ReviewFacts) externalCandidate(kind observation.CanonicalEdgeKind, edge
 	facets := impact.Facets{"destination": {destination}, "protocol": {string(kind)}}
 
 	return &reviewCandidate{
-		item: f.contract.NewItem(impact.KindExternalDestination, callers[0]+"->"+destination, facets, nil, nil),
+		item: f.contract.NewItem(&impact.ItemInput{
+			Kind:     impact.KindExternalDestination,
+			Identity: callers[0] + "->" + destination,
+			Facets:   facets,
+		}),
 		calm: slices.Clone(callers), consumer: from.ObservedID,
 	}, true
 }

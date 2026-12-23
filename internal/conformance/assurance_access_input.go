@@ -8,6 +8,7 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/render"
 	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/canonjson"
+	"github.com/inclaro/concordia/internal/observation"
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
@@ -201,8 +202,8 @@ func (m *envModel) resourcesOf(bindings []binding.Binding, calmID string) []*ren
 	return out
 }
 
-// matchAll adds the resources that the matches of one binding reach. Only the `workload` and `image` matches name
-// rendered resources; every other kind reaches code-graph or telemetry nodes.
+// matchAll adds the resources that the matches of one binding reach. `workload`, `image`, and `infraResource`
+// matches can name rendered resources; every other kind reaches code-graph or telemetry nodes.
 func (m *envModel) matchAll(matches []binding.Match, add func(*render.Resource)) {
 	for j := range matches {
 		match := &matches[j]
@@ -214,8 +215,64 @@ func (m *envModel) matchAll(matches []binding.Match, add func(*render.Resource))
 		if match.Kind == binding.MatchImage {
 			m.matchImage(match, add)
 		}
+
+		if match.Kind == binding.MatchInfraResource {
+			m.matchInfraResource(match, add)
+		}
 	}
 }
+
+func (m *envModel) matchInfraResource(match *binding.Match, add func(*render.Resource)) {
+	if match.Environment != "" && match.Environment != m.environment {
+		return
+	}
+
+	key, err := observation.ParseObjKey(match.Address)
+	if err != nil {
+		return
+	}
+
+	m.resources(func(_ *render.Result, resource *render.Resource) {
+		if infraMatchReaches(&key, &resource.ID, match.Cluster) {
+			add(resource)
+		}
+	})
+}
+
+// infraMatchReaches says whether an `infraResource` obj_key matches a rendered Kubernetes resource.
+func infraMatchReaches(key *observation.ObjKey, resID *render.ResourceID, cluster string) bool {
+	if !infraIdentityMatches(key, resID) {
+		return false
+	}
+
+	if !matchScopeAllows(cluster, resID.Cluster) {
+		return false
+	}
+
+	switch {
+	case key.ClusterScoped:
+		return resID.Namespace == ""
+	case key.NamespaceUnresolved:
+		return resID.Namespace == ""
+	default:
+		return resID.Namespace == key.Namespace
+	}
+}
+
+func infraIdentityMatches(key *observation.ObjKey, resID *render.ResourceID) bool {
+	resGroup := resID.Group
+	if resGroup == "" {
+		resGroup = coreAPIGroup
+	}
+
+	if resGroup != key.Group {
+		return false
+	}
+
+	return resID.Kind == key.Kind && resID.Name == key.Name
+}
+
+const coreAPIGroup = "core"
 
 func (m *envModel) matchWorkload(match *binding.Match, add func(*render.Resource)) {
 	if match.Environment != m.environment {

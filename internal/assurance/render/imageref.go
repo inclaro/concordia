@@ -39,43 +39,92 @@ var tagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
 func ParseImageRef(raw string) (ImageRef, error) {
 	ref := ImageRef{Raw: raw}
 
-	text := raw
-	if text == "" || strings.ContainsAny(text, " \t\r\n") {
-		return ref, errors.New("image reference is empty or has white space")
+	if err := validateRawImageRef(raw); err != nil {
+		return ref, err
 	}
 
-	if strings.Contains(text, "{{") || strings.Contains(text, "${") {
-		return ref, errors.New("image reference is a template that was not resolved")
+	text, dig, err := cutImageDigest(raw)
+	if err != nil {
+		return ref, err
 	}
 
-	if before, digest, ok := strings.Cut(text, "@"); ok {
-		if !digestPattern.MatchString(digest) {
-			return ref, fmt.Errorf("image digest %q is not <algorithm>:<hex>", digest)
-		}
+	ref.Digest = dig
 
-		text, ref.Digest = before, digest
+	text, tag, err := cutImageTag(text)
+	if err != nil {
+		return ref, err
 	}
 
-	if i := strings.LastIndex(text, ":"); i >= 0 && !strings.Contains(text[i:], "/") {
-		tag := text[i+1:]
-		if !tagPattern.MatchString(tag) {
-			return ref, fmt.Errorf("image tag %q is not valid", tag)
-		}
+	ref.Tag = tag
 
-		text, ref.Tag = text[:i], tag
-	}
-
-	if text == "" || strings.HasPrefix(text, "/") || strings.HasSuffix(text, "/") || strings.Contains(text, "//") {
+	if isMalformedRepository(text) {
 		return ref, errors.New("image repository is empty or malformed")
 	}
 
 	ref.Repository = text
-
-	if first, _, ok := strings.Cut(text, "/"); ok && isRegistryHost(first) {
-		ref.Registry = first
-	}
+	ref.Registry = extractRegistry(text)
 
 	return ref, nil
+}
+
+func validateRawImageRef(raw string) error {
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return errors.New("image reference is empty or has white space")
+	}
+
+	if strings.Contains(raw, "{{") || strings.Contains(raw, "${") {
+		return errors.New("image reference is a template that was not resolved")
+	}
+
+	return nil
+}
+
+func cutImageDigest(text string) (rest, dig string, err error) {
+	before, digest, ok := strings.Cut(text, "@")
+	if !ok {
+		return text, "", nil
+	}
+
+	if !digestPattern.MatchString(digest) {
+		return "", "", fmt.Errorf("image digest %q is not <algorithm>:<hex>", digest)
+	}
+
+	return before, digest, nil
+}
+
+func cutImageTag(text string) (rest, tag string, err error) {
+	idx := strings.LastIndex(text, ":")
+	if idx < 0 || strings.Contains(text[idx:], "/") {
+		return text, "", nil
+	}
+
+	candidate := text[idx+1:]
+	if !tagPattern.MatchString(candidate) {
+		return "", "", fmt.Errorf("image tag %q is not valid", candidate)
+	}
+
+	return text[:idx], candidate, nil
+}
+
+func isMalformedRepository(text string) bool {
+	switch {
+	case text == "":
+		return true
+	case strings.HasPrefix(text, "/"):
+		return true
+	case strings.HasSuffix(text, "/"):
+		return true
+	default:
+		return strings.Contains(text, "//")
+	}
+}
+
+func extractRegistry(repo string) string {
+	if first, _, ok := strings.Cut(repo, "/"); ok && isRegistryHost(first) {
+		return first
+	}
+
+	return ""
 }
 
 // isRegistryHost is the Docker rule for the first path component: a host name has a dot or a port, or is

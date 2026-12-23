@@ -127,33 +127,40 @@ func SelectProjects(wspace *workspace.Workspace, names []string) ([]workspace.Pr
 		return slices.Clone(wspace.Observation.Projects), nil
 	}
 
+	wanted := make(map[string]bool, len(names))
 	for _, n := range names {
 		if _, ok := wspace.ProjectByName(n); !ok {
 			return nil, unknownProjectError(wspace, n)
 		}
+
+		wanted[n] = true
 	}
 
+	return filterWorkspaceProjects(wspace, wanted), nil
+}
+
+func filterWorkspaceProjects(wspace *workspace.Workspace, wanted map[string]bool) []workspace.Project {
 	var out []workspace.Project
 
 	for _, p := range wspace.Observation.Projects {
-		if slices.Contains(names, p.Name) {
+		if wanted[p.Name] {
 			out = append(out, p)
 		}
 	}
 
-	return out, nil
+	return out
 }
 
-// partitionEnvironments splits the declared environment ids into the selected ones (all when ids is empty) and the
+// partitionEnvironments splits the declared environment ids into the selected ones (all when wanted is empty) and the
 // excluded ones.
-func partitionEnvironments(declared, ids []string) RunEnvironments {
+func partitionEnvironments(wspace *workspace.Workspace, wanted map[string]bool) RunEnvironments {
 	out := RunEnvironments{Selected: []string{}, Excluded: []string{}}
 
-	for _, id := range declared {
-		if len(ids) == 0 || slices.Contains(ids, id) {
-			out.Selected = append(out.Selected, id)
+	for _, env := range wspace.Environments {
+		if len(wanted) == 0 || wanted[env.ID] {
+			out.Selected = append(out.Selected, env.ID)
 		} else {
-			out.Excluded = append(out.Excluded, id)
+			out.Excluded = append(out.Excluded, env.ID)
 		}
 	}
 
@@ -168,14 +175,17 @@ func SelectEnvironments(wspace *workspace.Workspace, ids []string) (RunEnvironme
 		declared[i] = e.ID
 	}
 
+	wanted := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if !slices.Contains(declared, id) {
 			return RunEnvironments{}, diag.Fail(diag.WRK017,
 				diag.Detail(fmt.Sprintf("'%s'; the declared environments are '%s'", id, strings.Join(declared, "', '"))))
 		}
+
+		wanted[id] = true
 	}
 
-	out := partitionEnvironments(declared, ids)
+	out := partitionEnvironments(wspace, wanted)
 
 	text, err := canonjson.Marshal(wspace.Environments)
 	if err != nil {
@@ -188,19 +198,19 @@ func SelectEnvironments(wspace *workspace.Workspace, ids []string) (RunEnvironme
 }
 
 //nolint:ireturn // a factory for the replaceable git port.
-func (c *checker) newGit(root string) workspace.GitPort {
+func (env *runEnv) newGit(root string) workspace.GitPort {
 	switch {
-	case c.opts.Deps.Git != nil:
-		return c.opts.Deps.Git
-	case c.opts.Deps.CreateGit != nil:
-		return c.opts.Deps.CreateGit(root)
+	case env.opts.Deps.Git != nil:
+		return env.opts.Deps.Git
+	case env.opts.Deps.CreateGit != nil:
+		return env.opts.Deps.CreateGit(root)
 	default:
 		return workspace.NewCliGit(root)
 	}
 }
 
 //nolint:ireturn // a factory for the replaceable CBM client.
-func (c *checker) newClient(wspace *workspace.Workspace) observation.Client {
+func (c *runEnv) newClient(wspace *workspace.Workspace) observation.Client {
 	if c.opts.Deps.CreateClient != nil {
 		return c.opts.Deps.CreateClient(wspace, c.log)
 	}
@@ -211,7 +221,7 @@ func (c *checker) newClient(wspace *workspace.Workspace) observation.Client {
 }
 
 // closeClient ends the CBM process of the client that the run made itself.
-func (c *checker) closeClient() {
+func (c *runEnv) closeClient() {
 	if c.owned != nil {
 		_ = c.owned.Close()
 		c.owned = nil
@@ -219,7 +229,7 @@ func (c *checker) closeClient() {
 }
 
 // freezeSource fixes the git revision and the dirty tree of one project, whose `project` is set.
-func (c *checker) freezeSource(ctx context.Context, wspace *workspace.Workspace, proj *frozenProject, isGenerated func(string) bool) error {
+func (c *runEnv) freezeSource(ctx context.Context, wspace *workspace.Workspace, proj *frozenProject, isGenerated func(string) bool) error {
 	proj.prefix = wspace.PathPrefix(&proj.project)
 	proj.root = wspace.AbsProjectRoot(&proj.project)
 	proj.git = c.newGit(proj.root)
@@ -243,7 +253,7 @@ func (c *checker) freezeSource(ctx context.Context, wspace *workspace.Workspace,
 
 	proj.dirtyDigest, err = workspace.DirtyTreeDigest(proj.root, dirty)
 	if err != nil {
-		return err //nolint:wrapcheck // already has context.
+		return err
 	}
 
 	proj.dirty = proj.prefixed(dirty)
@@ -262,7 +272,7 @@ func freezeGraph(ctx context.Context, wspace *workspace.Workspace, state *frozen
 			Project: proj.project.Name, GitRevision: proj.revision, IndexedRevision: ReadIndexedRevision(wspace.Root, coverageFile, proj.project.Name),
 		})
 		if err != nil {
-			return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return err
 		}
 
 		proj.ref = ref
@@ -273,37 +283,38 @@ func freezeGraph(ctx context.Context, wspace *workspace.Workspace, state *frozen
 
 // freeze fixes the source revision and the graph generation of each selected
 // project before any query.
-func (c *checker) freeze(ctx context.Context, wspace *workspace.Workspace, selected []workspace.Project) (*frozen, error) {
+func freeze(ctx context.Context, env *runEnv, input freezeIn) (*frozen, []diag.Diagnostic, error) {
+	wspace, selected := input.workspace, input.projects
 	state := &frozen{projects: make([]frozenProject, len(selected))}
 	isGenerated := GeneratedPathFilter(wspace)
 
 	for i := range selected {
 		state.projects[i].project = selected[i]
 
-		if err := c.freezeSource(ctx, wspace, &state.projects[i], isGenerated); err != nil {
-			return nil, err
+		if err := env.freezeSource(ctx, wspace, &state.projects[i], isGenerated); err != nil {
+			return nil, nil, err
 		}
 	}
 
 	var err error
 
-	state.conn, err = observation.Connect(ctx, c.newClient(wspace), c.log)
+	state.conn, err = observation.Connect(ctx, env.newClient(wspace), env.log)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return nil, nil, err
 	}
 
-	c.diags = append(c.diags, state.conn.Diagnostics...)
+	diagnostics := slices.Clone(state.conn.Diagnostics)
 	state.caps = state.conn.Provider.Capabilities(ctx)
 
 	if err := freezeGraph(ctx, wspace, state); err != nil {
-		return nil, err
+		return nil, diagnostics, err
 	}
 
 	// Compare the profile with the frozen graph schemas (CO-OBS-017).
 	state.caps = state.conn.Provider.Capabilities(ctx)
-	c.diags = append(c.diags, state.caps.Diagnostics...)
+	diagnostics = append(diagnostics, state.caps.Diagnostics...)
 
 	state.generation = generationOf(state.projects)
 
-	return state, nil
+	return state, diagnostics, nil
 }

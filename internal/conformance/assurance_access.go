@@ -11,7 +11,9 @@ import (
 	"github.com/inclaro/concordia/internal/assurance/evaluate/cloudfw"
 	"github.com/inclaro/concordia/internal/assurance/evaluate/netpol"
 	"github.com/inclaro/concordia/internal/assurance/evaluate/rbac"
+	"github.com/inclaro/concordia/internal/assurance/evidence"
 	"github.com/inclaro/concordia/internal/assurance/render"
+	"github.com/inclaro/concordia/internal/binding"
 	"github.com/inclaro/concordia/internal/canonjson"
 	"github.com/inclaro/concordia/internal/diag"
 	"github.com/inclaro/concordia/internal/policy"
@@ -32,15 +34,6 @@ import (
 //  3. a result that is `denied` (or `not-granted`) holds only if the enforcement it assumes is declared in
 //     `assurance.evaluators[].assumes`, else `unknown` with `enforcement-not-declared`. A result that is `allowed`
 //     (or `granted`) needs no assumption: an unenforced policy only allows more.
-
-// EvaluatorIdentity is the identity of a built-in evaluator that the run used: the manifest toolchain and the bundle
-// record it, so that an evaluator upgrade that changes results is visible.
-type EvaluatorIdentity struct {
-	ID      string `json:"id"`
-	Version string `json:"version"`
-	// ContractDigest is the digest of the evaluator contract (`sha256:<hex>`).
-	ContractDigest string `json:"contractDigest"`
-}
 
 // builtinEvaluators are the built-in evaluators by workspace kind, in the order of evaluatorIdentities.
 var builtinEvaluators = []struct {
@@ -73,37 +66,6 @@ func evaluatorIdentities(cfg *workspace.Assurance) []EvaluatorIdentity {
 	return out
 }
 
-// EvaluationEntry is one effective-policy evaluation of `assurance.evaluations`: one query that a rule used, with the
-// evaluator that answered it and what the answer rests on.
-type EvaluationEntry struct {
-	Environment string `json:"environment"`
-	// Kind is the evaluator kind: `network-policy`, `rbac`, or `cloud-firewall`.
-	Kind string `json:"kind"`
-	// Query says what was asked, for example `tcp/8080 from shop/web to shop/db` or
-	// `get secrets/db in shop for ServiceAccount shop/api`.
-	Query string `json:"query"`
-	// Verdict is the answer of the evaluator: `allowed`, `denied`, `granted`, `not-granted`, or `unknown`.
-	Verdict string `json:"verdict"`
-	// Reason is the reason of the evaluator for an `unknown` answer.
-	Reason string `json:"reason,omitempty"`
-	// Evaluator, EvaluatorVersion, and InputDigest identify the evaluator and the rendered input that it read.
-	Evaluator        string `json:"evaluator"`
-	EvaluatorVersion string `json:"evaluatorVersion"`
-	InputDigest      string `json:"inputDigest"`
-	// Integrity is the integrity of the input binding (`cloud-firewall` only): `content not verified`, or `producer
-	// authenticated` when a verified statement binds the plan.
-	Integrity string `json:"integrity,omitempty"`
-	// Policies are the policies, bindings, and roles that decided the answer, sorted.
-	Policies []string `json:"policies"`
-	// Assumptions are the enforcement assumptions that the answer rests on, and DeclaredAssumptions the ones of them that
-	// the workspace declares for the environment.
-	Assumptions         []string `json:"assumptions"`
-	DeclaredAssumptions []string `json:"declaredAssumptions"`
-	// Limits are what the evaluator does not evaluate.
-	Limits []string        `json:"limits"`
-	Gaps   []assurance.Gap `json:"gaps"`
-}
-
 // recordEvaluation adds an entry to the report. The list stays sorted by environment, kind, and query, and an entry
 // that two rules asked for is kept once, so the list does not depend on the order of the rules.
 func (r *assuranceRun) recordEvaluation(entry *EvaluationEntry) {
@@ -130,6 +92,67 @@ func accessKind(access *policy.EffectiveAccess) string {
 	}
 
 	return workspace.EvaluatorNetworkPolicy
+}
+
+// isEffectiveAccessPlan reports whether plan is an effective-access rule with its predicate populated.
+func isEffectiveAccessPlan(plan *policy.RulePlan) bool {
+	if plan == nil {
+		return false
+	}
+
+	return plan.Predicate.Family == policy.FamilyEffectiveAccess && plan.Predicate.EffectiveAccess != nil
+}
+
+// evaluatorEnvironments returns the distinct environment names declared in evaluators, preserving order.
+func evaluatorEnvironments(evaluators []workspace.AssuranceEvaluator) []string {
+	var (
+		environments []string
+		seen         = make(map[string]struct{}, len(evaluators))
+	)
+
+	for i := range evaluators {
+		env := evaluators[i].Environment
+		if _, ok := seen[env]; ok {
+			continue
+		}
+
+		seen[env] = struct{}{}
+		environments = append(environments, env)
+	}
+
+	return environments
+}
+
+// EvaluateEffectiveAccess runs the effective-access evaluators (network-policy, rbac,
+// cloud-firewall) against an in-memory assurance evidence set across every environment
+// declared in cfg.Evaluators.
+func EvaluateEffectiveAccess(
+	plan *policy.RulePlan, cfg *workspace.Assurance, assurEv *evidence.Evidence, bindings []binding.Binding,
+) ([]ExternalOutcome, bool) {
+	if !isEffectiveAccessPlan(plan) {
+		return nil, false
+	}
+
+	if cfg == nil || assurEv == nil {
+		return nil, false
+	}
+
+	run := &assuranceRun{
+		cfg:      cfg,
+		ev:       assurEv,
+		bindings: bindings,
+		report:   newAssuranceReport(),
+	}
+
+	kind := accessKind(plan.Predicate.EffectiveAccess)
+
+	var outcomes []ExternalOutcome
+
+	for _, environment := range evaluatorEnvironments(cfg.Evaluators) {
+		outcomes = append(outcomes, run.accessIn(plan, evaluatorScope{kind: kind, environment: environment})...)
+	}
+
+	return outcomes, true
 }
 
 // evaluatorScope is one evaluator kind in one environment.
@@ -159,10 +182,12 @@ func evaluatorFor(cfg *workspace.Assurance, scope evaluatorScope) *workspace.Ass
 
 // accessEnvironments gives the environments that an effective-access rule is evaluated in: the selected environments
 // of the run, else (no environment is declared) the ones that have rendered evidence or an evaluator.
-func (c *checker) accessEnvironments(run *assuranceRun) []string {
-	if len(c.environments.Selected) > 0 {
-		return c.environments.Selected
+func accessEnvironments(input *assuranceIn) []string {
+	if len(input.environments.Selected) > 0 {
+		return input.environments.Selected
 	}
+
+	run := input.assurance
 
 	var environments []string
 
@@ -183,19 +208,19 @@ func (c *checker) accessEnvironments(run *assuranceRun) []string {
 
 // accessOutcomes evaluates a rule of the family `effective-access`: for each environment, each subject and target pair
 // (CALM elements mapped to rendered resources by the bindings), and each port (network) or verb (authorization).
-func (c *checker) accessOutcomes(plan *policy.RulePlan) ([]ExternalOutcome, bool) {
-	run := c.assurance
+func accessOutcomes(input *assuranceIn, plan *policy.RulePlan) (resultOutcomes []ExternalOutcome, resultAvailable bool, resultDiagnostics []diag.Diagnostic) {
+	run := input.assurance
 	if run == nil || run.ev == nil {
-		return nil, false
+		return nil, false, nil
 	}
 
 	if len(plan.Subjects) == 0 || len(plan.Targets) == 0 {
-		return nil, true
+		return nil, true, nil
 	}
 
-	environments := c.accessEnvironments(run)
+	environments := accessEnvironments(input)
 	if len(environments) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
 
 	kind := accessKind(plan.Predicate.EffectiveAccess)
@@ -206,9 +231,7 @@ func (c *checker) accessOutcomes(plan *policy.RulePlan) ([]ExternalOutcome, bool
 		outcomes = append(outcomes, run.accessIn(plan, evaluatorScope{kind: kind, environment: environment})...)
 	}
 
-	c.warnEvaluatorGaps(run)
-
-	return outcomes, true
+	return outcomes, true, warnEvaluatorGaps(run)
 }
 
 // warnEvaluatorGaps adds a CO-PRV-013 warning for each kind of gap of an evaluation that the run has not warned about
@@ -216,10 +239,12 @@ func (c *checker) accessOutcomes(plan *policy.RulePlan) ([]ExternalOutcome, bool
 // named port, a cluster-dependent range) or incomplete input of a namespace. The warning names the first gap of the
 // kind that the run met; every gap is in `assurance.evaluations`. However many rules and queries meet a gap kind, the
 // run warns once. The evaluations are sorted, so the warnings do not depend on the order of the rules.
-func (c *checker) warnEvaluatorGaps(run *assuranceRun) {
+func warnEvaluatorGaps(run *assuranceRun) []diag.Diagnostic {
 	if run.report == nil {
-		return
+		return nil
 	}
+
+	var diagnostics []diag.Diagnostic
 
 	for i := range run.report.Evaluations {
 		entry := &run.report.Evaluations[i]
@@ -227,14 +252,18 @@ func (c *checker) warnEvaluatorGaps(run *assuranceRun) {
 		for _, gap := range entry.Gaps {
 			key := fmt.Sprintf("environment %s, evaluator %s: %s: ", entry.Environment, entry.Kind, gap.Kind)
 
-			seen := slices.ContainsFunc(c.diags, func(d diag.Diagnostic) bool {
-				return d.Code == diag.PRV013 && strings.Contains(d.Message, key)
-			})
-			if !seen {
-				c.diags = append(c.diags, diag.New(diag.PRV013, diag.Detail(key+gap.Detail)))
+			if run.warned == nil {
+				run.warned = make(map[string]struct{})
+			}
+
+			if _, seen := run.warned[key]; !seen {
+				run.warned[key] = struct{}{}
+				diagnostics = append(diagnostics, diag.New(diag.PRV013, diag.Detail(key+gap.Detail)))
 			}
 		}
 	}
+
+	return diagnostics
 }
 
 // pairsOf lists the subject and target pairs of a rule. A pair of one element with itself says nothing about access
@@ -326,8 +355,10 @@ func (a *accessAsk) rendered(pairs [][2]string) []ExternalOutcome {
 	}
 
 	if !a.model.usable() {
-		return a.unknownAll(pairs, unknownCause{ReasonRenderedEvidenceMissing,
-			fmt.Sprintf("environment %s has no rendered resources (assurance.rendering.sources)", a.model.environment)})
+		return a.unknownAll(pairs, unknownCause{
+			ReasonRenderedEvidenceMissing,
+			fmt.Sprintf("environment %s has no rendered resources (assurance.rendering.sources)", a.model.environment),
+		})
 	}
 
 	if a.kind == workspace.EvaluatorRBAC {
@@ -363,7 +394,7 @@ type probe struct {
 // between the two elements exists when any query is open and is absent when every query is closed: `expect: denied`
 // is violated by one open port, `expect: allowed` is met by one open port. A closed answer is only as good as the
 // enforcement it assumes, so it needs the declaration (gate 3).
-func (a *accessAsk) judge(probes []probe) (RuleVerdict, UnknownReason, string) {
+func (a *accessAsk) judge(probes []probe) (resultVerdict RuleVerdict, resultReason UnknownReason, resultDetail string) {
 	open, unknown, closed := partitionProbes(probes)
 
 	switch {

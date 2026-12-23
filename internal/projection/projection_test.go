@@ -23,6 +23,70 @@ import (
 	"github.com/inclaro/concordia/internal/workspace"
 )
 
+// TestCommittedComponentViewKeys protects the keys used to select committed component diagrams.
+func TestCommittedComponentViewKeys(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name       string
+		containers []string
+		want       []string
+	}{
+		{
+			name:       "one container",
+			containers: []string{"a"},
+			want:       []string{`component gu_a "shop-components" {`},
+		},
+		{
+			name:       "two containers",
+			containers: []string{"a", "b"},
+			want: []string{
+				`component gu_a "shop-components" {`,
+				`component gu_b "shop-components-component-gu_b" {`,
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			nodes := make([]intent.NodeDeclaration, 0, 1+2*len(test.containers))
+			nodes = append(nodes, node("sys", "system"))
+			rels := make([]intent.RelationshipDeclaration, 0, 1+len(test.containers))
+			rels = append(rels, rel("system-containers", intent.RelComposedOf, func(r *intent.RelationshipDeclaration) {
+				r.Container, r.Targets = "sys", test.containers
+			}))
+
+			for _, id := range test.containers {
+				nodes = append(nodes, node(id, "service"),
+					node(id+"-component", "service", func(n *intent.NodeDeclaration) { n.C4Level = intent.C4Component }))
+				rels = append(rels, rel(id+"-components", intent.RelComposedOf, func(r *intent.RelationshipDeclaration) {
+					r.Container, r.Targets = id, []string{id + "-component"}
+				}))
+			}
+
+			dsl, err := projection.ToStructurizrDSL(model(nodes, rels...), nil, projection.DSLOptions{
+				Committed: true,
+				ViewIDs:   map[projection.ViewKind]string{projection.ViewComponent: "shop-components"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var headers []string
+
+			for line := range strings.SplitSeq(dsl, "\n") {
+				if header := strings.TrimSpace(line); strings.HasPrefix(header, "component ") {
+					headers = append(headers, header)
+				}
+			}
+
+			if !slices.Equal(headers, test.want) {
+				t.Errorf("component view headers = %q, want %q", headers, test.want)
+			}
+		})
+	}
+}
+
 type nodeOpt func(*intent.NodeDeclaration)
 
 func node(id, nodeType string, opts ...nodeOpt) intent.NodeDeclaration {
@@ -361,6 +425,33 @@ func projectionTestDSLRunStatus(t *testing.T) {
 	}
 }
 
+func TestDSLStatusIgnoresUnrecognizedVerdicts(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		verdicts []conformance.RuleVerdict
+	}{
+		{name: "violation then bogus", verdicts: []conformance.RuleVerdict{conformance.VerdictViolation, "bogus"}},
+		{name: "bogus then violation", verdicts: []conformance.RuleVerdict{"bogus", conformance.VerdictViolation}},
+		{name: "bogus between known verdicts", verdicts: []conformance.RuleVerdict{conformance.VerdictViolation, "bogus", conformance.VerdictPass}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			run := &projection.RunView{}
+			for _, verdict := range tt.verdicts {
+				run.Rules = append(run.Rules, conformance.RuleResult{Subjects: []string{"a"}, Verdict: verdict})
+			}
+
+			dsl := projectionTestDSL(t, dslModel(), run, &projection.DSLOptions{})
+			projectionTestExpectContains(t, dsl, `"concordia.status" "violation"`)
+			projectionTestExpectAbsent(t, dsl, `"concordia.status" "bogus"`, `"concordia.status" "pass"`)
+		})
+	}
+}
+
 func projectionTestDSLViewAndFocus(t *testing.T) {
 	t.Parallel()
 
@@ -585,7 +676,12 @@ func TestValidateAndExport(t *testing.T) {
 	fakes := projectionTestWriteFakeCLIs(t)
 	ctx := context.Background()
 
-	projectionTestNoError(t, projection.Export(ctx, fakes.ok, "w.dsl", projection.FormatMermaid, "out"))
+	projectionTestNoError(t, projection.Export(ctx, &projection.ExportRequest{
+		CLI:       fakes.ok,
+		DSLPath:   "w.dsl",
+		Format:    projection.FormatMermaid,
+		OutputDir: "out",
+	}))
 	projectionTestExpectArgs(t, fakes.argsFile, "export -workspace w.dsl -format mermaid -output out")
 
 	projectionTestNoError(t, projection.Validate(ctx, fakes.ok, "w.dsl"))

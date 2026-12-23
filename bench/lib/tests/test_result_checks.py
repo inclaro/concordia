@@ -140,3 +140,29 @@ def test_deterministic_compares_digests_and_exit_codes(make_ctx):
     assert not checks.deterministic(empty, {})[0]
     codes = make_ctx(check_results=[(0, results(digest="sha256:x")), (1, results(digest="sha256:x"))])
     assert not checks.deterministic(codes, {})[0]
+
+
+def test_deterministic_skips_index_when_already_indexed(make_ctx):
+    marked = []
+    indexed_ctx = make_ctx(check_results=[(0, results(digest="sha256:x")), (0, results(digest="sha256:x"))])
+    indexed_ctx.is_already_indexed = lambda offline: offline is True
+    indexed_ctx.mark_indexed = lambda offline: marked.append(offline)
+    assert checks.deterministic(indexed_ctx, {"offline": True})[0]
+    assert indexed_ctx.calls == [["check", True, False], ["check", True, False]]
+    assert marked == []
+
+    stale_ctx = make_ctx(check_results=[(0, results(digest="sha256:x")), (0, results(digest="sha256:x"))])
+    stale_ctx.is_already_indexed = lambda offline: False
+    stale_ctx.mark_indexed = lambda offline: marked.append(offline)
+    assert checks.deterministic(stale_ctx, {"offline": True})[0]
+    assert stale_ctx.calls == [["concordia", "--offline", "index"], ["check", True, False], ["check", True, False]]
+    assert marked == [True]
+
+    failing_ctx = make_ctx(
+        check_results=[(0, results(digest="sha256:x")), (0, results(digest="sha256:x"))],
+        runs={("concordia", "--offline", "index"): Completed(2, "", "boom")},
+    )
+    failing_ctx.is_already_indexed = lambda offline: False
+    failing_ctx.mark_indexed = lambda offline: marked.append(offline)
+    assert not checks.deterministic(failing_ctx, {"offline": True})[0]
+    assert marked == [True]

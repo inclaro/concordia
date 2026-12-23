@@ -8,7 +8,11 @@ import (
 // crossingsBetween gives the crossings of the run whose flow goes from the CALM node source to the CALM node
 // destination, in the order of the results. nil when the run has no trust section or no such flow.
 func crossingsBetween(run *conformance.Run, source, destination string) []trust.Crossing {
-	if run.Trust == nil || source == "" || destination == "" {
+	if run.Trust == nil {
+		return nil
+	}
+
+	if source == "" || destination == "" {
 		return nil
 	}
 

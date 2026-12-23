@@ -345,9 +345,13 @@ func effRequireDeclaredEntry(t *testing.T, entry *conformance.EvaluationEntry) {
 		t.Errorf("entry %+v does not list the declared assumption", *entry)
 	}
 
-	if entry.Evaluator != "network-policy" || entry.EvaluatorVersion == "" || entry.InputDigest == "" {
+	if entry.Evaluator != "network-policy" || !effHasEvaluatorMetadata(entry) {
 		t.Errorf("entry %+v does not name the evaluator and the input digest", *entry)
 	}
+}
+
+func effHasEvaluatorMetadata(entry *conformance.EvaluationEntry) bool {
+	return entry.EvaluatorVersion != "" && entry.InputDigest != ""
 }
 
 // effRequireUndeclaredAssumption checks the run without the declaration: ACC-001 is unknown with

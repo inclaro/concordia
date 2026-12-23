@@ -101,6 +101,48 @@ func TestParseWaivers(t *testing.T) {
 	})
 }
 
+func TestParseWaiversRejectsUnsafeIDs(t *testing.T) {
+	t.Parallel()
+
+	for _, id := range []string{"../x", "a/b", "a..b", ".hidden", "_id", "-id", `a\b`, "a:b", "a b"} {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+
+			text := strings.Replace(validRegister, "WV-1", "'"+id+"'", 1)
+
+			_, err := exceptions.ParseWaivers(text, "w.yaml")
+			if !isErrorMentioning(err, "the waiver id must start with a letter or digit") {
+				t.Fatalf("unsafe id %q: %v", id, err)
+			}
+
+			if de := asDiag(t, err); de.Diagnostic.Code != diag.EXC002 {
+				t.Errorf("diagnostic = %+v", de.Diagnostic)
+			}
+		})
+	}
+}
+
+func TestParseWaiversAcceptsSafeIDs(t *testing.T) {
+	t.Parallel()
+
+	for _, id := range []string{"W-001", "1", "a.b_c-9"} {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+
+			text := strings.Replace(validRegister, "WV-1", "'"+id+"'", 1)
+
+			got, err := exceptions.ParseWaivers(text, "w.yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if len(got) != 1 || got[0].ID != id {
+				t.Errorf("waivers = %+v, want id %q", got, id)
+			}
+		})
+	}
+}
+
 func TestParseWaiversOfEmptyRegisters(t *testing.T) {
 	t.Parallel()
 

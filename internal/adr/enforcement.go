@@ -33,38 +33,54 @@ type EnforcementResult struct {
 // inactive one is `not-applicable`; one whose activity is unresolved (ambiguous or unverifiable) is `unknown`.
 func EvaluateEnforcement(decisions []*Decision, class Classifier) []EnforcementResult {
 	results := make([]EnforcementResult, len(decisions))
-
 	for i, dec := range decisions {
-		res := EnforcementResult{
-			Decision: dec, Required: dec.Entry.Enforcement == EnforcementRequired, Rules: dec.RuleRefs(),
-			State: linkState(dec, class),
-		}
-
-		if !dec.Justifies() && !dec.Unresolved() {
-			res.State = EnforcementNotApplicable
-		}
-
-		if res.Required {
-			res.Unit = true
-
-			switch {
-			case dec.Justifies() && res.State == EnforcementEnforced:
-				res.Verdict = conformance.VerdictPass
-			case dec.Justifies() && res.State == EnforcementAdvisoryOnly:
-				res.Verdict, res.Reason = conformance.VerdictViolation, ReasonAdvisoryOnly
-			case dec.Justifies():
-				res.Verdict, res.Reason = conformance.VerdictViolation, ReasonEnforcementGap
-			case dec.Unresolved():
-				res.Verdict = conformance.VerdictUnknown
-			default:
-				res.Verdict = conformance.VerdictNotApplicable
-			}
-		}
-
-		results[i] = res
+		results[i] = evaluateDecisionEnforcement(dec, class)
 	}
 
 	return results
+}
+
+func evaluateDecisionEnforcement(dec *Decision, class Classifier) EnforcementResult {
+	res := EnforcementResult{
+		Decision: dec, Required: dec.Entry.Enforcement == EnforcementRequired, Rules: dec.RuleRefs(),
+		State: linkState(dec, class),
+	}
+
+	if !dec.Justifies() && !dec.Unresolved() {
+		res.State = EnforcementNotApplicable
+	}
+
+	if res.Required {
+		res.Unit = true
+		res.Verdict, res.Reason = requiredEnforcementVerdict(dec, res.State)
+	}
+
+	return res
+}
+
+func requiredEnforcementVerdict(dec *Decision, state EnforcementState) (conformance.RuleVerdict, Reason) {
+	if dec.Justifies() {
+		return activeEnforcementVerdict(state)
+	}
+
+	if dec.Unresolved() {
+		return conformance.VerdictUnknown, ""
+	}
+
+	return conformance.VerdictNotApplicable, ""
+}
+
+func activeEnforcementVerdict(state EnforcementState) (conformance.RuleVerdict, Reason) {
+	switch state {
+	case EnforcementEnforced:
+		return conformance.VerdictPass, ""
+	case EnforcementAdvisoryOnly:
+		return conformance.VerdictViolation, ReasonAdvisoryOnly
+	case EnforcementUnlinked, EnforcementNotApplicable:
+		return conformance.VerdictViolation, ReasonEnforcementGap
+	default:
+		return conformance.VerdictViolation, ReasonEnforcementGap
+	}
 }
 
 // linkState gives the state that the links of the decision alone give.

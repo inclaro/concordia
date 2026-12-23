@@ -48,18 +48,26 @@ func renderViewsOptions(opts *renderOptions, format string) error {
 // selectViews gives the generated views that `render --views` writes: the one that --view-id names, or all.
 func selectViews(wsp *workspace.Workspace, viewID string) ([]*views.Definition, error) {
 	if viewID != "" {
-		i := slices.IndexFunc(wsp.Views, func(v views.Definition) bool { return v.ID == viewID })
-		if i < 0 {
-			return nil, diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("unknown --view-id '%s' (the workspace declares %d views)", viewID, len(wsp.Views))))
-		}
-
-		if wsp.Views[i].Origin != views.OriginGenerated {
-			return nil, diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("view '%s' is authored: render --views writes generated views only", viewID)))
-		}
-
-		return []*views.Definition{&wsp.Views[i]}, nil
+		return selectViewByID(wsp, viewID)
 	}
 
+	return generatedViews(wsp), nil
+}
+
+func selectViewByID(wsp *workspace.Workspace, viewID string) ([]*views.Definition, error) {
+	idx := slices.IndexFunc(wsp.Views, func(v views.Definition) bool { return v.ID == viewID })
+	if idx < 0 {
+		return nil, diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("unknown --view-id '%s' (the workspace declares %d views)", viewID, len(wsp.Views))))
+	}
+
+	if wsp.Views[idx].Origin != views.OriginGenerated {
+		return nil, diag.Fail(diag.WRK010, diag.Detail(fmt.Sprintf("view '%s' is authored: render --views writes generated views only", viewID)))
+	}
+
+	return []*views.Definition{&wsp.Views[idx]}, nil
+}
+
+func generatedViews(wsp *workspace.Workspace) []*views.Definition {
 	var out []*views.Definition
 
 	for i := range wsp.Views {
@@ -68,7 +76,7 @@ func selectViews(wsp *workspace.Workspace, viewID string) ([]*views.Definition, 
 		}
 	}
 
-	return out, nil
+	return out
 }
 
 // viewFile is a file that `render --views` writes.
@@ -99,7 +107,7 @@ func renderViewsHandler(ctx context.Context, app *Context, opts *renderOptions) 
 
 	run, err := conformance.RunCheck(ctx, &conformance.CheckOptions{Env: checkEnv(app), Deps: deps, SkipReports: true, KeepViewInput: true})
 	if err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	build, err := buildViewFiles(ctx, app, wsp, views.InputsOf(run.ViewInput), selected)
@@ -165,7 +173,7 @@ func validateViewsForRender(ctx context.Context, app *Context, wsp *workspace.Wo
 	}
 
 	if err := policy.ThrowOnErrors(found); err != nil {
-		return err //nolint:wrapcheck // a *diag.Error that the caller reports.
+		return err
 	}
 
 	for _, d := range found {
@@ -223,10 +231,20 @@ type viewBuilder struct {
 	provenance views.Provenance
 }
 
+// generateView snapshots the inputs once before generating the committed view.
+func generateView(inputs *views.Inputs, view *views.Definition) (*views.Generated, error) {
+	snap, err := views.SnapshotOf(inputs, view)
+	if err != nil {
+		return nil, err
+	}
+
+	return views.Generate(inputs, view, snap)
+}
+
 // build gives the files of the view: the DSL, the exports and the manifest. It gives errCLIMissing when the exports
 // need the Structurizr CLI and it is not available.
 func (b *viewBuilder) build(ctx context.Context, inputs *views.Inputs, view *views.Definition) ([]viewFile, error) {
-	generated, err := views.Generate(inputs, view)
+	generated, err := generateView(inputs, view)
 	if err != nil {
 		return nil, fmt.Errorf("render view %s: %w", view.ID, err)
 	}
@@ -244,7 +262,7 @@ func (b *viewBuilder) build(ctx context.Context, inputs *views.Inputs, view *vie
 		}
 
 		if outcome.Err != nil {
-			return nil, outcome.Err //nolint:wrapcheck // a *diag.Error that the caller reports.
+			return nil, outcome.Err
 		}
 
 		artifacts[i] = outcome.Artifact
