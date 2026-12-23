@@ -143,7 +143,10 @@ def _stdout_json_problems(done, check: dict) -> list[str]:
 
 def command(ctx, check):
     with prepared(ctx, check):
-        done = ctx.run([str(a) for a in check["argv"]], env=check.get("env"))
+        try:
+            done = ctx.run([str(a) for a in check["argv"]], env=check.get("env"))
+        finally:
+            getattr(ctx, "invalidate_index", lambda: None)()
         problems = exit_problems(done.exit, check) + output_problems(done, check) + _stdout_json_problems(done, check)
         for spec in check.get("files") or []:
             problems += _file_problems(ctx.app, spec)

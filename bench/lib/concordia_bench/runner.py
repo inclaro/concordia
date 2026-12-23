@@ -238,6 +238,25 @@ class Context:
         self.app = app or app_dir()
         self.home = home or home_dir()
         self._indexed_state: tuple[str, bool] | None = None
+        self._active_env: tuple[str | None, tuple[str, ...]] | None = None
+        self._active_changed: list[str] = []
+
+    def active_env_matches(self, branch: str | None, mutations: tuple[str, ...]) -> bool:
+        return self._active_env is not None and self._active_env == (branch, mutations)
+
+    def active_changed(self) -> list[str]:
+        return list(self._active_changed)
+
+    def enter_prepared_env(self, branch: str | None, mutations: tuple[str, ...], changed: list[str]) -> None:
+        self._active_env = (branch, mutations)
+        self._active_changed = list(changed)
+
+    def exit_prepared_env(self) -> None:
+        self._active_env = None
+        self._active_changed = []
+
+    def invalidate_index(self) -> None:
+        self._indexed_state = None
 
     def is_already_indexed(self, offline: bool) -> bool:
         if self._indexed_state is None:

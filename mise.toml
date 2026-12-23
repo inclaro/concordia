@@ -1122,14 +1122,28 @@ depends = ["tools:cbm"]
 dir = "{{config_root}}/bench"
 usage = '''
 flag "--repo <id>" help "run only the tasks of this repository of bench/tasks.json"
+flag "--shard <index/total>" help "run only 1-based shard <index> of <total> for the selected repository"
 flag "--ci" help "fit trials to a standard private GitHub Actions Linux runner"
 '''
 run = '''
 set -euo pipefail
 repo_args=() include=()
+shard=${usage_shard:-}
+if [[ -n $shard && -z ${usage_repo:-} ]]; then
+  printf 'bench:smoke: --shard requires --repo\n' >&2; exit 1
+fi
 if [[ -n ${usage_repo:-} ]]; then
   repo_args=(--repo "$usage_repo")
-  mapfile -t names < <(jq -r --arg r "$usage_repo" '.[] | select(.repo == $r) | "\(.repo)-\(.scenario)"' tasks.json)
+  if [[ -n $shard ]]; then
+    [[ $shard =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || { printf 'bench:smoke: invalid --shard %s (expected index/total)\n' "$shard" >&2; exit 1; }
+    shard_index=${BASH_REMATCH[1]}
+    shard_total=${BASH_REMATCH[2]}
+    (( shard_index <= shard_total )) || { printf 'bench:smoke: shard index %s exceeds total %s\n' "$shard_index" "$shard_total" >&2; exit 1; }
+    mapfile -t names < <(jq -r --arg r "$usage_repo" --argjson idx "$((shard_index - 1))" --argjson tot "$shard_total" \
+      '[.[] | select(.repo == $r) | "\(.repo)-\(.scenario)"] | to_entries[] | select(.key % $tot == $idx) | .value' tasks.json)
+  else
+    mapfile -t names < <(jq -r --arg r "$usage_repo" '.[] | select(.repo == $r) | "\(.repo)-\(.scenario)"' tasks.json)
+  fi
   [[ -n ${names[*]:-} ]] || { printf 'bench:smoke: no tasks for %s in tasks.json\n' "$usage_repo" >&2; exit 1; }
   # harbor accepts --include-task-name only together with an explicit dataset path.
   include=(--path datasets/concordia-bench)
@@ -1137,8 +1151,10 @@ if [[ -n ${usage_repo:-} ]]; then
 fi
 bash scripts/build-images.sh "${repo_args[@]}"
 uv run --frozen python scripts/check_tasks.py datasets/concordia-bench "${repo_args[@]}"
-# A named job: concurrent smoke runs of different repositories must not read each other's results.
-job="smoke-${usage_repo:-all}-$(date -u +%Y%m%dT%H%M%S)"
+# A named job: concurrent smoke runs of different repositories or shards must not read each other's results.
+shard_suffix=${shard:+-$shard}
+shard_suffix=${shard_suffix//\//of}
+job="smoke-${usage_repo:-all}${shard_suffix}-$(date -u +%Y%m%dT%H%M%S)"
 resources=()
 if [[ ${usage_ci:-false} == true ]]; then
   # The runner has 2 CPUs and 8 GB RAM. Run one trial at a time and reserve memory for the host.

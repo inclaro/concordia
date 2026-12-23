@@ -40,6 +40,7 @@
   {"repo": "knative-serving", "scenario": "structure", "stage": "adopted"},
   {"repo": "knative-serving", "scenario": "deploy-trace", "stage": "adopted"},
   {"repo": "knative-serving", "scenario": "deploy-security", "stage": "deploy-trace"},
+  {"repo": "knative-serving", "scenario": "deploy-security-gate", "stage": "deploy-security"},
   {"repo": "knative-serving", "scenario": "assurance", "stage": "adopted"},
   {"repo": "knative-serving", "scenario": "pr-gate", "stage": "deploy-trace"},
   {"repo": "knative-serving", "scenario": "views", "stage": "adopted"},
