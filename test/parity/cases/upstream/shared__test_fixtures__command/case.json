@@ -52,9 +52,9 @@
       "name": "validate__flows__flows-good"
     },
     {
-      "architecture": "validate/flows/flows-spectral-sequence-non-unique.json",
+      "architecture": "validate/flows/flows-parallel-transitions.json",
       "mode": "architecture",
-      "name": "validate__flows__flows-spectral-sequence-non-unique"
+      "name": "validate__flows__flows-parallel-transitions"
     },
     {
       "architecture": "validate/flows/flows-spectral-unknown-relationship.json",
